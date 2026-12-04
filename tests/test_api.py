@@ -352,8 +352,24 @@ def test_room_create_accepts_json_llm_config_without_echoing_secret() -> None:
     assert "example-room-credential" not in get_response.text
 
 
-def test_match_job_uses_sanitized_room_llm_config() -> None:
+@pytest.mark.parametrize("allow_fake", ["false", "true"], ids=["room-provider", "forced-fake"])
+def test_match_job_uses_sanitized_room_llm_config(monkeypatch: pytest.MonkeyPatch, allow_fake: str) -> None:
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("_TEST_ALLOW_FAKE_LLM", allow_fake)
+    monkeypatch.setenv("MATCH_WORKER_IN_PROCESS", "false")
     client = TestClient(app)
+    base_url = "https://provider.example.invalid/anthropic"
+    credential = "example-room-credential"
+    room_config = {"provider": "anthropic", "model": "deepseek-v4-flash", "base_url": base_url}
+    expected_config = {"provider": "fake", "model": room_config["model"]} if allow_fake == "true" else room_config
+
+    def assert_job_config(match_id: str, status: str) -> None:
+        with SessionLocal() as db:
+            job = db.query(MatchJob).filter(MatchJob.game_id == match_id).one()
+            assert job.status == status
+            assert job.payload["llm_config"] == expected_config
+            assert credential not in str(job.payload)
+
     room_response = client.post(
         "/api/rooms",
         json={
@@ -362,30 +378,24 @@ def test_match_job_uses_sanitized_room_llm_config() -> None:
             "player_count": 7,
             "agent_type": "llm",
             "llm_config": {
-                "provider": "anthropic",
-                "model": "deepseek-v4-flash",
-                "api_key": "example-room-credential",
-                "base_url": "https://api.deepseek.com/anthropic/",
+                **room_config,
+                "api_key": credential,
+                "base_url": f"{base_url}/",
             },
         },
     )
     assert room_response.status_code == 200
     room = room_response.json()
-    assert client.post(f"/api/rooms/{room['id']}/prepare").status_code == 200
+    prepared = client.post(f"/api/rooms/{room['id']}/prepare")
+    assert prepared.status_code == 200
+    match_id = prepared.json()["id"]
+    assert_job_config(match_id, "prepared")
+
     started = client.post(f"/api/rooms/{room['id']}/start")
     assert started.status_code == 200
-
-    with SessionLocal() as db:
-        job = db.query(MatchJob).filter(MatchJob.game_id == started.json()["match_id"]).one()
-        config = dict(job.payload["llm_config"])
-        serialized = str(job.payload)
-
-    assert config == {
-        "provider": "anthropic",
-        "model": "deepseek-v4-flash",
-        "base_url": "https://api.deepseek.com/anthropic",
-    }
-    assert "example-room-credential" not in serialized
+    assert started.json()["match_id"] == match_id
+    assert_job_config(match_id, "queued")
+    assert _rooms.get_room(room["id"]).llm_config == room_config
 
 
 def test_human_room_creation_is_accepted() -> None:
