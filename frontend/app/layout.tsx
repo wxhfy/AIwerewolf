@@ -4,7 +4,7 @@ import { AppProvider } from "@/context/AppContext";
 import { HtmlLang } from "@/components/ui/HtmlLang";
 
 export const metadata: Metadata = {
-  title: "月下狼影 · AI 狼人杀",
+  title: "月隐村 · 狼人杀",
   description: "与 AI 同桌推理，观战、回看每一轮发言与投票。",
 };
 

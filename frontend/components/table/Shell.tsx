@@ -12,84 +12,193 @@ export function chime(frequency = 440) {
   context ??= new AudioContext();
   if (context.state === "suspended") void context.resume();
   const start = context.currentTime;
-  [1,1.5,2].forEach((ratio, i) => {
-    const oscillator = context!.createOscillator(), gain = context!.createGain();
+  [1, 1.5, 2].forEach((ratio, i) => {
+    const oscillator = context!.createOscillator(),
+      gain = context!.createGain();
     oscillator.frequency.value = frequency * ratio;
     const when = start + i * 0.055;
-    gain.gain.setValueAtTime(0,when);
-    gain.gain.linearRampToValueAtTime(.045/(i+1),when+.024);
-    gain.gain.exponentialRampToValueAtTime(.0001,when+1.6);
+    gain.gain.setValueAtTime(0, when);
+    gain.gain.linearRampToValueAtTime(0.045 / (i + 1), when + 0.024);
+    gain.gain.exponentialRampToValueAtTime(0.0001, when + 1.6);
     oscillator.connect(gain).connect(context!.destination);
     oscillator.start(when);
-    oscillator.stop(when+1.65);
+    oscillator.stop(when + 1.65);
   });
 }
 
-export function Modal({title, close, children}: {title: string; close: () => void; children: ReactNode}) {
+export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
     return () => dialog.close();
   }, []);
-  return <dialog className="moonDialog" ref={ref} aria-label={title} onCancel={close} onClick={e => {if(e.target === ref.current)close();}}>
-    <div className="modalPane">
-      <div className="between"><h2>{title}</h2><button aria-label="关闭" className="circleBtn" onClick={close}><Icon name="close"/></button></div>
-      {children}
-    </div>
-  </dialog>;
+  return (
+    <dialog
+      className="moonDialog"
+      ref={ref}
+      aria-label={title}
+      onCancel={close}
+      onClick={(e) => {
+        if (e.target === ref.current) close();
+      }}
+    >
+      <div className="modalPane">
+        <div className="between">
+          <h2>{title}</h2>
+          <button aria-label="关闭" className="circleBtn" onClick={close}>
+            <Icon name="close" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </dialog>
+  );
 }
 
 function Guide() {
-  return <>
-    <p className="hint">快速局使用本地策略 AI。它们会根据发言里的座号、查验声明和票型调整判断。试试说「我怀疑 3 号」。</p>
-    <div className="rules">
-      <b>夜晚</b> 按身份行动。白天依次竞选警长、发言、投票放逐，警长一票抵 1.5 票。平票进入加赛，再平票则无人出局。放逐后公开阵营。<br/>
-      <b>好人</b> 淘汰所有狼人获胜。<br/>
-      <b>狼人</b> 人数追平好人，或淘汰全部神职或全部村民即获胜。第 10 天到达回合上限，狼队获胜。
-    </div>
-    <div className="ruleList">{(Object.keys(roles) as Role[]).map(role => <div key={role} className={wolf(role) ? "red" : ""}><Sigil name={roles[role][2]}/><div><b>{roles[role][0]}</b><p>{roles[role][1]}</p></div></div>)}</div>
-  </>;
+  return (
+    <>
+      <p className="hint">
+        快速局使用本地策略 AI。它们会根据发言里的座号、查验声明和票型调整判断。试试说「我怀疑 3 号」。
+      </p>
+      <div className="rules">
+        <b>夜晚</b> 按身份行动。白天依次竞选警长、发言、投票放逐，警长一票抵 1.5
+        票。平票进入加赛，再平票则无人出局。放逐后公开阵营。
+        <br />
+        <b>好人</b> 淘汰所有狼人获胜。
+        <br />
+        <b>狼人</b> 人数追平好人，或淘汰全部神职或全部村民即获胜。第 10 天到达回合上限，狼队获胜。
+      </div>
+      <div className="ruleList">
+        {(Object.keys(roles) as Role[]).map((role) => (
+          <div key={role} className={wolf(role) ? "red" : ""}>
+            <Sigil name={roles[role][2]} />
+            <div>
+              <b>{roles[role][0]}</b>
+              <p>{roles[role][1]}</p>
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
+  );
 }
 
 function History() {
   const list = historyList();
-  return <div className="records">
-    <p className="hint">{list.length ? "本浏览器最近 20 局 · 点击继续或回看" : "还没有对局，入席或观战后就能在这里找到记录。"}</p>
-    {list.map(i => <Link href={"/table/"+i.id} key={i.id}>
-      <Icon name={i.mode === "play" ? "swords" : "eye"}/>
-      <span>{i.count} 人 · {i.mode === "play" ? "入席" : "观战"}<small>{new Date(i.date).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</small></span>
-      <b>{i.result || "继续对局"}</b><Icon name="arrows" size={16}/>
-    </Link>)}
-  </div>;
+  return (
+    <div className="records">
+      <p className="hint">
+        {list.length ? "本浏览器最近 20 局 · 点击继续或回看" : "还没有对局，入座或观战后就能在这里找到记录。"}
+      </p>
+      {list.map((i) => (
+        <Link href={"/table/" + i.id} key={i.id}>
+          <Icon name={i.mode === "play" ? "swords" : "eye"} />
+          <span>
+            {i.count} 人 · {i.mode === "play" ? "入座" : "观战"}
+            <small>
+              {new Date(i.date).toLocaleString("zh-CN", {
+                month: "numeric",
+                day: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </small>
+          </span>
+          <b>{i.result || "继续对局"}</b>
+          <Icon name="arrows" size={16} />
+        </Link>
+      ))}
+    </div>
+  );
 }
 
-export default function Shell({children, table = false, onHelp}: {children: ReactNode; table?: boolean; onHelp?: (open:boolean)=>void}) {
-  const [overlay,setOverlay] = useState<"guide"|"history"|null>(null);
+export default function Shell({
+  children,
+  table = false,
+  onHelp,
+}: {
+  children: ReactNode;
+  table?: boolean;
+  onHelp?: (open: boolean) => void;
+}) {
+  const [overlay, setOverlay] = useState<"guide" | "history" | null>(null);
   const [sound, setSound] = useState(false);
-  useEffect(() => { setSound(localStorage.getItem("moon.sound") === "yes"); }, []);
+  useEffect(() => {
+    setSound(localStorage.getItem("moon.sound") === "yes");
+  }, []);
   function toggleSound() {
     localStorage.setItem("moon.sound", sound ? "no" : "yes");
     setSound(!sound);
     chime(392);
   }
-  return <div className={table ? "moonApp atTable" : "moonApp"}>
-    <div className="valley" aria-hidden="true"/>
-    <header className="moonHeader">
-      <div className="wrap topRow">
-        <Link href="/" className="brand"><Icon name="wolf" size={34}/><span>AI 狼人杀</span></Link>
-        {table ? <Link href="/" className="navBack"><Icon name="back" size={16}/>返回大厅</Link> :
-          <nav><Link href="/" aria-current="page">游戏大厅</Link>
-            <button onClick={()=>setOverlay("history")}>对局记录</button>
-            <Link href="/arena">模型对战</Link>
-          </nav>}
-        <div className="topTools">
-          <button className="guideBtn" onClick={()=>{setOverlay("guide");onHelp?.(true);}} aria-label="玩法图鉴"><Icon name="book" size={19}/><span>玩法图鉴</span></button>
-          <button className="circleBtn" onClick={toggleSound} title={sound ? "关闭音效" : "开启音效"} aria-label={sound ? "关闭音效" : "开启音效"}><Icon name={sound ? "sound" : "quiet"} size={18}/></button>
-        </div>
+  return (
+    <div className={table ? "moonApp atTable" : "moonApp"}>
+      <div className="valley" aria-hidden="true">
+        {!table && (
+          <>
+            <div className="mist" />
+            <div className="flock">
+              {Array.from({ length: 6 }, (_, i) => (
+                <i key={i} />
+              ))}
+            </div>
+          </>
+        )}
       </div>
-    </header>
-    {children}
-    {overlay && <Modal title={overlay === "guide" ? "玩法图鉴" : "对局记录"} close={()=>{setOverlay(null);onHelp?.(false);}}>{overlay === "guide" ? <Guide/> : <History/>}</Modal>}
-  </div>;
+      <header className="moonHeader">
+        <div className="wrap topRow">
+          {table && (
+            <Link href="/" className="navBack">
+              <Icon name="back" size={20} />
+              回村
+            </Link>
+          )}
+          <nav>
+            <button
+              className="guideBtn"
+              onClick={() => {
+                setOverlay("guide");
+                onHelp?.(true);
+              }}
+              aria-label="玩法说明"
+            >
+              <Icon name="book" size={19} />
+              玩法说明
+            </button>
+            {!table && (
+              <>
+                <button onClick={() => setOverlay("history")}>
+                  <Icon name="time" size={19} />
+                  对局簿
+                </button>
+                <Link href="/arena">模型房</Link>
+              </>
+            )}
+            <button
+              className="circleBtn"
+              onClick={toggleSound}
+              title={sound ? "关闭音效" : "开启音效"}
+              aria-label={sound ? "关闭音效" : "开启音效"}
+            >
+              <Icon name={sound ? "sound" : "quiet"} size={20} />
+            </button>
+          </nav>
+        </div>
+      </header>
+      {children}
+      {overlay && (
+        <Modal
+          title={overlay === "guide" ? "玩法说明" : "对局簿"}
+          close={() => {
+            setOverlay(null);
+            onHelp?.(false);
+          }}
+        >
+          {overlay === "guide" ? <Guide /> : <History />}
+        </Modal>
+      )}
+    </div>
+  );
 }

@@ -12,44 +12,72 @@ export type Role = keyof typeof roles;
 export type Mode = "play" | "watch";
 const base: Role[] = ["Werewolf", "Seer", "Witch", "Hunter", "Villager"];
 export const boards = [
-  { count: 8, name: "入门局", info: "2 狼 · 4 神 · 2 民", icon: "leaf", color: "#88d7bf", roles: [...base, "Guard"] },
-  { count: 9, name: "经典局", info: "3 狼 · 3 神 · 3 民", icon: "wolf", color: "#f2cf8d", roles: base },
-  { count: 10, name: "狼王局", info: "3 狼 · 4 神 · 3 民", icon: "crown", color: "#c1ade8", roles: [...base, "Guard", "WhiteWolfKing"] },
-  { count: 12, name: "进阶局", info: "4 狼 · 5 神 · 3 民", icon: "shield", color: "#91bfe9", roles: [...base, "Guard", "WhiteWolfKing", "Idiot"] },
+  { count: 8, name: "入门局", info: "2 狼 · 4 神 · 2 民", roles: [...base, "Guard"] },
+  { count: 9, name: "经典局", info: "3 狼 · 3 神 · 3 民", roles: base },
+  { count: 10, name: "狼王局", info: "3 狼 · 4 神 · 3 民", roles: [...base, "Guard", "WhiteWolfKing"] },
+  {
+    count: 12,
+    name: "进阶局",
+    info: "4 狼 · 5 神 · 3 民",
+    roles: [...base, "Guard", "WhiteWolfKing", "Idiot"],
+  },
 ] as const;
-export type Board = typeof boards[number];
-export type Player = {seat: number; name: string; role?: Role};
-export type Turn = { seq: number; day: number; phase: string; kind: string; actor: number | null; target: number | null; text: string; private: boolean };
-export type Option = {id: string; type: string; target: number | null};
-export type Prompt = {kind: string; phase: string; options: Option[]};
+export type Board = (typeof boards)[number];
+export type Player = { seat: number; name: string; known?: boolean; role?: Role };
+export type Turn = {
+  seq: number;
+  day: number;
+  phase: string;
+  kind: string;
+  weight?: number;
+  actor: number | null;
+  target: number | null;
+  text: string;
+  private: boolean;
+};
+export type Option = { id: string; type: string; target: number | null };
+export type Prompt = { kind: string; phase: string; options: Option[] };
 export type Table = {
-  players: Player[]; human: number | null; revision: number; winner: "wolf" | "village" | null;
-  prompt: Prompt | null; events: Turn[];
+  players: Player[];
+  human: number | null;
+  revision: number;
+  winner: "wolf" | "village" | null;
+  prompt: Prompt | null;
+  events: Turn[];
 };
 export const api = "/api/v1/tables";
 export const wolf = (role?: Role) => role === "Werewolf" || role === "WhiteWolfKing";
-export type Entry = {id: string; count: number; mode: Mode; date: number; result?: string};
+export type Entry = { id: string; count: number; mode: Mode; date: number; result?: string };
 const historyKey = "moon.tables";
 export function historyList(): Entry[] {
   try {
     return JSON.parse(localStorage.getItem(historyKey) || "[]");
-  } catch { return []; }
+  } catch {
+    return [];
+  }
 }
 export function remember(entry: Entry) {
-  const list = historyList().filter(i => i.id !== entry.id);
-  try { localStorage.setItem(historyKey, JSON.stringify([entry, ...list].slice(0,20))); } catch { /* 隐私浏览不阻止本次对局 */ }
+  const list = historyList().filter((i) => i.id !== entry.id);
+  try {
+    localStorage.setItem(historyKey, JSON.stringify([entry, ...list].slice(0, 20)));
+  } catch {
+    /* 隐私浏览不阻止本次对局 */
+  }
 }
 export async function post(path: string, payload: object) {
   const res = await fetch(api + path, {
-    method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(payload),
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
     signal: AbortSignal.timeout(15000),
   });
   const value = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(typeof value.detail === "string" ? value.detail : "牌桌暂时无法连接，请重试。");
+  if (!res.ok)
+    throw new Error(typeof value.detail === "string" ? value.detail : "牌桌暂时无法连接，请重试。");
   return value;
 }
 export async function createTable(board: Board, mode: Mode, role?: Role) {
-  const { id } = await post("", {mode, count: board.count, role});
-  remember({id, mode, count: board.count, date: Date.now()});
+  const { id } = await post("", { mode, count: board.count, role });
+  remember({ id, mode, count: board.count, date: Date.now() });
   return "/table/" + id;
 }

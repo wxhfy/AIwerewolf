@@ -67,7 +67,7 @@ async function createRoom(backendBase, name, seed) {
 }
 
 async function setViewMode(page, frontendBase, viewMode, seed) {
-  await page.goto(`${frontendBase}/?lang=zh`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${frontendBase}/arena?lang=zh`, { waitUntil: "domcontentloaded" });
   await page.evaluate(
     ({ nextViewMode, nextSeed }) => {
       localStorage.setItem("gameSettings", JSON.stringify({

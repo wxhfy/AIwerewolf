@@ -112,7 +112,7 @@ try {
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
 
-  await page.goto(`http://127.0.0.1:${frontendPort}/?lang=zh`, { waitUntil: "domcontentloaded" });
+  await page.goto(`http://127.0.0.1:${frontendPort}/arena?lang=zh`, { waitUntil: "domcontentloaded" });
   await page.getByRole("link", { name: "角色库" }).waitFor({ timeout: 30000 });
   if (await page.getByRole("link", { name: /进化看板|Evolution/ }).isVisible().catch(() => false)) {
     throw new Error("Lobby still exposes the evolution page link");
@@ -204,11 +204,11 @@ try {
     throw new Error("Game review page still exposes the evolution link");
   }
 
-  await page.goto(`http://127.0.0.1:${frontendPort}/?lang=zh`, { waitUntil: "domcontentloaded" });
+  await page.goto(`http://127.0.0.1:${frontendPort}/arena?lang=zh`, { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "设置" }).click();
   await page.getByRole("button", { name: /EN|English/ }).click();
   await page.getByRole("button", { name: /Save|保存/ }).click();
-  await page.getByText("Game Mode").waitFor();
+  await page.getByText("Model Room").waitFor();
   await page.getByRole("button", { name: "Start AI Match" }).waitFor();
 
   await page.getByRole("button", { name: "Start AI Match" }).click();
@@ -283,31 +283,15 @@ try {
     throw new Error("AI play page did not render expected controls or match state");
   }
 
-  await page.goto(`http://127.0.0.1:${frontendPort}/?lang=en`, { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: /Human Play|真人参与/ }).click();
-  await page.getByText(/Your Seat|你的座位号/).waitFor();
-  await page.locator("button").filter({ hasText: /Start .*Match|开始.*对局/ }).last().click();
-  await page.getByText(/Ready to Start|准备开始/).waitFor();
-
-  const humanRoomResponse = await fetch(
-    `http://127.0.0.1:${backendPort}/api/rooms?name=HumanSmoke&seed=1&player_count=7&agent_type=llm&human_seat=1`,
-    { method: "POST" }
-  );
-  const humanRoom = await humanRoomResponse.json();
-  await fetch(`http://127.0.0.1:${backendPort}/api/rooms/${humanRoom.id}/start?show_private=true`, { method: "POST" });
-  await page.goto(`http://127.0.0.1:${frontendPort}/room/${humanRoom.id}/play?human_seat=1&mode=human`, { waitUntil: "domcontentloaded" });
-  await page.waitForURL(/mode=human/, { timeout: 60000 });
-  await page.waitForFunction(() => {
-    const text = document.body.innerText;
-    return (
-      text.includes("Submit") ||
-      text.includes("提交") ||
-      text.includes("Please select a target") ||
-      text.includes("请选择目标") ||
-      text.includes("Your turn") ||
-      text.includes("轮到")
-    );
-  }, { timeout: 60000 });
+  await page.goto(`http://127.0.0.1:${frontendPort}/`, {waitUntil: "networkidle"});
+  await page.getByRole("button", {name:"入座"}).click();
+  await page.getByRole("button", {name:"预言家"}).click();
+  await page.getByRole("button", {name:"确认入座"}).click();
+  await page.getByRole("button", {name:"开始", exact:true}).click();
+  await page.waitForURL(/\/table\//);
+  await page.locator(".seat.legal").first().click();
+  await page.locator(".actionBtns .goldBtn").click();
+  await page.locator(".line.check.personal").waitFor();
 
   console.log("UI smoke passed");
 } finally {

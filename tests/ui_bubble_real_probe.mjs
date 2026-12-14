@@ -340,7 +340,7 @@ try {
     }
   });
 
-  await page.goto(`http://127.0.0.1:${frontendPort}/?lang=zh`, { waitUntil: "domcontentloaded" });
+  await page.goto(`http://127.0.0.1:${frontendPort}/arena?lang=zh`, { waitUntil: "domcontentloaded" });
   await page.evaluate(() => localStorage.clear());
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByTestId("open-settings-button").waitFor({ state: "visible", timeout: 30000 });

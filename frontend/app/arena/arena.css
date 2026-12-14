@@ -1,0 +1,79 @@
+.arenaSetup {
+  width: min(435px, 44vw);
+  margin-left: 6%;
+  text-align: left;
+  animation: arrive 0.45s ease-out;
+}
+.arenaSetup h1 {
+  font: clamp(48px, 5vw, 76px) / 1.4 var(--hand);
+  margin-bottom: 6px;
+}
+.arenaSetup p {
+  font: 600 16px/1.8 var(--serif);
+  max-width: 26em;
+  text-wrap: pretty;
+}
+.arenaSetup dl {
+  border-block: 1px solid var(--line);
+  margin: 24px 0 16px;
+  padding: 14px 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 18px;
+  align-items: center;
+  font: 600 18px var(--serif);
+}
+.arenaSetup dd {
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.arenaSetup dl + p {
+  font:
+    14px/1.7 "PingFang SC",
+    sans-serif;
+  color: #354639;
+}
+.arenaSetup .boards {
+  gap: 1px;
+}
+.arenaSetup .boards button {
+  font: 600 19px var(--serif);
+  min-height: 48px;
+}
+.arenaSetup .goldBtn {
+  font-size: 24px;
+  margin: 20px -10px 0;
+  min-height: 66px;
+  min-width: 220px;
+}
+@keyframes arrive {
+  from {
+    transform: translateY(-10px);
+    opacity: 0;
+  }
+}
+@media (max-width: 760px), (max-aspect-ratio: 1/1) {
+  .arenaSetup {
+    margin: 0;
+    width: min(440px, 96%);
+  }
+  .arenaSetup p {
+    font-size: 14px;
+  }
+  .arenaSetup dl {
+    margin: 15px 0;
+    padding: 8px 0;
+    column-gap: 10px;
+    font-size: 15px;
+  }
+  .arenaSetup .goldBtn {
+    width: 100%;
+    margin: 18px auto 0;
+  }
+  .arenaLobby .lobbyBody {
+    padding-top: clamp(205px, 32svh, 420px);
+  }
+  .arenaLobby .valley {
+    height: 51%;
+  }
+}

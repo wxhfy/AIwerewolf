@@ -13,7 +13,8 @@ const paths = {
   quiet: "M3 9h4l5-5v16l-5-5H3zM16 10l5 5m0-5-5 5",
   close: "M5 5l14 14M5 19 19 5",
   eye: "M2 12q10-15 20 0-10 15-20 0ZM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M12 2v1m0 18v1",
-  swords: "M3 3l4 1 12 13-2 2L4 7zM14 20l6-6m-2 4 3 3M14 9l4-5 3-1-1 4-4 4M10 14l-4 5-2-2 4-5M4 14l6 6m-5-2-3 3",
+  swords:
+    "M3 3l4 1 12 13-2 2L4 7zM14 20l6-6m-2 4 3 3M14 9l4-5 3-1-1 4-4 4M10 14l-4 5-2-2 4-5M4 14l6 6m-5-2-3 3",
   crown: "M2 6l6 5 4-8 4 8 6-5-3 12H5zM6 21h12M5 15h14m-8-3 1-2 1 2-1 1z",
   shield: "M12 2l9 4-1 9q-2 4-8 7-6-3-8-7L3 6zM12 5l5.5 3-1 6-4.5 4-4.5-4-1-6zM12 5v13",
   leaf: "M20 3Q5 2 5 13q0 6 7 6 10-1 8-16ZM3 22 16 8m-6 7 5-1m-4-1 1-5",
@@ -28,15 +29,28 @@ const paths = {
   info: "M21 12a9 9 0 1 0-18 0 9 9 0 1 0 18 0M12 11v5m0-9v.5",
 } as const;
 
-export function Icon({ name, size = 20 }: {name: keyof typeof paths; size?: number}) {
-  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={name === "pause" ? 3.4 : 1.55} strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]}/></svg>;
+export function Icon({ name, size = 20 }: { name: keyof typeof paths; size?: number }) {
+  return (
+    <svg
+      aria-hidden="true"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={name === "pause" ? 3.4 : 1.55}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={paths[name]} />
+    </svg>
+  );
 }
 
-export function Sigil({name}: {name: keyof typeof paths}) {
-  return <span className="sigil"><svg aria-hidden="true" viewBox="0 0 80 80" fill="none" stroke="currentColor">
-    <path d="M40 2 73 21v38L40 78 7 59V21zM40 7l28 17v32L40 73 12 56V24z" opacity=".4" strokeWidth=".9"/>
-    <path d="M40 2v5M7 21l5 3m56 0 5-3M7 59l5-3m56 0 5 3M40 73v5M28 14l12-7 12 7M28 66l12 7 12-7"/>
-    <circle cx="40" cy="40" r="23" strokeDasharray="1 4" opacity=".7"/>
-    <path d="M3 40l3-5 3 5-3 5zm68 0 3-5 3 5-3 5zM37 6l3-5 3 5-3 5zm0 68 3-5 3 5-3 5z" fill="currentColor" stroke="none"/>
-  </svg><Icon name={name} size={34}/></span>;
+export function Sigil({ name }: { name: keyof typeof paths }) {
+  return (
+    <span className="sigil">
+      <Icon name={name} size={32} />
+    </span>
+  );
 }
