@@ -20,3 +20,27 @@ for directory in ("engine", "engine/roles", "agent_harness"):
 with ZipFile(Path(__file__).parent / "dist" / "rules.zip", "w", ZIP_DEFLATED) as archive:
     for name in sorted(files):
         archive.writestr(ZipInfo("backend/" + name), (root / "backend" / name).read_bytes(), compress_type=ZIP_DEFLATED)
+
+
+# The pinned Python runtime includes a mail stack, a web server, XML parsers, CLI
+# tools and test runners. None is needed by QuickTable or the browser bootstrap.
+# Keep whole packages (not a trace of one seed) including encodings and asyncio.
+unused = frozenset(
+    """
+    email multiprocessing xml unittest http pydoc doctest tarfile html xmlrpc
+    pickletools argparse pdb wsgiref optparse imaplib mailbox smtplib configparser
+    nntplib ftplib cgi bdb trace pstats socketserver plistlib tomllib aifc profile
+    telnetlib modulefinder mimetypes wave compileall poplib timeit cmd sunau
+    fileinput tabnanny cgitb pyclbr mailcap symtable shelve rlcompleter zipapp
+    uu sndhdr cProfile getpass pty netrc chunk crypt colorsys xdrlib imghdr
+    antigravity webbrowser
+    """.split()
+)
+site = Path(__file__).parent
+with (
+    ZipFile(site / "node_modules/pyodide/python_stdlib.zip") as source,
+    ZipFile(site / "dist/python_stdlib.zip", "w") as output,
+):
+    for item in source.infolist():
+        if item.filename.partition("/")[0].removesuffix(".py") not in unused:
+            output.writestr(ZipInfo(item.filename), source.read(item), compress_type=ZIP_DEFLATED, compresslevel=9)

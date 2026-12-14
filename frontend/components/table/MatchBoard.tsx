@@ -3,7 +3,7 @@
 import type { useRoomStream } from "@/hooks/useRoomStream";
 import { apiUrl } from "@/lib/api";
 import Link from "next/link";
-import { CSSProperties, useRef, useState } from "react";
+import { CSSProperties, useCallback, useMemo, useRef, useState } from "react";
 import { Journal, Marks, Mark } from "@/components/table/Journal";
 import { Scene } from "./Scene";
 import { Flight, Identity } from "@/components/table/Effects";
@@ -33,11 +33,14 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
       return {};
     }
   });
-  function mark(seat: number, value: Mark) {
-    const next = { ...marks, [seat]: marks[seat] === value ? undefined : value };
-    setMarks(next);
-    saveSession(key, next);
-  }
+  const mark = useCallback(
+    (seat: number, value: Mark) => {
+      const next = { ...marks, [seat]: marks[seat] === value ? undefined : value };
+      setMarks(next);
+      saveSession(key, next);
+    },
+    [marks, key],
+  );
   const {
     table,
     event: current,
@@ -62,6 +65,28 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
       <Link href="/">回村</Link>
     </div>
   );
+  // Playback controls and seat selection leave the visible timeline unchanged.
+  const visible = useMemo(() => table?.events.slice(0, cursor) ?? [], [table?.events, cursor]);
+  const { rounds, dead, checks, revealed } = useMemo(() => {
+    const dead = new Set<number>();
+    const checks = new Map<number, string>();
+    const revealed = new Set<number>();
+    for (const e of visible) {
+      if (!e.target) continue;
+      if (e.kind === "death") dead.add(e.target);
+      if (e.kind === "check" && !checks.has(e.target)) checks.set(e.target, e.text);
+      if (e.kind === "reveal") revealed.add(e.target);
+    }
+    return { rounds: ballotRounds(visible), dead, checks, revealed };
+  }, [visible]);
+  const revisit = useCallback(
+    (seq: number) => {
+      setRunning(false);
+      seek(seq);
+      stage.current?.scrollIntoView({ block: "nearest" });
+    },
+    [setRunning, seek],
+  );
   if (!table)
     return (
       <Shell table>
@@ -82,8 +107,6 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
   const waiting = !!room && !winner && (atTip || !current);
   const writing = !!human && !play.review && !finished;
   const chosen = selection?.revision === revision ? selection.option : undefined;
-  const visible = events.slice(0, cursor);
-  const rounds = ballotRounds(visible);
   const activeChapter = visible.findLast((e) => ["night", "day", "end"].includes(e.kind));
   const currentVotes = event.kind === "vote" ? rounds.at(-1)?.targets : undefined;
   const chapters =
@@ -91,10 +114,8 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
       ? events.filter((e) => e.kind === "night" || e.kind === "day" || e.kind === "end")
       : [];
   const nextChapter = chapters.find((e) => e.seq > cursor);
-  const dead = new Set(visible.filter((e) => e.kind === "death").map((e) => e.target));
-  const sheriff = visible.filter((e) => e.kind === "badge").at(-1)?.target;
-  const night =
-    !current || visible.filter((e) => e.kind === "night" || e.kind === "day").at(-1)?.kind === "night";
+  const sheriff = visible.findLast((e) => e.kind === "badge")?.target;
+  const night = !current || visible.findLast((e) => e.kind === "night" || e.kind === "day")?.kind === "night";
   const actor = prompt ? human : event.actor;
   const phase = prompt?.phase || event.phase;
   const mine = players.find((p) => p.seat === human);
@@ -130,11 +151,6 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
                     : "夜间行动"
                   : "法官播报";
   const paused = !running || !!prompt || finished;
-  function revisit(seq: number) {
-    setRunning(false);
-    seek(seq);
-    stage.current?.scrollIntoView({ block: "nearest" });
-  }
   function fast() {
     if (nextChapter) seek(nextChapter.seq);
     else if (atTip) step();
@@ -227,12 +243,12 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
                 const gone = dead.has(p.seat);
                 const votes = currentVotes?.get(p.seat);
                 const role = (p.known || finished) && p.role && roles[p.role] ? p.role : undefined;
-                const check = visible.find((e) => e.kind === "check" && e.target === p.seat);
+                const check = checks.get(p.seat);
                 const label = role
                   ? roles[role][0]
-                  : check
-                    ? "验 · " + check.text
-                    : visible.some((e) => e.kind === "reveal" && e.target === p.seat)
+                  : check !== undefined
+                    ? "验 · " + check
+                    : revealed.has(p.seat)
                       ? "白痴"
                       : writing
                         ? marks[p.seat] || ""

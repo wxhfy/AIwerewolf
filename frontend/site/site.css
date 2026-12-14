@@ -22,7 +22,7 @@ html {
   content: "";
 }
 [data-engine="loading"] .siteNote::after {
-  content: "正在准备牌桌，首次加载约 20 MB…";
+  content: "正在准备牌桌，首次加载约 12 MB…";
 }
 [data-engine="failed"] .siteNote::after {
   content: "加载中断，重新入座即可重试";

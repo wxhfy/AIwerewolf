@@ -1,6 +1,16 @@
 // A new release waits for the old tabs to close. Never swap rules under a running match.
 const prefix = "moon-pages:" + self.registration.scope + ":";
 const cacheName = prefix + VERSION;
+const boot = "moon-boot:" + self.registration.scope;
+
+// Cache API hits bypass Request.integrity. Recompute the digest before copying
+// anything from a previous release or this page's first engine download.
+async function verifiedCopy(source, url, integrity) {
+  const response = await source.match(url);
+  if (!response?.ok) return;
+  const digest = await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer());
+  if ("sha256-" + btoa(String.fromCharCode(...new Uint8Array(digest))) === integrity) return response;
+}
 const assets = new Map(
   Object.entries(FILES).map(([path, digest]) => [new URL(path, self.registration.scope).href, digest]),
 );
@@ -10,13 +20,28 @@ self.addEventListener("install", (event) => {
       const cache = await caches.open(cacheName);
       // Use an already downloaded file only if it belongs to this exact build.
       // Bound parallel fetches and retry a stale HTTP cache once from the network.
+      const names = (await caches.keys()).filter(
+        (key) => key === boot || (key.startsWith(prefix) && key !== cacheName),
+      );
+      const previous = await Promise.all(names.map((key) => caches.open(key)));
       const queue = [...assets];
       async function populate() {
         while (queue.length) {
           const [url, integrity] = queue.pop();
+          let reused;
+          for (const source of previous) {
+            reused = await verifiedCopy(source, url, integrity);
+            if (reused) break;
+          }
+          if (reused) {
+            await cache.put(url, reused);
+            continue;
+          }
           try {
             await cache.add(new Request(url, { integrity, cache: "force-cache" }));
           } catch {
+            // Avoid retrying in the same network burst on small local servers.
+            await new Promise((resolve) => setTimeout(resolve, 250));
             await cache.add(new Request(url, { integrity, cache: "reload" }));
           }
         }
@@ -29,7 +54,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
       for (const key of await caches.keys()) {
-        if (key.startsWith(prefix) && key !== cacheName) await caches.delete(key);
+        if (key === boot || (key.startsWith(prefix) && key !== cacheName)) await caches.delete(key);
       }
       await self.clients.claim();
     })(),

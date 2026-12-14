@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Player, Turn } from "./model";
 import { ballotRounds, describe, phaseText, total } from "./narration";
 
@@ -56,7 +56,7 @@ type Tab = "记事" | "票型" | "笔记";
 export type Mark = "疑狼" | "偏好人";
 export type Marks = Partial<Record<number, Mark>>;
 
-export function Journal({
+export const Journal = memo(function Journal({
   marks,
   mark,
   rounds,
@@ -150,60 +150,78 @@ export function Journal({
           <p className="hint">此人还没有留下记录。</p>
         ) : (
           lines.map((e, i) => (
-            <div
+            <JournalLine
               key={e.seq}
-              className={
-                "line " +
-                e.kind +
-                (e.kind === "vote" && (lines[i - 1]?.kind !== "vote" || lines[i - 1].text !== e.text)
-                  ? " firstVote"
-                  : "") +
-                (e.private ? " personal" : "")
-              }
-            >
-              {e.kind === "speech" ? (
-                <>
-                  <b>
-                    {e.actor} 号 {players[e.actor! - 1].name}
-                    <small>
-                      {notebook && "第 " + e.day + " 天 · "}
-                      {phaseText[e.phase]}
-                    </small>
-                  </b>
-                  <p>
-                    {notebook
-                      ? e.text
-                          .split(seatNumber)
-                          .map((part, i) => (namesSeat(part, seat) ? <mark key={i}>{part}</mark> : part))
-                      : e.text}
-                  </p>
-                </>
-              ) : (
-                <>
-                  {e.kind === "vote" && (
-                    <small>
-                      第 {e.day} 天 · {e.text}
-                      {e.weight === 1.5 ? " · 警长 1.5 票" : ""}
-                    </small>
-                  )}
-                  {notebook && e.kind !== "vote" && (
-                    <small>
-                      第 {e.day} {e.phase.startsWith("NIGHT") ? "夜" : "天"}
-                    </small>
-                  )}
-                  {e.private && human && <small>仅自己可见</small>}
-                  {describe(e, players)}
-                </>
-              )}
-              {notebook && revisit && (
-                <button className="revisit" onClick={() => revisit(e.seq)}>
-                  回到此处
-                </button>
-              )}
-            </div>
+              e={e}
+              firstVote={e.kind === "vote" && (lines[i - 1]?.kind !== "vote" || lines[i - 1].text !== e.text)}
+              players={players}
+              human={human}
+              seat={notebook ? seat : undefined}
+              revisit={notebook ? revisit : undefined}
+            />
           ))
         )}
       </div>
     </aside>
   );
-}
+});
+
+const JournalLine = memo(function JournalLine({
+  e,
+  firstVote,
+  players,
+  human,
+  seat,
+  revisit,
+}: {
+  e: Turn;
+  firstVote: boolean;
+  players: Player[];
+  human: number | null;
+  seat?: number;
+  revisit?: (seq: number) => void;
+}) {
+  return (
+    <div className={"line " + e.kind + (firstVote ? " firstVote" : "") + (e.private ? " personal" : "")}>
+      {e.kind === "speech" ? (
+        <>
+          <b>
+            {e.actor} 号 {players[e.actor! - 1].name}
+            <small>
+              {seat && "第 " + e.day + " 天 · "}
+              {phaseText[e.phase]}
+            </small>
+          </b>
+          <p>
+            {seat
+              ? e.text
+                  .split(seatNumber)
+                  .map((part, i) => (namesSeat(part, seat) ? <mark key={i}>{part}</mark> : part))
+              : e.text}
+          </p>
+        </>
+      ) : (
+        <>
+          {e.kind === "vote" && (
+            <small>
+              第 {e.day} 天 · {e.text}
+              {e.weight === 1.5 ? " · 警长 1.5 票" : ""}
+            </small>
+          )}
+          {seat && e.kind !== "vote" && (
+            <small>
+              第 {e.day} {e.phase.startsWith("NIGHT") ? "夜" : "天"}
+            </small>
+          )}
+          {e.private && human && <small>仅自己可见</small>}
+          {describe(e, players)}
+        </>
+      )}
+      {revisit && (
+        <button className="revisit" onClick={() => revisit(e.seq)}>
+          回到此处
+        </button>
+      )}
+    </div>
+  );
+});

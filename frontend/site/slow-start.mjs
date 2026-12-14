@@ -13,7 +13,7 @@ try {
     const waiting = new Promise((resolve) => {
         started = resolve;
     });
-    await page.route("**/pyodide.asm.wasm", async (route) => {
+    await page.route("**/engine.bin", async (route) => {
         started();
         await gate;
         await route.continue();

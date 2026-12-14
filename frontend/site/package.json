@@ -5,9 +5,10 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node slow-start.mjs && node smoke.mjs"
+    "test": "node slow-start.mjs && node cache-smoke.mjs && node smoke.mjs"
   },
   "dependencies": {
+    "brotli-dec-wasm": "2.3.2",
     "esbuild": "0.25.12",
     "idb": "8.0.3",
     "pyodide": "0.27.7"

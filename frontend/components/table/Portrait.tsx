@@ -1,8 +1,9 @@
 import Image from "next/image";
+import { memo } from "react";
 import cast from "./cast.json";
 
 // Game roles are secret. Only a public persona, or the fixed local cast, selects artwork.
-export default function Portrait({
+function Portrait({
   seat = 1,
   persona,
   className = "face",
@@ -31,3 +32,5 @@ export default function Portrait({
     />
   );
 }
+
+export default memo(Portrait);

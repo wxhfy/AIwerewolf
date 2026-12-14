@@ -142,8 +142,12 @@ async function play(width, height, role) {
         if (width < 500)
             assert.equal(await page.locator(".flight").isVisible(), false, "手机网格不应显示圆桌飞票");
         await press("终局");
+        // The modal night scene blocks clicks until shortly before the first check.
+        // Test the first visible frame without racing the autoplay timer.
+        await page.emulateMedia({ reducedMotion: "reduce" });
         await press("回看本局");
         await press("暂停");
+        assert.match(await page.locator(".announcement").innerText(), /天黑请闭眼/);
         if (role) assert.equal(await page.locator(".seat small:empty").count(), 8);
         assert.equal(await page.locator(".seatVotes").count(), 0);
         assert.equal(await page.locator(".ballots").count(), 0);

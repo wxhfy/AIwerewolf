@@ -1,5 +1,6 @@
 import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
+import { brotliCompressSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import postcss from "postcss";
@@ -14,16 +15,24 @@ cpSync("../public/moon", "dist/moon", {
     recursive: true,
     filter: (src) => !src.includes("/.") && (!statSync(src).isFile() || /\.(webp|woff2|txt)$/.test(src)),
 });
-for (const file of ["index.html", "worker.js"]) cpSync(file, "dist/" + file);
-for (const file of [
-    "pyodide.js",
-    "pyodide.asm.js",
-    "pyodide.asm.wasm",
-    "pyodide-lock.json",
-    "python_stdlib.zip",
-])
+cpSync("index.html", "dist/index.html");
+for (const file of ["pyodide.asm.js", "pyodide-lock.json"])
     cpSync("node_modules/pyodide/" + file, "dist/" + file);
 const read = (path) => readFileSync(path, "utf8");
+// Pages does not allow custom Content-Encoding headers. The worker decodes
+// this binary in the background, independently of browser Brotli support.
+writeFileSync("dist/engine.bin", brotliCompressSync(readFileSync("node_modules/pyodide/pyodide.asm.wasm")));
+cpSync("node_modules/brotli-dec-wasm/pkg/brotli_dec_wasm_bg.wasm", "dist/decoder.wasm");
+// Only the bundled Pyodide loader receives our fetch adapter.
+const loader = read("node_modules/pyodide/pyodide.js");
+await build({
+    entryPoints: ["worker.js"],
+    outfile: "dist/worker.js",
+    bundle: true,
+    platform: "browser",
+    define: { "import.meta.url": "self.location.href" },
+    banner: { js: `function installRuntime(fetch) {\n${loader}\n}` },
+});
 writeFileSync(
     "dist/licenses.txt",
     [
@@ -31,6 +40,8 @@ writeFileSync(
         read("../../LICENSE"),
         "Pyodide source — https://github.com/pyodide/pyodide/tree/0.27.7",
         read("licenses/pyodide.txt"),
+        "brotli-dec-wasm — https://github.com/ustclug-dev/brotli-dec-wasm",
+        read("node_modules/brotli-dec-wasm/LICENSE-MIT.txt"),
         "CPython — https://github.com/python/cpython/tree/v3.12.7",
         read("licenses/python.txt"),
         "React, ReactDOM, Scheduler",
