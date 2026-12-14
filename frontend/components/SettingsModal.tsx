@@ -10,11 +10,20 @@ export interface GameSettings {
   seed: number;
   modelProvider: string;
   modelName: string;
-  apiKey: string;
   baseUrl: string;
-  apiFormat: string;
-  authEnvVar: string;
 }
+
+export const qwenPreset = {
+  modelProvider: "siliconflow",
+  modelName: "Qwen/Qwen2.5-7B-Instruct",
+  baseUrl: "https://api.siliconflow.cn/v1",
+};
+
+export const deepseekPreset = {
+  modelProvider: "anthropic",
+  modelName: "deepseek-v4-flash",
+  baseUrl: "https://api.deepseek.com/anthropic",
+};
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -28,11 +37,15 @@ export function SettingsModal({ isOpen, onClose, currentSettings, onSave }: Sett
   const [seed, setSeed] = useState(currentSettings.seed);
   const [modelProvider, setModelProvider] = useState(currentSettings.modelProvider);
   const [modelName, setModelName] = useState(currentSettings.modelName);
-  const [apiKey, setApiKey] = useState(currentSettings.apiKey);
   const [baseUrl, setBaseUrl] = useState(currentSettings.baseUrl);
-  const [apiFormat, setApiFormat] = useState(currentSettings.apiFormat);
-  const [authEnvVar, setAuthEnvVar] = useState(currentSettings.authEnvVar);
-  const [showApiKey, setShowApiKey] = useState(false);
+  const silicon = modelProvider === qwenPreset.modelProvider;
+
+  function changeProvider(provider: string) {
+    const preset = provider === qwenPreset.modelProvider ? qwenPreset : deepseekPreset;
+    setModelProvider(preset.modelProvider);
+    setModelName(preset.modelName);
+    setBaseUrl(preset.baseUrl);
+  }
 
   useEffect(() => {
     if (isOpen) {
@@ -40,10 +53,7 @@ export function SettingsModal({ isOpen, onClose, currentSettings, onSave }: Sett
       setSeed(currentSettings.seed);
       setModelProvider(currentSettings.modelProvider);
       setModelName(currentSettings.modelName);
-      setApiKey(currentSettings.apiKey);
       setBaseUrl(currentSettings.baseUrl);
-      setApiFormat(currentSettings.apiFormat);
-      setAuthEnvVar(currentSettings.authEnvVar);
     }
   }, [isOpen, currentSettings]);
 
@@ -65,44 +75,35 @@ export function SettingsModal({ isOpen, onClose, currentSettings, onSave }: Sett
       viewMode: ViewMode.MODERATOR,
       language,
       seed: Number.isFinite(seed) ? Math.trunc(seed) : 7,
-      modelProvider: modelProvider.trim() || "ark",
-      modelName: modelName.trim() || "doubao-seed-2.0-pro",
-      apiKey,
-      baseUrl: baseUrl.trim().replace(/\/+$/, ""),
-      apiFormat,
-      authEnvVar,
+      ...(silicon
+        ? qwenPreset
+        : {
+            modelProvider,
+            modelName: modelName.trim() || deepseekPreset.modelName,
+            baseUrl: baseUrl.trim().replace(/\/+$/, "") || deepseekPreset.baseUrl,
+          }),
     });
     onClose();
   };
 
   const t = (key: string) => {
-      const translations: Record<string, { zh: string; en: string }> = {
-      settings: { zh: "演示设置", en: "Demo Settings" },
+    const translations: Record<string, { zh: string; en: string }> = {
+      settings: { zh: "模型房设置", en: "Room settings" },
       languageSetting: { zh: "语言", en: "Language" },
       chinese: { zh: "中文", en: "Chinese" },
       english: { zh: "English", en: "English" },
-      advanced: { zh: "高级选项", en: "Advanced Options" },
+
       seed: { zh: "Seed", en: "Seed" },
       seedDesc: { zh: "相同 Seed 可复现同一局配置", en: "Same seed reproduces the same setup" },
       random: { zh: "随机", en: "Random" },
-      modelCall: { zh: "管理与测速", en: "Management & Speed Test" },
+      modelCall: { zh: "模型服务", en: "Model service" },
       provider: { zh: "供应商", en: "Provider" },
       modelName: { zh: "模型名称", en: "Model" },
       requestAddress: { zh: "请求地址", en: "Request Address" },
-      fullUrl: { zh: "完整 URL", en: "Full URL" },
-      endpointHint: { zh: "填写兼容 Claude API 的服务端点地址，不要以斜杠结尾", en: "Enter a Claude-compatible service endpoint. Do not end with a slash." },
-      apiKey: { zh: "API Key", en: "API Key" },
-      getApiKey: { zh: "获取 API Key", en: "Get API Key" },
-      apiKeyDesc: { zh: "保存后创建的新对局会直接使用该 API，房间接口不会回显 Key", en: "New matches use this API directly; room responses never echo the key" },
-      apiKeyPlaceholder: { zh: "•••••••••••••••••••••••••••••••••••", en: "•••••••••••••••••••••••••••••••••••" },
-      apiFormat: { zh: "API 格式", en: "API Format" },
-      anthropicNative: { zh: "Anthropic Messages（原生）", en: "Anthropic Messages (Native)" },
-      apiFormatDesc: { zh: "选择供应商 API 的输入格式", en: "Choose the provider API input format" },
-      authField: { zh: "认证字段", en: "Authentication Field" },
-      authTokenDefault: { zh: "ANTHROPIC_AUTH_TOKEN（默认）", en: "ANTHROPIC_AUTH_TOKEN (Default)" },
-      authFieldDesc: { zh: "选择写入配置的认证环境变量名", en: "Choose the authentication environment variable name" },
-      showApiKey: { zh: "显示", en: "Show" },
-      hideApiKey: { zh: "隐藏", en: "Hide" },
+      keyHint: {
+        zh: "由对局进程读取密钥。更换模型前请核对官方价格。",
+        en: "The worker reads the key. Check provider pricing before switching.",
+      },
       cancel: { zh: "取消", en: "Cancel" },
       save: { zh: "保存", en: "Save" },
     };
@@ -112,10 +113,7 @@ export function SettingsModal({ isOpen, onClose, currentSettings, onSave }: Sett
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       {/* Backdrop */}
-      <div
-        className="absolute inset-0 bg-black/70 backdrop-blur-sm"
-        onClick={onClose}
-      />
+      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
 
       {/* Modal */}
       <div
@@ -142,12 +140,10 @@ export function SettingsModal({ isOpen, onClose, currentSettings, onSave }: Sett
         </div>
 
         {/* Content */}
-        <div className="max-h-[72vh] space-y-6 overflow-y-auto px-6 py-6">
+        <div className="max-h-[calc(100dvh-205px)] space-y-6 overflow-y-auto px-6 py-6">
           {/* Language */}
           <div>
-            <label className="block text-sm font-medium text-textPrimary mb-3">
-              {t("languageSetting")}
-            </label>
+            <label className="block text-sm font-medium text-textPrimary mb-3">{t("languageSetting")}</label>
             <div className="flex gap-3">
               <button
                 onClick={() => setLanguage(Language.ZH)}
@@ -175,16 +171,14 @@ export function SettingsModal({ isOpen, onClose, currentSettings, onSave }: Sett
           {/* Advanced */}
           <div className="space-y-3">
             <div>
-              <label className="block text-sm font-medium text-textPrimary mb-1">
-                {t("seed")}
-              </label>
+              <label className="block text-sm font-medium text-textPrimary mb-1">{t("seed")}</label>
               <p className="mb-2 text-xs text-text-sub/60">{t("seedDesc")}</p>
               <div className="flex gap-2">
                 <input
                   type="number"
                   value={Number.isFinite(seed) ? seed : 0}
                   onChange={(e) => setSeed(Number(e.target.value) || 0)}
-                  className="h-11 flex-1 rounded-lg border border-border/40 bg-background/50 px-3.5 text-sm text-textPrimary outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
+                  className="h-11 min-w-0 flex-1 rounded-lg border border-border/40 bg-background/50 px-3.5 text-sm text-textPrimary outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
                 />
                 <Button
                   type="button"
@@ -201,23 +195,31 @@ export function SettingsModal({ isOpen, onClose, currentSettings, onSave }: Sett
               <div className="mb-3 flex items-center justify-between gap-3">
                 <div>
                   <p className="text-sm font-medium text-textPrimary">{t("modelCall")}</p>
-                  <p className="text-xs text-text-sub/60">{t("apiKeyDesc")}</p>
+                  <p className="text-xs text-text-sub/60">{t("keyHint")}</p>
                 </div>
               </div>
               <div className="grid gap-3 md:grid-cols-2">
                 <label className="block">
-                  <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-text-sub/70">{t("provider")}</span>
+                  <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-text-sub/70">
+                    {t("provider")}
+                  </span>
                   <select
                     value={modelProvider}
-                    onChange={(e) => setModelProvider(e.target.value)}
+                    onChange={(e) => changeProvider(e.target.value)}
                     className="h-11 w-full rounded-lg border border-border/40 bg-cardBackground px-3 text-sm text-textPrimary outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
                   >
-                    <option value="anthropic">DeepSeek Claude Compatible</option>
+                    <option value="siliconflow">
+                      {language === "zh" ? "硅基流动 · 千问" : "SiliconFlow · Qwen"}
+                    </option>
+                    <option value="anthropic">DeepSeek · Anthropic API</option>
                   </select>
                 </label>
                 <label className="block">
-                  <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-text-sub/70">{t("modelName")}</span>
+                  <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-text-sub/70">
+                    {t("modelName")}
+                  </span>
                   <input
+                    readOnly={silicon}
                     value={modelName}
                     onChange={(e) => setModelName(e.target.value)}
                     className="h-11 w-full rounded-lg border border-border/40 bg-cardBackground px-3 text-sm text-textPrimary outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
@@ -225,76 +227,31 @@ export function SettingsModal({ isOpen, onClose, currentSettings, onSave }: Sett
                 </label>
               </div>
               <label className="mt-3 block">
-                <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-text-sub/70">{t("requestAddress")}</span>
+                <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-text-sub/70">
+                  {t("requestAddress")}
+                </span>
                 <input
+                  readOnly={silicon}
                   value={baseUrl}
                   onChange={(e) => setBaseUrl(e.target.value.replace(/\/+$/, ""))}
                   placeholder="https://api.deepseek.com/anthropic"
                   className="h-11 w-full rounded-lg border border-border/40 bg-cardBackground px-3 text-sm text-textPrimary placeholder:text-text-sub/40 outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
                 />
-                <p className="mt-1.5 text-xs text-text-sub/60">
-                  <span className="font-medium text-text-sub">{t("fullUrl")}</span>
-                  <span className="mx-1">·</span>
-                  https://api.deepseek.com/anthropic
-                </p>
-                <p className="mt-1 text-xs text-primary/80">💡 {t("endpointHint")}</p>
               </label>
-              <label className="mt-3 block">
-                <div className="mb-1.5 flex items-center justify-between gap-3">
-                  <span className="block text-xs font-medium uppercase tracking-wider text-text-sub/70">{t("apiKey")}</span>
-                  <a
-                    href="https://platform.deepseek.com/api_keys"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-xs font-medium text-primary transition-colors hover:text-primaryHover"
-                  >
-                    {t("getApiKey")}
-                  </a>
-                </div>
-                <div className="relative">
-                  <input
-                    type={showApiKey ? "text" : "password"}
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                    placeholder={t("apiKeyPlaceholder")}
-                    className="h-11 w-full rounded-lg border border-border/40 bg-cardBackground px-3 pr-20 text-sm text-textPrimary placeholder:text-text-sub/40 outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowApiKey(!showApiKey)}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 px-3 py-1.5 text-xs font-medium text-text-sub/60 transition-colors hover:text-primary"
-                  >
-                    {showApiKey ? t("hideApiKey") : t("showApiKey")}
-                  </button>
-                </div>
-              </label>
-              <div className="mt-4 border-t border-border/40 pt-4">
-                <p className="mb-3 text-sm font-medium text-textPrimary">{t("advanced")}</p>
-                <div className="grid gap-3 md:grid-cols-2">
-                  <label className="block">
-                    <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-text-sub/70">{t("apiFormat")}</span>
-                    <select
-                      value={apiFormat}
-                      onChange={(e) => setApiFormat(e.target.value)}
-                      className="h-11 w-full rounded-lg border border-border/40 bg-cardBackground px-3 text-sm text-textPrimary outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
-                    >
-                      <option value="anthropic_messages">{t("anthropicNative")}</option>
-                    </select>
-                    <p className="mt-1.5 text-xs text-text-sub/60">{t("apiFormatDesc")}</p>
-                  </label>
-                  <label className="block">
-                    <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-text-sub/70">{t("authField")}</span>
-                    <select
-                      value={authEnvVar}
-                      onChange={(e) => setAuthEnvVar(e.target.value)}
-                      className="h-11 w-full rounded-lg border border-border/40 bg-cardBackground px-3 text-sm text-textPrimary outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
-                    >
-                      <option value="ANTHROPIC_AUTH_TOKEN">{t("authTokenDefault")}</option>
-                    </select>
-                    <p className="mt-1.5 text-xs text-text-sub/60">{t("authFieldDesc")}</p>
-                  </label>
-                </div>
-              </div>
+              <p className="mt-3 text-xs text-text-sub">
+                {language === "zh" ? "服务端环境变量" : "Worker environment"} ·{" "}
+                {silicon ? "SILICONFLOW_API_KEY" : "ANTHROPIC_AUTH_TOKEN"}
+              </p>
+              {silicon && (
+                <a
+                  className="mt-2 inline-block text-sm text-primary underline"
+                  target="_blank"
+                  rel="noreferrer"
+                  href="https://www.siliconflow.cn/pricing"
+                >
+                  {language === "zh" ? "查阅硅基流动定价与限额" : "Check SiliconFlow pricing"}
+                </a>
+              )}
             </div>
           </div>
         </div>
@@ -304,9 +261,7 @@ export function SettingsModal({ isOpen, onClose, currentSettings, onSave }: Sett
           <Button variant="secondary" onClick={onClose}>
             {t("cancel")}
           </Button>
-          <Button onClick={handleSave}>
-            {t("save")}
-          </Button>
+          <Button onClick={handleSave}>{t("save")}</Button>
         </div>
       </div>
     </div>

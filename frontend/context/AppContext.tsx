@@ -53,6 +53,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             setLanguage(parsed.language);
           }
           setViewMode(ViewMode.MODERATOR);
+          // Older releases persisted unused browser credentials. Only the worker needs a key.
+          for (const field of ["apiKey", "customApiKey"]) Reflect.deleteProperty(parsed, field);
           localStorage.setItem(
             "gameSettings",
             JSON.stringify({ ...parsed, viewMode: ViewMode.MODERATOR }),

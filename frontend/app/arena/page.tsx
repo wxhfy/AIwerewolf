@@ -20,24 +20,18 @@ import { createRoom, prepareRoom } from "@/lib/gameApi";
 import { t } from "@/lib/i18n";
 import { LobbyConfigCard } from "@/components/game/LobbyConfigCard";
 import { PrepareModal } from "@/components/game/PrepareModal";
-import { SettingsModal, GameSettings } from "@/components/SettingsModal";
+import { SettingsModal, GameSettings, deepseekPreset, qwenPreset } from "@/components/SettingsModal";
 import { BackgroundMusic } from "@/components/game/BackgroundMusic";
 
 const defaultGameSettings: GameSettings = {
   viewMode: ViewMode.MODERATOR,
   language: Language.ZH,
   seed: Math.floor(Math.random() * 1000),
-  modelProvider: "anthropic",
-  modelName: "deepseek-v4-flash",
-  apiKey: "",
-  baseUrl: "https://api.deepseek.com/anthropic",
-  apiFormat: "anthropic_messages",
-  authEnvVar: "ANTHROPIC_AUTH_TOKEN",
+  ...deepseekPreset,
 };
 
 function normalizeGameSettings(raw: unknown): GameSettings {
-  const data =
-    raw && typeof raw === "object" ? (raw as Partial<GameSettings> & { customApiKey?: string }) : {};
+  const data = raw && typeof raw === "object" ? (raw as Partial<GameSettings>) : {};
   const viewMode = ViewMode.MODERATOR;
   const language = data.language === Language.EN ? Language.EN : Language.ZH;
   const seed =
@@ -45,6 +39,7 @@ function normalizeGameSettings(raw: unknown): GameSettings {
       ? Math.trunc(data.seed)
       : defaultGameSettings.seed;
 
+  if (data.modelProvider === "siliconflow") return { viewMode, language, seed, ...qwenPreset };
   return {
     viewMode,
     language,
@@ -57,24 +52,10 @@ function normalizeGameSettings(raw: unknown): GameSettings {
       typeof data.modelName === "string" && data.modelName.trim()
         ? data.modelName
         : defaultGameSettings.modelName,
-    apiKey:
-      typeof data.apiKey === "string"
-        ? data.apiKey
-        : typeof data.customApiKey === "string"
-          ? data.customApiKey
-          : "",
     baseUrl:
       typeof data.baseUrl === "string" && data.baseUrl.trim()
         ? data.baseUrl.replace(/\/+$/, "")
         : defaultGameSettings.baseUrl,
-    apiFormat:
-      typeof data.apiFormat === "string" && data.apiFormat.trim()
-        ? data.apiFormat
-        : defaultGameSettings.apiFormat,
-    authEnvVar:
-      typeof data.authEnvVar === "string" && data.authEnvVar.trim()
-        ? data.authEnvVar
-        : defaultGameSettings.authEnvVar,
   };
 }
 
@@ -182,7 +163,7 @@ export default function LobbyPage() {
     if (provider) config.provider = provider;
     if (model) config.model = model;
     if (baseUrl) config.base_url = baseUrl;
-    if (settings.apiFormat.trim()) config.api_format = settings.apiFormat.trim();
+    if (provider === "anthropic") config.api_format = "anthropic_messages";
     return config;
   }
 

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/Button";
 
 interface GameEndPanelProps {
   winner: Alignment;
+  winReason?: string;
   day: number;
   aliveCount: number;
   eventCount: number;
@@ -18,6 +19,7 @@ interface GameEndPanelProps {
   onClose: () => void;
   onBallMove: (position: { x: number; y: number }) => void;
   onLobby: () => void;
+  onAgain: () => void;
   onReport?: () => void;
   onExport?: () => void;
   reportReady?: boolean;
@@ -34,19 +36,25 @@ function TrophyIcon({ className, size }: { className?: string; size: number }) {
   );
 }
 
-function winReasonText(winner: Alignment, language: Language): string {
-  if (winner === Alignment.WOLF) return t("winReasonWolfParity", language);
-  return t("winReasonAllWolvesDead", language);
+function winReasonText(reason: string | undefined, language: Language): string {
+  switch (reason) {
+    case "all_gods_dead": return language === Language.ZH ? "所有神职均已出局" : "All special villagers have been eliminated";
+    case "all_villagers_dead": return language === Language.ZH ? "所有普通村民均已出局" : "All ordinary villagers have been eliminated";
+    case "all_wolves_dead": return t("winReasonAllWolvesDead", language);
+    case "wolves_reached_parity": return t("winReasonWolfParity", language);
+    case "max_days_reached": return t("winReasonMaxDays", language);
+    default: return "";
+  }
 }
 
 export function GameEndPanel({
-  winner, day, aliveCount, eventCount, language, showPanel, ballPos, dragRef, onOpen, onClose, onBallMove, onLobby, onReport, onExport,
+  winner, winReason, onAgain, day, aliveCount, eventCount, language, showPanel, ballPos, dragRef, onOpen, onClose, onBallMove, onLobby, onReport, onExport,
   reportReady = true,
   reportChecking = false,
 }: GameEndPanelProps) {
   const isVillageWinner = winner === Alignment.VILLAGE;
   const winTitle = isVillageWinner ? t("villageWins", language) : t("wolvesWin", language);
-  const reason = winReasonText(winner, language);
+  const reason = winReasonText(winReason, language);
   const winnerColor = isVillageWinner ? "text-success" : "text-danger";
 
   return (
@@ -139,7 +147,7 @@ export function GameEndPanel({
                 </Button>
               )}
               <div className="flex gap-2">
-                <Button variant="secondary" onClick={onLobby} className="flex-1">
+                <Button variant="secondary" onClick={onAgain} className="flex-1">
                   {language === "zh" ? "再来一局" : "Play Again"}
                 </Button>
                 <Button variant="ghost" onClick={onLobby} className="flex-1">

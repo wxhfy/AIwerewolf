@@ -332,6 +332,8 @@ export default function GamePage() {
       {gameState?.winner && (
         <GameEndPanel
           winner={gameState.winner}
+          winReason={gameState.events?.find((event) => event.type === "GAME_END")?.payload.reason}
+          onAgain={() => controller.router.push("/arena")}
           day={gameState.day}
           aliveCount={derived.aliveCount}
           eventCount={gameState.event_count || 0}

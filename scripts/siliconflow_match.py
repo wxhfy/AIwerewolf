@@ -1,0 +1,133 @@
+"""Run one local, fixed-model SiliconFlow spectator match and its review."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import logging
+import os
+import random
+import sys
+import webbrowser
+from uuid import UUID
+
+import httpx
+
+CONFIG = {
+    "provider": "siliconflow",
+    "base_url": "https://api.siliconflow.cn/v1",
+    "model": "Qwen/Qwen2.5-7B-Instruct",
+}
+
+
+def prepare(web: str, players: int, seed: int) -> tuple[str, str]:
+    # Only the public provider configuration goes through the room API.
+    with httpx.Client(base_url=f"{web}/api/", timeout=20, trust_env=False) as api:
+        body = {
+            "name": "月隐村千问局",
+            "seed": seed,
+            "player_count": players,
+            "agent_type": "llm",
+            "llm_config": CONFIG,
+        }
+        room = str(UUID(api.post("rooms", json=body).raise_for_status().json()["id"]))
+        api.post(f"rooms/{room}/prepare?show_private=true").raise_for_status()
+        started = api.post(f"rooms/{room}/start?show_private=true").raise_for_status().json()
+        return room, str(UUID(started["match_id"]))
+
+
+def configure() -> None:
+    for key in ("_TEST_ALLOW_FAKE_LLM", "MODEL_POOL", "DOUBAO_MODEL_POOL"):
+        os.environ.pop(key, None)
+    os.environ.update(
+        AIWEREWOLF_SKIP_DOTENV="true",
+        LLM_PROVIDER=CONFIG["provider"],
+        SILICONFLOW_BASE_URL=CONFIG["base_url"],
+        SILICONFLOW_MODEL=CONFIG["model"],
+        LLM_TIMEOUT_SECONDS="24",
+        AGENT_CONTEXT_INPUT_TOKENS="14000",
+        AGENT_DECISION_DEADLINE_MS="65000",
+        LLM_MAX_CONCURRENT_REQUESTS="2",
+        STRATEGY_EMBEDDING_PROVIDER="hashing",
+        STRATEGY_RERANK_PROVIDER="off",
+        AIWEREWOLF_STRICT_MODE="true",
+        ALLOW_FALLBACK="false",
+    )
+
+
+def run_one(web: str, players: int, seed: int, open_browser: bool) -> None:
+    from backend.application.analysis.service import PostGameAnalysisService
+    from backend.db.database import init_db
+    from backend.workers.match_worker import MatchWorker
+
+    init_db()
+    # A failed account check must not open a room that silently plays with fallback moves.
+    with httpx.Client(timeout=30, trust_env=False) as client:
+        probe = client.post(
+            CONFIG["base_url"] + "/chat/completions",
+            headers={"Authorization": "Bearer " + os.environ["SILICONFLOW_API_KEY"]},
+            json={"model": CONFIG["model"], "messages": [{"role": "user", "content": "回复好"}], "max_tokens": 8},
+        ).raise_for_status()
+        if not probe.json()["choices"][0]["message"]["content"]:
+            raise SystemExit("模型未返回文本，未创建房间。")
+
+    room, game = prepare(web, players, seed)
+    worker = MatchWorker()
+    job = worker.repository.claim_game(game, worker.worker_id)
+    if job is None:
+        raise SystemExit("未取得本局任务，请检查数据库路径是否与本机 API 一致、是否另有对局进程。")
+    try:
+        if job.payload.get("llm_config") != CONFIG or job.payload.get("room_id") != room:
+            raise ValueError("Unexpected match configuration")
+        url = f"{web}/room/{room}/play?mode=ai"
+        print(f"观战  {url}", flush=True)
+        if open_browser:
+            key = os.environ.pop("SILICONFLOW_API_KEY")
+            try:
+                webbrowser.open(url)
+            finally:
+                os.environ["SILICONFLOW_API_KEY"] = key
+        state = worker.executor.execute(job)
+    except (Exception, KeyboardInterrupt) as exc:
+        worker.repository.fail(job.id, worker.worker_id, type(exc).__name__)
+        raise
+    print(f"第 {state.day} 天结束，正在生成复盘，可能需要几分钟。", flush=True)
+    print(f"复盘  {web}/games/{game}/report", flush=True)
+    PostGameAnalysisService().execute(game)
+    with httpx.Client(timeout=20, trust_env=False) as api:
+        status = api.get(f"{web}/api/games/{game}/reviews/status").raise_for_status().json()
+    if status.get("status") != "ready":
+        raise SystemExit("对局已结束，复盘尚未就绪。请稍后刷新复盘页面。")
+    print("复盘已通过质量检查。" if status.get("publishAllowed") else "复盘仅供参考，未通过发布检查。")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=3001)
+    parser.add_argument("--players", type=int, choices=range(7, 13), default=9)
+    parser.add_argument("--seed", type=int, default=random.randrange(1000000))
+    parser.add_argument("--no-open", action="store_true")
+    args = parser.parse_args()
+    configure()
+    print(f"单局模型  {CONFIG['model']}  ·  请先核对 https://www.siliconflow.cn/pricing", flush=True)
+    if not os.getenv("SILICONFLOW_API_KEY"):
+        if not sys.stdin.isatty():
+            raise SystemExit("请在交互终端中运行，或仅为此进程设置 SILICONFLOW_API_KEY。")
+        key = getpass.getpass("硅基流动 API Key（不回显，仅本局使用） ").strip()
+        if not key:
+            raise SystemExit("未输入密钥，已取消。")
+        os.environ["SILICONFLOW_API_KEY"] = key
+    # The local launcher prints status only. Do not persist headers or provider error bodies.
+    logging.disable(logging.CRITICAL)
+    try:
+        run_one(f"http://127.0.0.1:{args.port}", args.players, args.seed, not args.no_open)
+    except httpx.HTTPStatusError as exc:
+        raise SystemExit(f"请求失败  {exc.request.url.host}  HTTP {exc.response.status_code}") from None
+    except Exception as exc:
+        raise SystemExit(f"本局未完成，错误类型 {type(exc).__name__}。请检查服务与模型可用性。") from None
+    finally:
+        os.environ.pop("SILICONFLOW_API_KEY", None)
+
+
+if __name__ == "__main__":
+    main()
