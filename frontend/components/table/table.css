@@ -168,6 +168,7 @@
   transition: transform 0.32s ease;
 }
 .avatar {
+  overflow: clip;
   position: relative;
   aspect-ratio: 0.86;
   display: block;

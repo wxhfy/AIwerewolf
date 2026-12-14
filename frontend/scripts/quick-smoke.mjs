@@ -154,6 +154,19 @@ async function play(width, height, role) {
         await press("对局簿");
         await page.locator(".records a").first().click();
         await button("回看本局").waitFor();
+        if (width < 500) {
+            // The seal can appear on the last seat of any row. Check the widest animation frame.
+            await page.emulateMedia({ reducedMotion: "no-preference" });
+            await page.locator(".seat .avatar").last().evaluate((avatar) => {
+                avatar.parentElement.classList.add("gone");
+                const seal = document.createElement("span");
+                seal.className = "deadTag";
+                seal.textContent = "出局";
+                seal.style.animationPlayState = "paused";
+                avatar.replaceChildren(seal);
+            });
+            await assertFit();
+        }
         assert.deepEqual(errors, []);
         console.log("PASS", width, role || "旁观");
     } finally {

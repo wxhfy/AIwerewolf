@@ -23,7 +23,8 @@ self.addEventListener("message", (e) => {
             .map(async (path) => {
               if (await cache.match(path)) return;
               const res = await fetch(path, { credentials: "omit" });
-              if (res.ok) await cache.put(path, res);
+              if (!res.ok) throw Error();
+              await cache.put(path, res);
             }),
         );
         await cache.put(e.data.path, shell);
