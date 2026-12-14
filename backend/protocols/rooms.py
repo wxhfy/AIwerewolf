@@ -4,6 +4,7 @@ from backend.db.database import SessionLocal
 from backend.db.database import init_db
 from backend.db.models import Game
 from backend.db.models import GameRoom
+from backend.db.models import MatchJob
 from backend.protocols.schemas import RoomCreateRequest
 from backend.protocols.schemas import RoomRecord
 
@@ -11,7 +12,7 @@ from backend.protocols.schemas import RoomRecord
 class RoomManager:
     """Persistent catalog. Match state is owned by jobs and ordered game projections."""
 
-    def create_room(self, request: RoomCreateRequest) -> RoomRecord:
+    def create_room(self, request: RoomCreateRequest, *, owner_id: str | None = None) -> RoomRecord:
         init_db()
         room = RoomRecord.create(
             request.name,
@@ -26,6 +27,7 @@ class RoomManager:
             db.add(
                 GameRoom(
                     id=room.id,
+                    owner_id=owner_id,
                     name=room.name,
                     seed=room.seed,
                     player_count=room.player_count,
@@ -51,11 +53,22 @@ class RoomManager:
                 raise KeyError(room_id)
             return self._to_record(row)
 
-    def list_rooms(self) -> list[dict]:
+    def list_rooms(self, *, owner_id: str) -> list[dict]:
         init_db()
         with SessionLocal() as db:
-            rows = db.query(GameRoom).order_by(GameRoom.updated_at.desc()).all()
+            rows = db.query(GameRoom).filter_by(owner_id=owner_id).order_by(GameRoom.updated_at.desc()).all()
             return [self._to_record(row).to_dict() for row in rows]
+
+    def owns(self, owner_id: str, *, room_id: str | None, game_id: str | None) -> bool:
+        """Use the immutable room assignment, including when viewing previous matches."""
+        init_db()
+        with SessionLocal() as db:
+            query = db.query(GameRoom.id).filter(GameRoom.owner_id == owner_id)
+            if game_id:
+                query = query.join(MatchJob, GameRoom.id == MatchJob.room_id).filter(MatchJob.game_id == game_id)
+            if room_id:
+                query = query.filter(GameRoom.id == room_id)
+            return bool((game_id or room_id) and query.first())
 
     def list_room_games(self, room_id: str) -> list[dict]:
         room = self.get_room(room_id)

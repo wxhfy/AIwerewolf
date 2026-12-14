@@ -10,7 +10,7 @@ from backend.application.analysis.contracts import DecisionTraceItem
 from backend.application.analysis.contracts import MatchAnalysisResponse
 from backend.application.analysis.contracts import StrategyKnowledgeItem
 from backend.application.analysis.repository import AnalysisRepository
-from backend.core.security import CurrentActor
+from backend.interfaces.http.ownership import PlayerActor
 
 router = APIRouter(prefix="/api/v1")
 repository = AnalysisRepository()
@@ -64,7 +64,7 @@ def list_match_decision_evaluations(
     status_code=202,
     tags=["analysis"],
 )
-def retry_match_analysis(match_id: str, actor: CurrentActor) -> dict:
+def retry_match_analysis(match_id: str, actor: PlayerActor) -> dict:
     result = repository.retry(match_id, actor_id=actor.actor_id)
     if result is None:
         raise HTTPException(status_code=409, detail="Only finished matches can be analyzed")

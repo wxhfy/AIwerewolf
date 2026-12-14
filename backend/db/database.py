@@ -129,6 +129,7 @@ def _ensure_compatibility_schema(connection: Connection | None = None) -> None:
     inspector = inspect(bind)
     tables = set(inspector.get_table_names())
     additions = {
+        "rooms": {"owner_id": "VARCHAR"},
         "match_jobs": {"checkpoint_seq": "INTEGER", "retry_at": "TIMESTAMP"},
         "track_c_post_game_jobs": {"retry_at": "TIMESTAMP", "claim_token": "VARCHAR"},
         "agent_decisions": {"request_id": "VARCHAR"},
@@ -149,6 +150,8 @@ def _ensure_compatibility_schema(connection: Connection | None = None) -> None:
             types = {c["name"]: str(c["type"]) for c in inspector.get_columns("agent_harness_events")}
             if types.get("timestamp_ms") == "INTEGER":
                 conn.exec_driver_sql("ALTER TABLE agent_harness_events ALTER COLUMN timestamp_ms TYPE BIGINT")
+        if "rooms" in tables:
+            conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_rooms_owner_id ON rooms (owner_id)")
         if "agent_decisions" in tables:
             conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_decisions_request_id ON agent_decisions (request_id)")
         if "match_checkpoints" in tables:
@@ -173,6 +176,7 @@ def init_db() -> None:
         with engine.connect() as connection:
             connection.exec_driver_sql("SELECT retry_at, claim_token FROM track_c_post_game_jobs LIMIT 0")
             connection.exec_driver_sql("SELECT retry_at FROM match_jobs LIMIT 0")
+            connection.exec_driver_sql("SELECT owner_id FROM rooms LIMIT 0")
         _db_initialized = True
         return
     from backend.db.models import Base

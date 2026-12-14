@@ -515,9 +515,17 @@ def test_runtime_metrics_404_for_unknown_game() -> None:
     assert resp.status_code == 404
 
 
+def _prepared_replay(client: TestClient) -> str:
+    room_id = client.post("/api/rooms?player_count=7").raise_for_status().json()["id"]
+    return client.post(f"/api/rooms/{room_id}/prepare").raise_for_status().json()["id"]
+
+
 def test_replay_json_download_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = TestClient(app)
+    prepared_id = _prepared_replay(client)
+
     def fake_get_replay(game_id: str, show_private: bool = False):
-        assert game_id == "game-1"
+        assert game_id == prepared_id
         return {
             "game_id": game_id,
             "show_private": show_private,
@@ -526,13 +534,11 @@ def test_replay_json_download_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
         }
 
     monkeypatch.setattr("backend.infrastructure.persistence.history.get_replay", fake_get_replay)
-    client = TestClient(app)
-
-    response = client.get("/api/replay/game-1.json?show_private=true")
+    response = client.get(f"/api/replay/{prepared_id}.json?show_private=true")
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/json")
-    assert response.headers["content-disposition"] == 'attachment; filename="replay-game-1.json"'
+    assert response.headers["content-disposition"] == f'attachment; filename="replay-{prepared_id}.json"'
     assert response.json()["show_private"] is True
     assert response.json()["events"][0]["type"] == "GAME_START"
 
@@ -544,11 +550,12 @@ def test_replay_json_inline_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     client = TestClient(app)
 
-    response = client.get("/api/replay/game-2.json?download=false")
+    prepared_id = _prepared_replay(client)
+    response = client.get(f"/api/replay/{prepared_id}.json?download=false")
 
     assert response.status_code == 200
     assert "content-disposition" not in response.headers
-    assert response.json() == {"game_id": "game-2"}
+    assert response.json() == {"game_id": prepared_id}
 
 
 def test_replay_json_exports_full_game_process() -> None:

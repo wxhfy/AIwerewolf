@@ -15,6 +15,8 @@ from backend.application.matches.rooms import jobs as _match_jobs
 from backend.application.matches.rooms import require_room
 from backend.application.matches.rooms import start
 from backend.application.matches.setup import prepare_room
+from backend.application.matches.timeline import model_table
+from backend.interfaces.http.ownership import PlayerActor
 from backend.protocols import RoomCreateRequest
 
 router = APIRouter(tags=["rooms"])
@@ -57,6 +59,7 @@ def _payload_optional_int(payload: Dict[str, Any], key: str, fallback: Optional[
 
 @router.post("/api/rooms")
 def create_room(
+    actor: PlayerActor,
     name: str = "Demo Room",
     seed: int = 7,
     player_count: int = 10,
@@ -86,13 +89,13 @@ def create_room(
         rule_pack_id=rule_pack_id,
         llm_config=llm_config,
     )
-    room = _rooms.create_room(request)
+    room = _rooms.create_room(request, owner_id=actor.actor_id)
     return room.to_dict()
 
 
 @router.get("/api/rooms")
-def list_rooms():
-    return _rooms.list_rooms()
+def list_rooms(actor: PlayerActor):
+    return _rooms.list_rooms(owner_id=actor.actor_id)
 
 
 @router.get("/api/rooms/{room_id}")
@@ -107,12 +110,12 @@ def list_room_games(room_id: str):
 
 
 @router.get("/api/rooms/{room_id}/snapshot")
-def get_room_snapshot(room_id: str, show_private: bool = False):
+def get_room_snapshot(room_id: str, show_private: bool = False, table: bool = False):
     room = require_room(room_id)
     snapshot = feed.latest_snapshot(room.current_game_id, moderator=show_private) if room.current_game_id else None
     if snapshot is None:
         raise HTTPException(status_code=404, detail="Snapshot not found")
-    return snapshot
+    return model_table(snapshot) if table else snapshot
 
 
 @router.post("/api/rooms/{room_id}/games")
@@ -138,8 +141,11 @@ def prepare_room_game(room_id: str, show_private: bool = False):
 
 
 @router.post("/api/rooms/{room_id}/start")
-def start_or_resume_room_game(room_id: str, show_private: bool = False):
-    return start(room_id, moderator=show_private)
+def start_or_resume_room_game(room_id: str, show_private: bool = False, table: bool = False):
+    result = start(room_id, moderator=show_private)
+    if table:
+        result["snapshot"] = model_table(result["snapshot"])
+    return result
 
 
 @router.post("/api/rooms/{room_id}/action")

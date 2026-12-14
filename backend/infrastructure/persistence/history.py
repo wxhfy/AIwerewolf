@@ -5,8 +5,10 @@ from backend.db.database import init_db
 from backend.db.models import AgentDecision
 from backend.db.models import Evaluation
 from backend.db.models import Game
+from backend.db.models import GameRoom
 from backend.db.models import GameSnapshot
 from backend.db.models import LeaderboardEntry
+from backend.db.models import MatchJob
 from backend.db.models import PublishedReview
 from backend.db.models import ReviewReport
 from backend.db.models import Vote
@@ -59,10 +61,18 @@ def get_game(game_id: str) -> dict | None:
         db.close()
 
 
-def list_games(limit: int = 20) -> list[dict]:
+def list_games(limit: int = 20, *, owner_id: str) -> list[dict]:
     db = SessionLocal()
     try:
-        games = db.query(Game).order_by(Game.created_at.desc()).limit(limit).all()
+        games = (
+            db.query(Game)
+            .join(MatchJob, MatchJob.game_id == Game.id)
+            .join(GameRoom, MatchJob.room_id == GameRoom.id)
+            .filter(GameRoom.owner_id == owner_id)
+            .order_by(Game.created_at.desc())
+            .limit(limit)
+            .all()
+        )
         results = []
         for g in games:
             players = [

@@ -51,7 +51,7 @@ def game_review_html(game_id: str):
     if payload is None:
         raise HTTPException(status_code=404, detail="HTML review not found")
     # The frontend embeds this read-only report through its same-origin API proxy.
-    return HTMLResponse(payload, headers={"X-Frame-Options": "SAMEORIGIN"})
+    return HTMLResponse(payload, headers={"X-Frame-Options": "SAMEORIGIN", "Cache-Control": "private, no-store"})
 
 
 @router.get("/api/games/{game_id}/reviews.md")
@@ -68,7 +68,7 @@ def game_review_markdown(game_id: str, download: bool = True):
     payload = get_review_markdown(game_id)
     if payload is None:
         raise HTTPException(status_code=404, detail="Markdown review not found")
-    headers = {}
+    headers = {"Cache-Control": "private, no-store"}
     if download:
         headers["Content-Disposition"] = f'attachment; filename="review-{game_id}.md"'
     return Response(content=payload, media_type="text/markdown; charset=utf-8", headers=headers)

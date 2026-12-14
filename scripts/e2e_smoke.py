@@ -12,6 +12,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+BROWSER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
 
 
 def free_port() -> int:
@@ -21,13 +22,13 @@ def free_port() -> int:
 
 
 def http_get(url: str) -> tuple[int, str]:
-    with urllib.request.urlopen(url, timeout=15) as response:
+    with BROWSER.open(url, timeout=15) as response:
         return int(response.status), response.read().decode("utf-8")
 
 
 def http_post(url: str, timeout: float = 90.0) -> tuple[int, str]:
     request = urllib.request.Request(url, method="POST")
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with BROWSER.open(request, timeout=timeout) as response:
         return int(response.status), response.read().decode("utf-8")
 
 

@@ -8,10 +8,10 @@ import logging
 import os
 import random
 import sys
-import webbrowser
-from uuid import UUID
 
 import httpx
+
+from scripts.view_local_room import open_room
 
 CONFIG = {
     "provider": "siliconflow",
@@ -20,20 +20,22 @@ CONFIG = {
 }
 
 
-def prepare(web: str, players: int, seed: int) -> tuple[str, str]:
-    # Only the public provider configuration goes through the room API.
-    with httpx.Client(base_url=f"{web}/api/", timeout=20, trust_env=False) as api:
-        body = {
-            "name": "月隐村千问局",
-            "seed": seed,
-            "player_count": players,
-            "agent_type": "llm",
-            "llm_config": CONFIG,
-        }
-        room = str(UUID(api.post("rooms", json=body).raise_for_status().json()["id"]))
-        api.post(f"rooms/{room}/prepare?show_private=true").raise_for_status()
-        started = api.post(f"rooms/{room}/start?show_private=true").raise_for_status().json()
-        return room, str(UUID(started["match_id"]))
+def prepare(players: int, seed: int) -> tuple[str, str]:
+    from backend.application.matches.rooms import catalog
+    from backend.application.matches.rooms import start
+    from backend.protocols import RoomCreateRequest
+
+    room = catalog.create_room(
+        RoomCreateRequest(
+            name="月隐村千问局",
+            seed=seed,
+            player_count=players,
+            agent_type="llm",
+            llm_config=CONFIG,
+        )
+    )
+    result = start(room.id, moderator=False)
+    return room.id, result["match_id"]
 
 
 def configure() -> None:
@@ -71,7 +73,7 @@ def run_one(web: str, players: int, seed: int, open_browser: bool) -> None:
         if not probe.json()["choices"][0]["message"]["content"]:
             raise SystemExit("模型未返回文本，未创建房间。")
 
-    room, game = prepare(web, players, seed)
+    room, game = prepare(players, seed)
     worker = MatchWorker()
     job = worker.repository.claim_game(game, worker.worker_id)
     if job is None:
@@ -81,10 +83,12 @@ def run_one(web: str, players: int, seed: int, open_browser: bool) -> None:
             raise ValueError("Unexpected match configuration")
         url = f"{web}/room/{room}/play?mode=ai"
         print(f"观战  {url}", flush=True)
+        if not open_browser:
+            print(f"本机绑定  python -m scripts.view_local_room {room} --port {web.rsplit(':', 1)[1]}", flush=True)
         if open_browser:
             key = os.environ.pop("SILICONFLOW_API_KEY")
             try:
-                webbrowser.open(url)
+                open_room(web, room)
             finally:
                 os.environ["SILICONFLOW_API_KEY"] = key
         state = worker.executor.execute(job)
@@ -94,11 +98,12 @@ def run_one(web: str, players: int, seed: int, open_browser: bool) -> None:
     print(f"第 {state.day} 天结束，正在生成复盘，可能需要几分钟。", flush=True)
     print(f"复盘  {web}/games/{game}/report", flush=True)
     PostGameAnalysisService().execute(game)
-    with httpx.Client(timeout=20, trust_env=False) as api:
-        status = api.get(f"{web}/api/games/{game}/reviews/status").raise_for_status().json()
-    if status.get("status") != "ready":
+    from backend.infrastructure.persistence.history import get_review_reports
+
+    status = get_review_reports(game) or {}
+    if not status.get("html_report") and not status.get("markdown"):
         raise SystemExit("对局已结束，复盘尚未就绪。请稍后刷新复盘页面。")
-    print("复盘已通过质量检查。" if status.get("publishAllowed") else "复盘仅供参考，未通过发布检查。")
+    print("复盘已通过质量检查。" if status.get("publish_allowed") else "复盘仅供参考，未通过发布检查。")
 
 
 def main() -> None:

@@ -7,6 +7,8 @@ from fastapi import APIRouter
 from fastapi import HTTPException
 from fastapi.responses import Response
 
+from backend.interfaces.http.ownership import PlayerActor
+
 router = APIRouter(tags=["games"])
 
 
@@ -37,19 +39,19 @@ def get_game(game_id: str, show_private: bool = False):
 
 
 @router.get("/api/games")
-def list_games():
+def list_games(actor: PlayerActor):
     from backend.infrastructure.persistence.history import list_games as db_list_games
 
-    return db_list_games(limit=200)
+    return db_list_games(limit=200, owner_id=actor.actor_id)
 
 
 @router.get("/api/history")
-def game_history(limit: int = 20):
+def game_history(actor: PlayerActor, limit: int = 20):
     """Return recent game history from the database for the frontend panel."""
     from backend.infrastructure.persistence.history import list_games as db_list_games
 
     try:
-        return db_list_games(limit=limit)
+        return db_list_games(limit=limit, owner_id=actor.actor_id)
     except Exception:
         return []
 
@@ -88,7 +90,7 @@ def replay_game_json(game_id: str, show_private: bool = False, download: bool = 
     payload = get_replay(game_id, show_private=show_private)
     if payload is None:
         raise HTTPException(status_code=404, detail="Game not found")
-    headers = {}
+    headers = {"Cache-Control": "private, no-store"}
     if download:
         headers["Content-Disposition"] = f'attachment; filename="replay-{game_id}.json"'
     return Response(

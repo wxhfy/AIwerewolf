@@ -11,6 +11,7 @@ from fastapi import Query
 from fastapi import Request
 from fastapi.responses import StreamingResponse
 
+from backend.application.matches.timeline import model_table
 from backend.core import telemetry
 from backend.infrastructure.messaging.match_notifications import match_notifications
 from backend.infrastructure.persistence.match_feed import MatchFeedRepository
@@ -43,6 +44,7 @@ async def stream_match(
     match_id: str,
     after_seq: int = Query(default=0, ge=0),
     moderator: bool = Query(default=False),
+    table: bool = False,
     last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
 ) -> StreamingResponse:
     if await asyncio.to_thread(repository.match_status, match_id) is None:
@@ -76,7 +78,9 @@ async def stream_match(
                     if seq <= cursor:
                         continue
                     cursor = seq
-                    payload = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
+                    payload = json.dumps(
+                        model_table(snapshot) if table else snapshot, ensure_ascii=False, separators=(",", ":")
+                    )
                     yield f"id: {seq}\nevent: snapshot\ndata: {payload}\n\n"
                     last_heartbeat = time.monotonic()
 
@@ -113,7 +117,7 @@ async def stream_match(
         generate(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache, no-transform",
+            "Cache-Control": "private, no-store, no-transform",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },

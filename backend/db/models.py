@@ -76,6 +76,9 @@ class GameRoom(Base):
 
     __tablename__ = "rooms"
 
+    # Existing rooms without an established owner remain unassigned.
+    owner_id = Column(String, nullable=True, index=True)
+
     id = Column(String, primary_key=True, default=_uuid)
     name = Column(String, nullable=False)
     seed = Column(Integer, default=7, nullable=False)

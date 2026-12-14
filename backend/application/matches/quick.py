@@ -6,6 +6,7 @@ from random import Random
 from backend.agent_harness.contracts import ActionOption
 from backend.agent_harness.contracts import HarnessResult
 from backend.agent_harness.contracts import ResolvedAction
+from backend.application.matches.timeline import project_timeline
 from backend.domains.werewolf.table_bot import choose_move
 from backend.engine.game import GamePaused
 from backend.engine.game import WerewolfGame
@@ -16,16 +17,6 @@ from backend.engine.rules import build_players
 from backend.engine.rules import get_role_configuration
 
 NAMES = ("初雪", "林深", "岚音", "北辰", "长夏", "星野", "白露", "暮川", "青禾", "南柯", "知秋", "云舟")
-
-
-NOTICES = {
-    "sheriff": ("badge", "当选警长"),
-    "quiet_night": ("news", "昨夜是平安夜"),
-    "tie": ("news", "票数相同，进入加赛发言"),
-    "tie_again": ("news", "再次平票，今天无人出局"),
-    "idiot": ("reveal", "白痴翻牌，失去投票权"),
-    "exile": ("news", "得票最高，请留遗言"),
-}
 
 
 class IllegalMove(ValueError):
@@ -161,72 +152,8 @@ class QuickTable(WerewolfGame):
         }
 
     def _timeline(self) -> list[dict]:
-        """显式投影，屏蔽未授权夜间行动、死亡原因、角色分配、决策元数据和隐藏序号。"""
-        events = []
-        for event in self.state.events:
-            private = event.visibility == "private"
-            if private and self.human and str(self.human) not in event.visible_to:
-                continue
-            data = event.payload
-            phase, kind = event.phase.value, event.type.value
-            text = ""
-            actor = target = None
-            if kind == "PHASE_CHANGED" and phase in {"NIGHT_START", "DAY_START"}:
-                kind = "night" if phase == "NIGHT_START" else "day"
-            elif kind == "CHAT_MESSAGE":
-                kind, actor, text = "speech", data["actor_id"], data["speech"]
-            elif kind == "VOTE_CAST":
-                kind, actor, target = "vote", data["voter_id"], data["target_id"]
-                text = "选警长" if data.get("badge_election") else "加赛" if data.get("is_pk_vote") else "放逐"
-            elif kind == "PLAYER_DIED":
-                kind, target = "death", data["player_id"]
-                camp = data.get("revealed_camp")
-                text = ("被放逐，属于狼队" if camp == "wolf" else "被放逐，属于好人阵营") if camp else "出局"
-            elif kind == "NIGHT_ACTION" and private:
-                kind, actor, target = "skill", data["actor_id"], data.get("target_id")
-                text = {
-                    "guard": "守护",
-                    "witch_save": "使用解药救下",
-                    "witch_poison": "使用毒药",
-                    "attack": "提议夜袭",
-                    "skip": "保留药剂",
-                }.get(data["action_type"])
-                if not text:
-                    continue
-            elif kind == "PRIVATE_INFO" and data.get("kind") == "seer_result":
-                kind, target = "check", data["target_id"]
-                actor = event.visible_to[0] if event.visible_to else None
-                text = "狼人" if data["is_wolf"] else "好人"
-            elif kind == "PRIVATE_INFO" and data.get("kind") == "wolf_attack_tally":
-                kind, target, text = "skill", data["target_id"], "狼队决定夜袭"
-            elif kind == "HUNTER_SHOT":
-                kind, actor, target, text = "skill", data["hunter_id"], data["target_id"], "发动猎人技能"
-            elif kind == "WHITE_WOLF_KING_BOOM":
-                kind, actor, target, text = "skill", data["boom_player_id"], data["target_id"], "自爆带走"
-            elif kind == "SYSTEM_MESSAGE":
-                if "from_id" in data:
-                    kind, actor, target = "badge", data["from_id"], data["to_id"]
-                    text = "移交警徽" if target else "撕毁警徽"
-                elif data.get("notice") in NOTICES:
-                    kind, text = NOTICES[data["notice"]]
-                    target = data.get("player_id")
-                else:
-                    continue
-            elif kind == "GAME_END":
-                kind, text = "end", data["reason"]
-            else:
-                continue
-            events.append(
-                {
-                    "seq": len(events) + 1,
-                    "day": event.day,
-                    "phase": phase,
-                    "kind": kind,
-                    "actor": int(actor) if actor else None,
-                    "target": int(target) if target else None,
-                    "text": text,
-                    "private": private,
-                    **({"weight": data.get("vote_weight", 1)} if kind == "vote" else {}),
-                }
-            )
-        return events
+        return project_timeline(
+            (e.to_dict() for e in self.state.events),
+            {str(p.id): p.seat for p in self.state.players},
+            self.human,
+        )

@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from contextlib import asynccontextmanager
 
+from fastapi import Depends
 from fastapi import FastAPI
 from fastapi import HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,6 +19,7 @@ from backend.interfaces.http.analysis_api import router as analysis_api_router
 from backend.interfaces.http.api_v1 import router as api_v1_router
 from backend.interfaces.http.games import router as games_router
 from backend.interfaces.http.match_stream import router as match_stream_router
+from backend.interfaces.http.ownership import require_play_owner
 from backend.interfaces.http.personas import router as personas_router
 from backend.interfaces.http.research import router as research_router
 from backend.interfaces.http.reviews import router as reviews_router
@@ -46,6 +48,7 @@ class ApiAuthenticationMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         try:
             actor = actor_from_authorization(request.headers.get("authorization"))
+            request.state.actor = actor
             if (
                 request.query_params.get("show_private", "false").lower() == "true"
                 or (request.url.path.endswith("/rooms/snapshot"))
@@ -85,7 +88,7 @@ for router in (
     personas_router,
     rooms_router,
 ):
-    app.include_router(router)
+    app.include_router(router, dependencies=[Depends(require_play_owner)])
 if settings.metrics_enabled:
     from backend.core.telemetry import metrics_response
 

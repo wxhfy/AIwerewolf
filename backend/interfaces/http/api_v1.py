@@ -10,15 +10,20 @@ from backend.application.commands.contracts import MatchCommandResponse
 from backend.application.commands.repository import MatchCommandRepository
 from backend.application.matches.repository import MatchJobRepository
 from backend.core.config import settings
-from backend.core.security import CurrentActor
 from backend.db.database import engine
 from backend.infrastructure.messaging.match_notifications import match_notifications
 from backend.infrastructure.persistence.match_feed import MatchFeedRepository
+from backend.interfaces.http.ownership import PlayerActor
 
 router = APIRouter(prefix="/api/v1")
 match_jobs = MatchJobRepository()
 match_feed = MatchFeedRepository()
 commands = MatchCommandRepository()
+
+
+@router.get("/me", tags=["player"])
+def current_player(actor: PlayerActor) -> dict:
+    return {"user_id": actor.actor_id, "kind": actor.actor_type}
 
 
 @router.get("/health/live", tags=["health"])
@@ -97,6 +102,16 @@ def get_match(match_id: str) -> dict:
 def submit_match_command(
     match_id: str,
     request: MatchCommandRequest,
-    actor: CurrentActor,
+    actor: PlayerActor,
 ) -> dict:
     return commands.submit(match_id, request, actor.actor_id)
+
+
+@router.post("/local-view", tags=["player"])
+def open_local_view(payload: dict[str, str], actor: PlayerActor) -> dict:
+    from backend.application.matches.local_room import accept_invite
+
+    room_id = payload.get("room", "")
+    if actor.actor_type != "guest" or not accept_invite(room_id, payload.get("ticket", ""), actor.actor_id):
+        raise HTTPException(status_code=404, detail="Local view unavailable")
+    return {"room": room_id}
