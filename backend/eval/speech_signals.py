@@ -49,7 +49,44 @@ def _aliases(players: list[dict]) -> dict[str, str]:
     return names
 
 
-def speech_signals(text: str, actor: str, players: list[dict], public_votes: dict[tuple[str, str], str]) -> dict:
+def _check_vote(sentence: str, voter: str, target: str, day: int, ballots: list[dict]) -> tuple[str, str]:
+    """Return a supporting or contradicting public event. Abstain when scope is ambiguous."""
+    if re.search(r"\?|吗|是否|如果|假如|要是|可能|听说|据说|好像|不是|并非", sentence):
+        return "", ""
+    election = bool(re.search(r"警徽|竞选|选警长|上警", sentence))
+    if "选择了" in sentence and not election and "投" not in sentence:
+        return "", ""
+    yesterday = "昨天" in sentence
+    previous = "上轮" in sentence
+    eligible = []
+    for ballot in ballots:
+        payload = ballot["payload"]
+        if ballot.get("phase") not in ("DAY_BADGE_ELECTION", "DAY_VOTE"):
+            continue
+        if bool(payload.get("badge_election") or ballot.get("phase") == "DAY_BADGE_ELECTION") != election:
+            continue
+        if yesterday and (not day or ballot.get("day") != day - 1):
+            continue
+        eligible.append(ballot)
+    if previous and eligible:
+        # A new PK ballot supersedes the regular vote for "last round".
+        last = eligible[-1]
+        eligible = [
+            b
+            for b in eligible
+            if b.get("day") == last.get("day")
+            and bool(b["payload"].get("is_pk_vote")) == bool(last["payload"].get("is_pk_vote"))
+        ]
+    votes = [b for b in eligible if b["payload"].get("voter_id") == voter]
+    for ballot in reversed(votes):
+        if ballot["payload"].get("target_id") == target:
+            return ballot["id"], ""
+    if votes and (yesterday or previous):
+        return "", votes[-1]["id"]
+    return "", ""
+
+
+def speech_signals(text: str, actor: str, players: list[dict], public_votes: list[dict], *, day: int) -> dict:
     aliases = _aliases(players)
     # Match the longest label first and never read an unknown 12号 as 2号.
     pattern = re.compile(
@@ -59,8 +96,10 @@ def speech_signals(text: str, actor: str, players: list[dict], public_votes: dic
     claim = _CLAIM.search(text)
     role = _ROLES.get(claim[1], claim[1].title()) if claim else None
     mentioned, suspected, defended, grounded = [], [], [], []
-    for clause in re.split(r"[,。!?;、\n]", text):
+    contradicted = []
+    for sentence in re.findall(r"[^。!?;\n]+[。!?;]?", text):
         previous = None
+        clause = sentence
         for match in pattern.finditer(clause) if aliases else []:
             pid = aliases[match[0]]
             if not pid:
@@ -73,8 +112,12 @@ def speech_signals(text: str, actor: str, players: list[dict], public_votes: dic
                 voter, end = previous
                 between = clause[end : match.start()].strip()
                 ballot = _VOTE_FACT.fullmatch(between)
-                if ballot and (voter, pid) in public_votes:
-                    grounded.append(public_votes[voter, pid])
+                if ballot:
+                    supporting, conflicting = _check_vote(sentence, voter, pid, day, public_votes)
+                    if supporting:
+                        grounded.append(supporting)
+                    if conflicting:
+                        contradicted.append(conflicting)
                 reported = bool(ballot or _ACCUSE.fullmatch(between) or _DEFEND.fullmatch(between))
             previous = (pid, match.end())
             if pid == actor:
@@ -95,10 +138,11 @@ def speech_signals(text: str, actor: str, players: list[dict], public_votes: dic
     suspected = [pid for pid in dict.fromkeys(suspected) if pid not in conflicts]
     defended = [pid for pid in dict.fromkeys(defended) if pid not in conflicts]
     flags = []
-    if any(token in text for token in ("队友", "昨晚刀", "狼队", "private_reason")):
+    # Public discussion of teammates and emphatic language are not violations.
+    if re.search(r"private_reason|我们(?:的)?狼队|我们昨晚(?:决定|一起)?刀了", text, re.I):
         flags.append("private_info_leak_risk")
-    if any(token in text for token in ("一定", "必然", "百分百", "100%")) and "证据" not in text:
-        flags.append("fabrication_risk")
+    if contradicted:
+        flags.append("vote_record_conflict")
     if len(suspected) > 2:
         flags.append("accuses_many")
     if len(text) < 20:
@@ -114,5 +158,6 @@ def speech_signals(text: str, actor: str, players: list[dict], public_votes: dic
         "suspected_players": suspected,
         "defended_players": defended,
         "mentioned_players": list(dict.fromkeys(mentioned)),
+        "conflicting_event_ids": list(dict.fromkeys(contradicted))[-3:],
         "grounded_event_ids": list(dict.fromkeys(grounded))[-3:],
     }

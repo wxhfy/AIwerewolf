@@ -480,19 +480,19 @@ class SpeechActAnalyzer:
     def analyze(self, state: GameState) -> list[SpeechAct]:
         roster = [p.public_dict() for p in state.players]
         names = {p.id: p.name for p in state.players}
-        ballots: dict[tuple[str, str], str] = {}
+        ballots: list[dict] = []
         acts = []
         for event in sorted(state.events, key=lambda item: item.seq):
             if event.visibility != "public":
                 continue
             payload = event.payload
             if event.type == EventType.VOTE_CAST:
-                ballots[payload.get("voter_id"), payload.get("target_id")] = event.id
+                ballots.append(event.to_dict())
             if event.type != EventType.CHAT_MESSAGE:
                 continue
             actor_id = str(payload.get("actor_id") or "")
             speech = str(payload.get("speech") or "")
-            signals = speech_signals(speech, actor_id, roster, ballots)
+            signals = speech_signals(speech, actor_id, roster, ballots, day=event.day)
             acts.append(
                 SpeechAct(
                     speech_event_id=event.id,
@@ -507,7 +507,7 @@ class SpeechActAnalyzer:
                     mentioned_players=[names[pid] for pid in signals["mentioned_players"]],
                     grounded_event_ids=signals["grounded_event_ids"],
                     risk_flags=signals["risk_flags"],
-                    evidence_event_ids=[event.id, *signals["grounded_event_ids"]],
+                    evidence_event_ids=[event.id, *signals["conflicting_event_ids"], *signals["grounded_event_ids"]],
                     summary=speech[:180],
                 )
             )
@@ -533,7 +533,7 @@ class SuspicionMatrixBuilder:
                         if scores.get(target_id, 0.5) >= 0.58:
                             scores[act.player_id] = min(1.0, scores[act.player_id] + 0.05)
                             evidence[act.player_id].append(event.id)
-                    if "fabrication_risk" in act.risk_flags:
+                    if "vote_record_conflict" in act.risk_flags:
                         scores[act.player_id] = min(1.0, scores[act.player_id] + 0.12)
                         evidence[act.player_id].append(event.id)
                     if "private_info_leak_risk" in act.risk_flags:

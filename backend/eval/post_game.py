@@ -12,7 +12,9 @@ from collections import deque
 from typing import Any
 
 from backend.domains.werewolf.lessons import advice_for
+from backend.engine.game import _split_public_speech_segment
 from backend.engine.models import EventType
+from backend.engine.models import GameEvent
 from backend.eval.per_step_scorer import DecisionScore
 from backend.eval.per_step_scorer import PlayerReviewReport
 from backend.eval.per_step_scorer import ScoredStep
@@ -223,8 +225,60 @@ def _intervention(row: Any, action: dict) -> str:
             return key
     if metadata.get("source") == "fallback":
         return "fallback"
-    if metadata.get("model_backed") is False:
+    if metadata.get("model_backed") is False or metadata.get("source") in {"human", "heuristic"}:
         return "non_model"
+    return ""
+
+
+def _speech_turn(queue: deque[GameEvent], action: dict) -> list[GameEvent]:
+    """Consume one ordered group. Never consume the next turn to fill a missing part."""
+    if not queue:
+        return []
+    group = [queue.popleft()]
+    while queue and queue[0].payload.get("segment_index", 0) != 0:
+        group.append(queue.popleft())
+    segments = (action.get("metadata") or {}).get("segments")
+    sources = segments if isinstance(segments, list) and segments else [action.get("speech") or ""]
+    expected = [part for source in sources for part in _split_public_speech_segment(str(source))]
+    if len(group) != len(expected) or len({event.id for event in group}) != len(group):
+        return []
+    for index, event in enumerate(group):
+        if (
+            event.payload.get("segment_index", 0) != index
+            or event.payload.get("segment_total", 1) != len(group)
+            or event.payload.get("speech") != expected[index]
+            or event.seq != group[0].seq + index
+        ):
+            return []
+    return group
+
+
+def _verify_view(view: dict, pid: str, ballots: dict[str, GameEvent]) -> str:
+    """Validate only facts already visible to this actor. Never fill gaps from the final roster."""
+    if not pid or view.get("player_id") != pid:
+        return "unverified_view"
+    seen = set()
+    for item in view.get("public_events") or []:
+        event_id = item.get("id")
+        ballot = ballots.get(event_id)
+        if item.get("type") != EventType.VOTE_CAST.value and ballot is None:
+            continue
+        payload = item.get("payload") or {}
+        if (
+            ballot is None
+            or event_id in seen
+            or item.get("type") != EventType.VOTE_CAST.value
+            or item.get("visibility") != "public"
+            or item.get("seq") != ballot.seq
+            or item.get("day") != ballot.day
+            or item.get("phase") != ballot.phase.value
+            or any(
+                payload.get(key) != ballot.payload.get(key)
+                for key in ("voter_id", "target_id", "vote_weight", "badge_election", "is_pk_vote")
+            )
+        ):
+            return "unverified_vote_history"
+        seen.add(event_id)
     return ""
 
 
@@ -232,6 +286,7 @@ def build_scoring_inputs(rows: list[Any], state: Any) -> list[dict]:
     """Join persisted actions to public events exactly once, including a second PK ballot."""
     players = {p.id: p for p in state.players}
     events = defaultdict(deque)
+    ballots = {}
     for event in sorted(state.events, key=lambda e: e.seq):
         payload = event.payload
         key = (event.day, event.phase.value)
@@ -241,6 +296,7 @@ def build_scoring_inputs(rows: list[Any], state: Any) -> list[dict]:
             continue
         elif event.type == EventType.VOTE_CAST:
             events[*key, payload.get("voter_id"), "vote"].append(event)
+            ballots[event.id] = event
         elif event.type == EventType.CHAT_MESSAGE:
             events[*key, payload.get("actor_id"), "talk"].append(event)
         elif event.type == EventType.HUNTER_SHOT:
@@ -251,14 +307,18 @@ def build_scoring_inputs(rows: list[Any], state: Any) -> list[dict]:
         pid = row.player_id
         player = players.get(pid)
         view = row.observation or {}
-        if view.get("player_id") != pid:
+        view_error = _verify_view(view, pid, ballots)
+        if view_error:
             view = {}
         phase = str(row.phase or "")
         day = int(row.day or 0)
         action_type = str(action.get("action_type") or "")
         target = str(action.get("target_id") or "")
-        reason = _intervention(row, action)
-        evidence = {}
+        reason = view_error or _intervention(row, action)
+        if player is None or not player.is_ai:
+            reason = reason or "non_model"
+        text = str(action.get("reasoning") or "")
+        evidence = {"view_error": view_error} if view_error else {}
         # TRANSFER_BADGE reuses the vote action but produces a system message.
         ballot = phase in {"DAY_VOTE", "DAY_BADGE_ELECTION"}
         speech = action_type in {"talk", "speech"}
@@ -269,18 +329,36 @@ def build_scoring_inputs(rows: list[Any], state: Any) -> list[dict]:
             seen = max((e.get("seq") or 0 for e in (view.get("public_events") or [])), default=0)
             while queue and seen and queue[0].seq <= seen:
                 queue.popleft()
-            event = queue.popleft() if queue else None
-            field = "speech" if speech else "target_id"
-            if event is None or not action.get(field) or event.payload.get(field) != action.get(field):
+            if speech:
+                group = _speech_turn(queue, action)
+                # Only the text actually shown at the table may reach an evaluator.
+                text = "\n".join(e.payload["speech"] for e in group)
+            else:
+                group = [queue.popleft()] if queue else []
+                if group and (not target or group[0].payload.get("target_id") != target):
+                    group = []
+            if not group:
                 reason = "unmatched_vote" if ballot else "unmatched_speech" if speech else "unmatched_action"
             else:
-                # Keep event references for audit only. Private payloads never enter advice.
-                evidence["evidence_event_ids"] = [event.id]
+                evidence["evidence_event_ids"] = [e.id for e in group]
                 if ballot:
-                    evidence["vote_weight"] = 1.5 if event.payload.get("vote_weight") == 1.5 else 1.0
-                    evidence["is_pk_vote"] = bool(event.payload.get("is_pk_vote"))
-                if event.payload.get("agent_fallback"):
+                    payload = group[0].payload
+                    weight = payload.get("vote_weight", 1.0)
+                    if (
+                        type(weight) not in (int, float)
+                        or weight not in (1, 1.5)
+                        or (phase == "DAY_BADGE_ELECTION" and weight != 1)
+                    ):
+                        reason = "invalid_vote_weight"
+                    else:
+                        evidence["vote_weight"] = float(weight)
+                    evidence["is_pk_vote"] = bool(payload.get("is_pk_vote"))
+                if any(e.payload.get("agent_fallback") for e in group):
                     reason = reason or "fallback"
+                if any(e.payload.get("agent_speech_rewritten") for e in group):
+                    reason = reason or "speech_rewritten"
+                if any(e.payload.get("agent_speech_policy_violations") for e in group):
+                    reason = reason or "speech_policy_violation"
         if reason:
             evidence["learning_block_reason"] = reason
         inputs.append(
@@ -294,9 +372,7 @@ def build_scoring_inputs(rows: list[Any], state: Any) -> list[dict]:
                 "observation": view,
                 "action_type": action_type,
                 "target_id": target,
-                "raw_text": str(
-                    (action.get("speech") if action_type in {"talk", "speech"} else action.get("reasoning")) or ""
-                ),
+                "raw_text": text,
                 **evidence,
             }
         )
@@ -317,22 +393,22 @@ def build_speech_acts_from_decisions(decision_dicts: list[dict]) -> list[dict]:
         view = decision.get("observation") or {}
         if view.get("player_id") != actor:
             view = {}
-        ballots = {}
+        ballots = []
         for event in view.get("public_events") or []:
             if (
                 event.get("type") == EventType.VOTE_CAST.value
                 and event.get("visibility") == "public"
                 and event.get("id")
             ):
-                payload = event.get("payload") or {}
-                ballots[payload.get("voter_id"), payload.get("target_id")] = event["id"]
+                ballots.append(event)
+        ballots.sort(key=lambda e: e.get("seq") or 0)
         acts.append(
             {
                 "decision_id": decision.get("id"),
                 "player_id": actor,
                 "day": decision.get("day", 0),
                 "phase": phase,
-                **speech_signals(text, actor, view.get("players") or [], ballots),
+                **speech_signals(text, actor, view.get("players") or [], ballots, day=decision.get("day", 0)),
                 "raw_text_snippet": text[:100],
             }
         )

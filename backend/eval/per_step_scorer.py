@@ -161,6 +161,11 @@ class PerStepScorer:
                 evidence=["Speech not analyzed."],
                 scoring_tier="deterministic",
             )
+        metadata = {k: act[k] for k in ("grounded_event_ids", "conflicting_event_ids") if act.get(k)}
+        if act.get("conflicting_event_ids"):
+            metadata["learning_block_reason"] = "vote_record_conflict"
+        elif "private_info_leak_risk" in act.get("risk_flags", []):
+            metadata["learning_block_reason"] = "private_info_leak_risk"
         stance = act.get("stance", "neutral")
         risks = len(act.get("risk_flags", [])) * 0.15
         grounded = min(0.2, len(act.get("grounded_event_ids", [])) * 0.1)
@@ -185,6 +190,7 @@ class PerStepScorer:
             overall_score=overall,
             needs_light_llm=(0.25 < correct < 0.75),
             evidence=_talk_evidence(act),
+            metadata=metadata,
             scoring_tier="deterministic",
         )
 
@@ -332,11 +338,14 @@ class PerStepScorer:
         scores = []
         for d in decisions:
             phase = str(d.get("phase", ""))
-            if d.get("learning_block_reason", "").startswith("unmatched_"):
+            if (
+                d.get("learning_block_reason", "").startswith("unmatched_")
+                or d.get("learning_block_reason") == "invalid_vote_weight"
+            ):
                 s = self.score_other(d)
                 s.overall_score = 0.5
                 s.impact = 0.0
-                s.evidence = ["No matching executed event for this decision."]
+                s.evidence = ["Missing or inconsistent execution evidence for this decision."]
             elif d.get("action_type") == "skip":
                 s = self.score_other(d)
             elif "VOTE" in phase or "BADGE_ELECTION" in phase:
@@ -352,7 +361,7 @@ class PerStepScorer:
                 s = self.score_night(d, state)
             else:
                 s = self.score_other(d)
-            for key in ("vote_weight", "is_pk_vote", "evidence_event_ids", "learning_block_reason"):
+            for key in ("vote_weight", "is_pk_vote", "evidence_event_ids", "learning_block_reason", "view_error"):
                 if key in d:
                     s.metadata[key] = d[key]
             if s.metadata.get("learning_block_reason"):
@@ -425,17 +434,10 @@ def _speech_reasoning(text: str, act: dict | None) -> float:
 
 
 def _reasoning(text: str) -> float:
-    if not text:
+    if not text.strip():
         return 0.3
+    # Neither length nor an arbitrary seat number is evidence of reasoning.
     s = 0.5
-    if len(text) > 80:
-        s += 0.15
-    if len(text) > 200:
-        s += 0.10
-    import re
-
-    if re.search(r"\d+号", text):
-        s += 0.10
     if any(w in text for w in ["因为", "所以", "如果", "但是", "因此"]):
         s += 0.10
     return min(0.95, s)

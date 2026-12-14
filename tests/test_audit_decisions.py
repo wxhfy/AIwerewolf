@@ -187,3 +187,44 @@ def test_report_mismatch_sets_nonzero_exit_code(history, monkeypatch, capsys):
     monkeypatch.setattr(audit, "_compute_per_step_scores", lambda state: [])
     assert audit.main(["--sqlite", str(history), "--match-id", "first"]) == 1
     assert json.loads(capsys.readouterr().out)["rule_replay"]["report_agreement"] == 0
+
+
+def test_audit_counts_a_complete_segment_group_once_and_verifies_intervention_metadata(history):
+    with closing(sqlite3.connect(history)) as db, db:
+        snapshot = json.loads(
+            db.execute("SELECT truth_state FROM game_snapshots WHERE game_id='first' AND seq=4").fetchone()[0]
+        )
+        head = snapshot["events"][1]
+        head["payload"].update(segment_index=0, segment_total=2, agent_speech_rewritten=True)
+        tail = {
+            **head,
+            "id": "segment-tail",
+            "seq": 3,
+            "payload": {**head["payload"], "speech": "请解释。", "segment_index": 1},
+        }
+        snapshot["events"].insert(2, tail)
+        for i, event in enumerate(snapshot["events"], 1):
+            event["seq"] = i
+        db.execute("UPDATE game_snapshots SET truth_state=? WHERE game_id='first' AND seq=4", (json.dumps(snapshot),))
+        db.execute(
+            "UPDATE agent_decisions SET parsed_action=? WHERE phase='DAY_SPEECH' AND game_id='first'",
+            (json.dumps({"action_type": "talk", "speech": SECRET + "\n\n请解释。"}),),
+        )
+    result = cli(history, "first")
+    assert result.returncode == 0
+    payload = json.loads(result.stdout)
+    assert payload["rule_replay"]["coverage"]["speeches"] == {"decisions": 1, "matched": 1, "rate": 1.0}
+    assert payload["before_review"]["interventions_excluded"] == payload["before_review"]["interventions"] == 1
+
+
+def test_audit_rejects_misattributed_views_even_when_public_speech_matches(history):
+    with closing(sqlite3.connect(history)) as db, db:
+        db.execute(
+            "UPDATE agent_decisions SET observation=? WHERE phase='DAY_SPEECH' AND game_id='first'",
+            (json.dumps({"player_id": "b"}),),
+        )
+    result = cli(history, "first")
+    assert result.returncode == 1
+    payload = json.loads(result.stdout)
+    assert payload["rule_replay"]["unverified_views"] == 1
+    assert payload["rule_replay"]["coverage"]["speeches"]["matched"] == 1

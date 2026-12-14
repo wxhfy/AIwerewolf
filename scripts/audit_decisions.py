@@ -93,19 +93,28 @@ def _kind(decision: dict) -> str | None:
     return None
 
 
-def _matches(event, decision: dict, score, kind: str) -> bool:
-    # Independently check the event referenced by the scorer, including what was executed.
-    if event is None or (event.day, event.phase.value) != (decision["day"], decision["phase"]):
+def _matches(group: list, decision: dict, score, kind: str) -> bool:
+    # Independently check the event group referenced by the scorer.
+    if not group or any(e is None or (e.day, e.phase.value) != (decision["day"], decision["phase"]) for e in group):
         return False
+    event = group[0]
     payload = event.payload
     pid = decision["player_id"]
     if kind == "speeches":
         return (
-            event.type == EventType.CHAT_MESSAGE
-            and event.visibility == "public"
-            and payload.get("actor_id") == pid
-            and payload.get("speech") == decision["raw_text"]
+            all(
+                part.type == EventType.CHAT_MESSAGE
+                and part.visibility == "public"
+                and part.payload.get("actor_id") == pid
+                and part.payload.get("segment_index", 0) == i
+                and part.payload.get("segment_total", 1) == len(group)
+                and part.seq == event.seq + i
+                for i, part in enumerate(group)
+            )
+            and "\n".join(e.payload.get("speech", "") for e in group) == decision["raw_text"]
         )
+    if len(group) != 1:
+        return False
     if payload.get("target_id") != decision["target_id"]:
         return False
     if kind == "skills":
@@ -150,10 +159,14 @@ def _replay(state: GameState, counts: Counter, pre: Counter) -> None:
     pre["eligible_steps"] += len(admitted)
     for record, decision, score in zip(state.decision_records, inputs, scores, strict=True):
         counts["report_agreement"] += record.id == score.decision_id and reported.get(record.id) == score.overall_score
+        counts["unverified_views"] += bool(score.metadata.get("view_error"))
+        counts["observed_public_ballots"] += sum(
+            e.get("type") == "VOTE_CAST" for e in (record.observation.get("public_events") or [])
+        )
         counts["badge_transfers"] += decision["phase"] == "BADGE_TRANSFER"
         counts["skips"] += decision["action_type"] == "skip"
         ids = score.metadata.get("evidence_event_ids") or []
-        event = events.get(ids[0]) if len(ids) == 1 else None
+        group = [events.get(eid) for eid in ids]
         metadata = (record.parsed_action or {}).get("metadata") or {}
         # Count raw interventions independently of the scorer's exclusion flag.
         if (
@@ -169,25 +182,46 @@ def _replay(state: GameState, counts: Counter, pre: Counter) -> None:
                 )
             )
             or metadata.get("source") == "fallback"
-            or (event and event.payload.get("agent_fallback"))
+            or any(
+                e
+                and (
+                    e.payload.get("agent_fallback")
+                    or e.payload.get("agent_speech_rewritten")
+                    or e.payload.get("agent_speech_policy_violations")
+                )
+                for e in group
+            )
         ):
             pre["interventions"] += 1
             pre["interventions_excluded"] += record.id not in admitted
         kind = _kind(decision)
         if kind:
             counts[kind] += 1
-            if event and event.id not in used and _matches(event, decision, score, kind):
-                used.add(event.id)
+            if len(ids) == len(set(ids)) and used.isdisjoint(ids) and _matches(group, decision, score, kind):
+                used.update(ids)
                 counts[kind + "_matched"] += 1
-                if kind == "ballots" and event.payload.get("vote_weight") == 1.5:
-                    counts["weighted_matches"] += 1
+                if kind == "ballots":
+                    counts["weighted_matches"] += group[0].payload.get("vote_weight") == 1.5
+                    counts["ballot_highlights"] += score.overall_score >= 0.75
+                if kind == "speeches":
+                    counts["segmented_speeches"] += len(group) > 1
+                    counts["grounded_speeches"] += bool(score.metadata.get("grounded_event_ids"))
+                    counts["contradicted_speeches"] += bool(score.metadata.get("conflicting_event_ids"))
 
 
 def audit(path: Path, match_ids: list[str]) -> dict:
     ids = list(dict.fromkeys(match_ids))
     if not ids:
         raise ValueError("Provide at least one match")
-    counts = Counter(weighted_matches=0, weighted_ballots=0, public_ballots=0)
+    counts = Counter(
+        weighted_matches=0,
+        weighted_ballots=0,
+        public_ballots=0,
+        ballot_highlights=0,
+        segmented_speeches=0,
+        grounded_speeches=0,
+        contradicted_speeches=0,
+    )
     pre = Counter(eligible_steps=0, interventions=0, interventions_excluded=0)
     jobs = Counter(
         missing=0,
@@ -212,6 +246,7 @@ def audit(path: Path, match_ids: list[str]) -> dict:
         coverage[kind] = {"decisions": total, "matched": matched, "rate": round(matched / total, 6) if total else None}
     passed = (
         counts["report_agreement"] == counts["decisions"] == counts["report_rows"]
+        and counts["unverified_views"] == 0
         and counts["weighted_ballots"] == counts["weighted_matches"]
         and counts["public_ballots"] == coverage["ballots"]["matched"]
         and all(c["decisions"] == c["matched"] for c in coverage.values())
