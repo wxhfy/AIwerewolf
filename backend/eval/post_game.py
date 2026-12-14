@@ -7,10 +7,16 @@ Called from the engine after game end with access to ground truth
 from __future__ import annotations
 
 import logging
-import re
+from collections import defaultdict
+from collections import deque
 from typing import Any
 
 from backend.domains.werewolf.lessons import advice_for
+from backend.engine.models import EventType
+from backend.eval.per_step_scorer import DecisionScore
+from backend.eval.per_step_scorer import PlayerReviewReport
+from backend.eval.per_step_scorer import ScoredStep
+from backend.eval.speech_signals import speech_signals
 
 logger = logging.getLogger(__name__)
 
@@ -26,16 +32,12 @@ def run_post_game_scoring(
     Returns number of knowledge lessons stored.
     """
     try:
-        from collections import defaultdict
-
         from backend.application.analysis.repository import AnalysisRepository
         from backend.db.database import SessionLocal
         from backend.db.models import AgentDecision
         from backend.eval.knowledge_abstractor import KnowledgeAbstractor
         from backend.eval.knowledge_abstractor import store_lessons_to_db
         from backend.eval.per_step_scorer import PerStepScorer
-        from backend.eval.per_step_scorer import PlayerReviewReport
-        from backend.eval.per_step_scorer import ScoredStep
         from backend.llm import create_client
     except ImportError as e:
         logger.warning(f"Post-game scoring skipped (import error): {e}")
@@ -52,7 +54,7 @@ def run_post_game_scoring(
         decisions = (
             db.query(AgentDecision)
             .filter(AgentDecision.game_id == game_id)
-            .order_by(AgentDecision.day, AgentDecision.created_at)
+            .order_by(AgentDecision.day, AgentDecision.created_at, AgentDecision.id)
             .all()
         )
     finally:
@@ -63,26 +65,7 @@ def run_post_game_scoring(
         return {"decisions_scored": 0, "lessons_stored": 0, "promoted_count": 0} if return_details else 0
 
     # 3. Build decision dicts for scoring
-    decision_dicts: list[dict] = []
-    for row in decisions:
-        pa = row.parsed_action or {}
-        player_id = str(row.player_id or "")
-        decision_dicts.append(
-            {
-                "id": str(row.id or ""),
-                "player_id": player_id,
-                "player_name": _player_name(state_dict, player_id),
-                "observation": row.observation or {},
-                "player_role": _player_role(state_dict, player_id),
-                "day": int(row.day or 0),
-                "phase": str(row.phase or ""),
-                "target_id": str(pa.get("target_id", "") or ""),
-                "action_type": str(pa.get("action_type", "") or ""),
-                # Grade the action visible in the game, never a discarded draft or JSON wrapper.
-                "raw_text": str(pa.get("speech") or pa.get("reasoning") or ""),
-                "vote_weight": float(pa.get("vote_weight", 1.0) or 1.0),
-            }
-        )
+    decision_dicts = build_scoring_inputs(decisions, game_state)
 
     # 4. Build speech_acts from decisions (rule-based, no LLM)
     speech_acts = build_speech_acts_from_decisions(decision_dicts)
@@ -146,47 +129,10 @@ def run_post_game_scoring(
         return 0
 
     # 7. Build ScoredStep objects per player
-    by_player: dict[str, list[ScoredStep]] = defaultdict(list)
-    by_id = {item["id"]: item for item in decision_dicts}
-    for s in scores:
-        d = by_id[s.decision_id]
-        step_type = _phase_to_step_type(s.phase)
-        advice = advice_for(s.phase, s.role, d["action_type"])
-        if not advice or s.scoring_tier == "deterministic_generic":
-            continue
-        by_player[s.player_id].append(
-            ScoredStep(
-                step_id=s.decision_id,
-                step_type=step_type,
-                day=s.day,
-                phase=s.phase,
-                role=s.role,
-                step_score=s.overall_score,
-                scoring_tier=s.scoring_tier,
-                action_summary=advice,
-                is_highlight=s.overall_score >= 0.75,
-                is_mistake=s.overall_score <= 0.30,
-                mistake_type=_infer_mistake_type(s, d),
-                lesson_abstract=advice,
-                lesson_tags=[s.role, step_type, "advice-v2"],
-                evidence_event_ids=[],
-            )
-        )
+    reviews = build_learning_reviews(game_id, scores, decision_dicts)
 
     # 8. Run KnowledgeAbstractor
     abstractor = KnowledgeAbstractor()
-    reviews: list[PlayerReviewReport] = []
-    for player_id, steps in by_player.items():
-        role = _player_role(state_dict, player_id)
-        reviews.append(
-            PlayerReviewReport(
-                game_id=game_id,
-                player_id=player_id,
-                role=role,
-                scored_steps=steps,
-            )
-        )
-
     by_role_lessons = abstractor.abstract_from_game(reviews)
     all_lessons = []
     for lessons in by_role_lessons.values():
@@ -213,137 +159,184 @@ def run_post_game_scoring(
     return stored
 
 
-def build_speech_acts_from_decisions(decision_dicts: list[dict]) -> list[dict]:
-    """Extract speech acts from decisions using rule/keyword-based analysis.
-
-    Analyzes raw_text for claim_role, accuse, defend, vote_intent, and
-    self_defense patterns. Returns a list of speech act dicts suitable for
-    PerStepScorer.score_all().
-
-    No LLM calls — purely regex/keyword matching.
-    """
-    speech_acts: list[dict] = []
-
-    for d in decision_dicts:
-        phase = str(d.get("phase", ""))
-        action_type = str(d.get("action_type", ""))
-        raw_text = str(d.get("raw_text", ""))
-
-        # Filter: only decisions with speech content
-        if action_type not in ("talk", "speech") and "SPEECH" not in phase and "TALK" not in phase:
+def build_learning_reviews(
+    game_id: str, scores: list[DecisionScore], decision_dicts: list[dict]
+) -> list[PlayerReviewReport]:
+    """Preserve audit scores while excluding interventions and ambiguous evidence from learning."""
+    by_player: dict[str, list[ScoredStep]] = defaultdict(list)
+    by_id = {item["id"]: item for item in decision_dicts}
+    for s in scores:
+        d = by_id[s.decision_id]
+        if s.metadata.get("learning_block_reason"):
             continue
-        if not raw_text.strip():
+        step_type = "speech" if s.action_type in {"talk", "speech"} else _phase_to_step_type(s.phase)
+        advice = advice_for(s.phase, s.role, d["action_type"])
+        if not advice or s.scoring_tier == "deterministic_generic":
             continue
-
-        player_id = str(d.get("player_id", ""))
-        day = int(d.get("day", 0))
-
-        # 1. Detect claimed_role
-        claimed_role = None
-        if re.search(r"预言家|预言|查验|查杀", raw_text):
-            claimed_role = "Seer"
-        elif re.search(r"女巫|解药|毒药|救", raw_text):
-            claimed_role = "Witch"
-        elif re.search(r"猎人|开枪", raw_text):
-            claimed_role = "Hunter"
-        elif re.search(r"守卫|守护|守", raw_text):
-            claimed_role = "Guard"
-        elif re.search(r"村民|平民|好人[^\w]|^民|我是民|一张民|普通民", raw_text):
-            claimed_role = "Villager"
-
-        # 2. Detect suspected players (accuse patterns)
-        suspected_players: list[str] = []
-        # Pattern: 怀疑X号/踩X号/X号是狼/X号像狼/X号铁狼/X号狼
-        accuse_patterns = [
-            r"怀疑\s*(\d+)号",
-            r"踩\s*(\d+)号",
-            r"(\d+)号\s*(?:是|像|为|很|都|就)?\s*狼",
-            r"(\d+)号\s*(?:铁狼|像狼|是狼|狼人)",
-        ]
-        for pat in accuse_patterns:
-            for m in re.finditer(pat, raw_text):
-                num = m.group(1)
-                label = f"{num}号"
-                if label not in suspected_players:
-                    suspected_players.append(label)
-
-        # 3. Detect defended players (defend patterns)
-        defended_players: list[str] = []
-        defend_patterns = [
-            r"保\s*(\d+)号",
-            r"站边\s*(\d+)号",
-            r"(\d+)号\s*(?:好人|不像狼|是好人|不是狼|铁好人)",
-        ]
-        for pat in defend_patterns:
-            for m in re.finditer(pat, raw_text):
-                num = m.group(1)
-                label = f"{num}号"
-                if label not in defended_players and label not in suspected_players:
-                    defended_players.append(label)
-
-        # 4. Detect vote intent
-        vote_targets: list[str] = []
-        vote_patterns = [
-            r"(?:归票|投|票|出|放逐)\s*(\d+)号",
-        ]
-        for pat in vote_patterns:
-            for m in re.finditer(pat, raw_text):
-                num = m.group(1)
-                label = f"{num}号"
-                if label not in vote_targets:
-                    vote_targets.append(label)
-
-        # Add vote targets as suspected if not already there
-        for vt in vote_targets:
-            if vt not in suspected_players:
-                suspected_players.append(vt)
-
-        # 5. Detect self-defense
-        has_self_defense = bool(
-            re.search(
-                r"表水|我是好人|我不是狼|自证|解释|听我说",
-                raw_text,
+        by_player[s.player_id].append(
+            ScoredStep(
+                step_id=s.decision_id,
+                step_type=step_type,
+                day=s.day,
+                phase=s.phase,
+                role=s.role,
+                step_score=s.overall_score,
+                scoring_tier=s.scoring_tier,
+                action_summary=advice,
+                is_highlight=s.overall_score >= 0.75,
+                is_mistake=s.overall_score <= 0.30,
+                mistake_type=_infer_mistake_type(s, d),
+                lesson_abstract=advice,
+                lesson_tags=[s.role, step_type, "advice-v2"],
+                evidence_event_ids=s.metadata.get("evidence_event_ids", []),
             )
         )
 
-        # Determine stance
-        if claimed_role:
-            stance = "claim"
-        elif suspected_players:
-            stance = "accuse"
-        elif defended_players:
-            stance = "defend"
-        else:
-            stance = "neutral"
-
-        # Build risk flags
-        risk_flags: list[str] = []
-        if claimed_role and len(claimed_role) > 0:
-            risk_flags.append("claim_role")
-        if len(suspected_players) > 2:
-            risk_flags.append("accuses_many")
-        if len(raw_text) < 20:
-            risk_flags.append("short_speech")
-        if has_self_defense and claimed_role is None:
-            risk_flags.append("self_defense")
-
-        speech_acts.append(
-            {
-                "decision_id": d.get("id"),
-                "player_id": player_id,
-                "day": day,
-                "phase": phase,
-                "stance": stance,
-                "suspected_players": suspected_players,
-                "defended_players": defended_players,
-                "claimed_role": claimed_role,
-                "risk_flags": risk_flags,
-                "grounded_event_ids": [],
-                "raw_text_snippet": raw_text[:100],
-            }
+    reviews: list[PlayerReviewReport] = []
+    for player_id, steps in by_player.items():
+        role = steps[0].role
+        reviews.append(
+            PlayerReviewReport(
+                game_id=game_id,
+                player_id=player_id,
+                role=role,
+                scored_steps=steps,
+            )
         )
 
-    return speech_acts
+    return reviews
+
+
+def _intervention(row: Any, action: dict) -> str:
+    if not row.is_valid:
+        return "invalid_decision"
+    metadata = action.get("metadata") or {}
+    for key in (
+        "policy_overridden",
+        "fallback_used",
+        "fallback",
+        "safe_degradation_used",
+        "speech_rewritten",
+        "speech_repetition_repaired",
+    ):
+        if metadata.get(key):
+            return key
+    if metadata.get("source") == "fallback":
+        return "fallback"
+    if metadata.get("model_backed") is False:
+        return "non_model"
+    return ""
+
+
+def build_scoring_inputs(rows: list[Any], state: Any) -> list[dict]:
+    """Join persisted actions to public events exactly once, including a second PK ballot."""
+    players = {p.id: p for p in state.players}
+    events = defaultdict(deque)
+    for event in sorted(state.events, key=lambda e: e.seq):
+        payload = event.payload
+        key = (event.day, event.phase.value)
+        if event.type == EventType.NIGHT_ACTION and payload.get("actor_id"):
+            events[*key, payload["actor_id"], payload.get("action_type")].append(event)
+        elif event.visibility != "public":
+            continue
+        elif event.type == EventType.VOTE_CAST:
+            events[*key, payload.get("voter_id"), "vote"].append(event)
+        elif event.type == EventType.CHAT_MESSAGE:
+            events[*key, payload.get("actor_id"), "talk"].append(event)
+        elif event.type == EventType.HUNTER_SHOT:
+            events[*key, payload.get("hunter_id"), "shoot"].append(event)
+    inputs = []
+    for row in rows:
+        action = row.parsed_action or {}
+        pid = row.player_id
+        player = players.get(pid)
+        view = row.observation or {}
+        if view.get("player_id") != pid:
+            view = {}
+        phase = str(row.phase or "")
+        day = int(row.day or 0)
+        action_type = str(action.get("action_type") or "")
+        target = str(action.get("target_id") or "")
+        reason = _intervention(row, action)
+        evidence = {}
+        # TRANSFER_BADGE reuses the vote action but produces a system message.
+        ballot = phase in {"DAY_VOTE", "DAY_BADGE_ELECTION"}
+        speech = action_type in {"talk", "speech"}
+        skill = action_type in {"attack", "guard", "divine", "witch_save", "witch_poison", "shoot"}
+        if ballot or speech or skill:
+            queue = events[day, phase, pid, "talk" if speech else action_type]
+            # A ballot already observed belongs to an earlier round.
+            seen = max((e.get("seq") or 0 for e in (view.get("public_events") or [])), default=0)
+            while queue and seen and queue[0].seq <= seen:
+                queue.popleft()
+            event = queue.popleft() if queue else None
+            field = "speech" if speech else "target_id"
+            if event is None or not action.get(field) or event.payload.get(field) != action.get(field):
+                reason = "unmatched_vote" if ballot else "unmatched_speech" if speech else "unmatched_action"
+            else:
+                # Keep event references for audit only. Private payloads never enter advice.
+                evidence["evidence_event_ids"] = [event.id]
+                if ballot:
+                    evidence["vote_weight"] = 1.5 if event.payload.get("vote_weight") == 1.5 else 1.0
+                    evidence["is_pk_vote"] = bool(event.payload.get("is_pk_vote"))
+                if event.payload.get("agent_fallback"):
+                    reason = reason or "fallback"
+        if reason:
+            evidence["learning_block_reason"] = reason
+        inputs.append(
+            {
+                "id": str(row.id or ""),
+                "player_id": pid,
+                "player_name": player.name if player else "",
+                "player_role": player.role.value if player else "",
+                "day": day,
+                "phase": phase,
+                "observation": view,
+                "action_type": action_type,
+                "target_id": target,
+                "raw_text": str(
+                    (action.get("speech") if action_type in {"talk", "speech"} else action.get("reasoning")) or ""
+                ),
+                **evidence,
+            }
+        )
+    return inputs
+
+
+def build_speech_acts_from_decisions(decision_dicts: list[dict]) -> list[dict]:
+    """Use only ballot facts available to the speaker when the decision was made."""
+    acts = []
+    for decision in decision_dicts:
+        phase = decision.get("phase", "")
+        text = decision.get("raw_text", "")
+        if not text.strip() or (
+            decision.get("action_type") not in {"talk", "speech"} and "SPEECH" not in phase and "TALK" not in phase
+        ):
+            continue
+        actor = decision.get("player_id", "")
+        view = decision.get("observation") or {}
+        if view.get("player_id") != actor:
+            view = {}
+        ballots = {}
+        for event in view.get("public_events") or []:
+            if (
+                event.get("type") == EventType.VOTE_CAST.value
+                and event.get("visibility") == "public"
+                and event.get("id")
+            ):
+                payload = event.get("payload") or {}
+                ballots[payload.get("voter_id"), payload.get("target_id")] = event["id"]
+        acts.append(
+            {
+                "decision_id": decision.get("id"),
+                "player_id": actor,
+                "day": decision.get("day", 0),
+                "phase": phase,
+                **speech_signals(text, actor, view.get("players") or [], ballots),
+                "raw_text_snippet": text[:100],
+            }
+        )
+    return acts
 
 
 # ---- helpers ----
@@ -364,20 +357,6 @@ def _build_state_dict(game_state: Any) -> dict:
             }
         )
     return {"players": players}
-
-
-def _player_name(state: dict, pid: str) -> str:
-    for p in state["players"]:
-        if p["id"] == pid:
-            return p["name"]
-    return ""
-
-
-def _player_role(state: dict, pid: str) -> str:
-    for p in state["players"]:
-        if p["id"] == pid:
-            return p["role"]
-    return ""
 
 
 def _phase_to_step_type(phase: str) -> str:

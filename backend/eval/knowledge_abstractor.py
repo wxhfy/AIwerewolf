@@ -199,13 +199,29 @@ class KnowledgeAbstractor:
             Dict mapping role → list of lessons for that role.
         """
         by_role: Dict[str, List[AbstractedLesson]] = {}
+        strongest = {}
         for review in reviews:
-            lessons = self.abstract_from_review(review)
-            for lesson in lessons:
-                role = lesson.target_role
-                if role not in by_role:
-                    by_role[role] = []
-                by_role[role].append(lesson)
+            for lesson in self.abstract_from_review(review):
+                if "advice-v2" not in lesson.tags:
+                    by_role.setdefault(lesson.target_role, []).append(lesson)
+                    continue
+                # The store counts independent games, not players. Resolve ties before
+                # the first upsert so a seat-order permutation cannot change quality.
+                key = (
+                    lesson.source_game_id,
+                    lesson.target_role,
+                    lesson.phase,
+                    lesson.recommended_action,
+                    lesson.experiment_id,
+                )
+                previous = strongest.get(key)
+                if previous is None or (lesson.quality_score, lesson.source_step_id) > (
+                    previous.quality_score,
+                    previous.source_step_id,
+                ):
+                    strongest[key] = lesson
+        for lesson in strongest.values():
+            by_role.setdefault(lesson.target_role, []).append(lesson)
         return by_role
 
     # ============================================================

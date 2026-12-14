@@ -7,6 +7,7 @@ from backend.db.models import Base
 from backend.db.models import Game
 from backend.db.models import PublishedReview
 from backend.db.models import StrategyKnowledgeDoc
+from backend.db.models import TrackCPostGameJob
 from backend.domains.werewolf.lessons import advice_for
 
 
@@ -40,6 +41,20 @@ def test_recall_requires_two_approved_sources_and_freezes_only_general_tips():
             db.flush()
             return snapshot_advice(db, "next", ["Seer"], 9)
 
+        assert snap() == {}  # A report alone cannot authorize learning.
+        jobs = [
+            TrackCPostGameJob(game_id=mid, status="completed", extra_metadata={"learning_status": "completed"})
+            for mid in sources
+        ]
+        db.add(jobs[0])
+        assert snap() == {}
+        db.add(jobs[1])
+        jobs[1].extra_metadata = {"learning_status": "blocked"}
+        assert snap() == {}
+        jobs[1].extra_metadata = {"learning_status": "completed"}
+        jobs[1].status = "running"
+        assert snap() == {}
+        jobs[1].status = "completed"
         assert snap()["Seer"]["DAY_VOTE"] == [advice]
         assert all(mid not in str(snap()) for mid in sources)
         assert snapshot_advice(db, sources[0], ["Seer"], 9) == {}

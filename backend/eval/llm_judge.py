@@ -81,6 +81,7 @@ class PerStepScore:
     evidence: list[str]
     judge_agreement: float = 0.0  # std across judges for panel scoring
     rubric_version: str = RUBRIC_VERSION
+    panel_scores: tuple[float, ...] = ()
 
 
 class LLMJudgePanel:
@@ -376,6 +377,7 @@ class LLMJudgePanel:
             overall=trimmed_mean,
             evidence=[],
             judge_agreement=judge_agreement,
+            panel_scores=tuple(scores),
         )
 
     def _call_llm(self, system: str, user: str, max_tokens: int = 800) -> str:

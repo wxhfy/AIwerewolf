@@ -32,18 +32,20 @@ def snapshot_advice(db: Session, match_id: str, roles: list[str], player_count: 
     sources = {mid for doc in docs for mid in (doc.source_report_ids or []) if isinstance(mid, str)}
     if not sources:
         return {}
+    # Reports may exist before the analysis job finishes. Missing jobs are
+    # unverified sources, as are failed attempts or completed but blocked jobs.
     approved = {
         mid
-        for (mid,) in db.query(PublishedReview.game_id).filter(
+        for mid, metadata in db.query(PublishedReview.game_id, TrackCPostGameJob.extra_metadata)
+        .join(TrackCPostGameJob, TrackCPostGameJob.game_id == PublishedReview.game_id)
+        .filter(
             PublishedReview.game_id.in_(sources),
             PublishedReview.status == "approved",
             PublishedReview.publish_allowed.is_(True),
+            TrackCPostGameJob.status == "completed",
         )
+        if (metadata or {}).get("learning_status") == "completed"
     }
-    # A report can precede a failed, interrupted or disqualified analysis.
-    for job in db.query(TrackCPostGameJob).filter(TrackCPostGameJob.game_id.in_(sources)):
-        if job.status != "completed" or (job.extra_metadata or {}).get("learning_status") != "completed":
-            approved.discard(job.game_id)
     result = {}
     for doc in docs:
         ids = set(doc.source_report_ids or [])

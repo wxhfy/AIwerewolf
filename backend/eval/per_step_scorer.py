@@ -153,7 +153,7 @@ class PerStepScorer:
                 phase=decision.get("phase", "DAY_SPEECH"),
                 action_type="talk",
                 correctness=0.45,
-                reasoning_quality=_reasoning(decision.get("raw_text", "")),
+                reasoning_quality=_speech_reasoning(decision.get("raw_text", ""), act),
                 timeliness=0.7,
                 impact=0.3,
                 overall_score=0.45,
@@ -168,7 +168,7 @@ class PerStepScorer:
         correct = max(0.1, min(0.95, stance_s - risks + grounded))
         impact = 0.3 + min(0.3, len(act.get("suspected_players", [])) * 0.05)
         overall = round(
-            0.40 * correct + 0.35 * _reasoning(decision.get("raw_text", "")) + 0.10 * 0.7 + 0.15 * impact, 3
+            0.40 * correct + 0.35 * _speech_reasoning(decision.get("raw_text", ""), act) + 0.10 * 0.7 + 0.15 * impact, 3
         )
         return DecisionScore(
             decision_id=decision.get("id", ""),
@@ -179,7 +179,7 @@ class PerStepScorer:
             phase=decision.get("phase", "DAY_SPEECH"),
             action_type="talk",
             correctness=correct,
-            reasoning_quality=_reasoning(decision.get("raw_text", "")),
+            reasoning_quality=_speech_reasoning(decision.get("raw_text", ""), act),
             timeliness=0.7,
             impact=impact,
             overall_score=overall,
@@ -294,10 +294,16 @@ class PerStepScorer:
                 score.heavy_llm_score = result.overall / 10.0  # normalize [0,10] → [0,1]
                 score.scoring_tier = "heavy_llm"
                 score.metadata["judge_agreement"] = getattr(result, "judge_agreement", None)
+                votes = result.panel_scores
+                score.metadata["panel_votes"] = len(votes)
+                # Opposing highlight and mistake judgments are not consensus.
+                if votes and min(votes) <= 3 and max(votes) >= 7.5:
+                    score.metadata["learning_block_reason"] = "judge_disagreement"
         except Exception:
             score.metadata["heavy_llm_unavailable"] = True
         if score.heavy_llm_score is None:
             score.metadata["heavy_llm_unavailable"] = True
+            score.metadata["learning_block_reason"] = "panel_unavailable"
         return score
 
     # ---- Full Cascade Orchestration ----
@@ -326,7 +332,14 @@ class PerStepScorer:
         scores = []
         for d in decisions:
             phase = str(d.get("phase", ""))
-            if "VOTE" in phase or "BADGE_ELECTION" in phase:
+            if d.get("learning_block_reason", "").startswith("unmatched_"):
+                s = self.score_other(d)
+                s.overall_score = 0.5
+                s.impact = 0.0
+                s.evidence = ["No matching executed event for this decision."]
+            elif d.get("action_type") == "skip":
+                s = self.score_other(d)
+            elif "VOTE" in phase or "BADGE_ELECTION" in phase:
                 s = self.score_vote(d, state)
             elif (
                 d.get("action_type") in {"talk", "speech"}
@@ -339,6 +352,11 @@ class PerStepScorer:
                 s = self.score_night(d, state)
             else:
                 s = self.score_other(d)
+            for key in ("vote_weight", "is_pk_vote", "evidence_event_ids", "learning_block_reason"):
+                if key in d:
+                    s.metadata[key] = d[key]
+            if s.metadata.get("learning_block_reason"):
+                s.needs_light_llm = False
             scores.append(s)
 
         # Tier 2: Light LLM for ambiguous decisions
@@ -391,6 +409,21 @@ def _align(s, pid):
     return "?"
 
 
+def _speech_reasoning(text: str, act: dict | None) -> float:
+    """Do not reward padding or a numeric seat over a name."""
+    if not text.strip():
+        return 0.3
+    act = act or {}
+    score = 0.5
+    if act.get("suspected_players") or act.get("defended_players"):
+        score += 0.1
+    if any(marker in text for marker in ("因为", "所以", "如果", "但是", "因此", "除非")):
+        score += 0.1
+    if act.get("grounded_event_ids"):
+        score += 0.2
+    return score
+
+
 def _reasoning(text: str) -> float:
     if not text:
         return 0.3
@@ -440,6 +473,12 @@ def _night_correct(at, trole, talign):
             if talign == "wolf"
             else (0.75, ["Saved villager"])
         )
+    if at == "shoot":
+        if talign == "wolf":
+            return 0.95, ["Hunter identified a wolf"]
+        if talign == "village":
+            return 0.05 if trole in _KEY_VILLAGE else 0.20, ["Hunter eliminated a villager"]
+        return 0.50, ["Unknown hunter target"]
     if at == "witch_poison":
         return (
             (0.95, [f"Poisoned wolf {trole}"])
@@ -483,9 +522,19 @@ def _visible_context(decision: dict) -> str:
         payload = event.get("payload") or {}
         private.append({k: str(payload[k])[:60] for k in ("kind", "target_id", "is_wolf") if k in payload})
     context = {
+        "座位表": [
+            [p.get("seat"), str(p.get("id") or "")[:40], str(p.get("name") or "")[:32]] for p in view.get("players", [])
+        ],
         "存活座位": [p.get("seat") for p in view.get("players", []) if p.get("alive")],
         "可选目标": [p.get("id") for p in view.get("legal_targets", []) if isinstance(p, dict)],
         "公开记录": recent,
         "本人结果": private,
     }
-    return json.dumps(context, ensure_ascii=False)[:2400]
+    # Drop whole old records, never truncate JSON or expose additional fields.
+    for group in (recent, private, context["座位表"], context["可选目标"]):
+        while group:
+            payload = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
+            if len(payload) <= 2400:
+                return payload
+            group.pop(0)
+    return "{}"

@@ -16,7 +16,7 @@ from backend.db.models import TrackCPostGameJob
 from backend.db.transactions import write_transaction
 from backend.infrastructure.persistence.reviews import trace_gaps
 
-CURRENT_VERSION = "per-step-v2"
+CURRENT_VERSION = "per-step-v3"
 
 
 def _latest_scores(db, game_id: str):
