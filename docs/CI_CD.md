@@ -14,7 +14,7 @@
 1. **静态检查**。Python 3.12、Ruff 0.17.7。执行 `make lint`、`bash -n scripts/deploy_remote.sh` 和 `go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.9 -shellcheck=""`。Go 使用 1.25。前端在 Node.js 22 执行 `npm ci --legacy-peer-deps`、`npm run lint` 和 `npm run build`。
 2. **测试**。PR 主套件跳过三个长耗时文件，文件清单以 [CI](../.github/workflows/ci.yml) 为准。[定时验收](../.github/workflows/acceptance.yml) 单独运行这些文件及关键证据测试。JUnit 文件分别保留 7 天和 14 天。核对 skipped 及原因，空缺数据不能作为模型质量通过的证据。
 3. **恢复**。CI 在专用 PostgreSQL 16 实例运行 `python -m scripts.reliability_smoke`。仅对本机可创建临时库的测试实例设置 `RELIABILITY_DATABASE_URL`。脚本创建和清理独立数据库，验证并发、进程接管、顺序快照和 ACK 丢失。消息确认在这一项中模拟。
-4. **容器集成**。构建两份带 revision 标签的镜像。独立项目 wolfci 启动 PostgreSQL、Redis、Nginx、前端、两个 API、两个 Match Worker 和一个 Analysis Worker。模型固定为 fake。检查并发开局、断点续流、终局和复盘，再用 Chromium 检查入座、旁观、断网重载、丢失确认、双用户和导出。失败先看步骤与容器状态，结束自动清理容器。Kafka 和 Grafana 通过[单独演练](../DEPLOY.md#无密钥演练)核验。
+4. **容器集成**。使用 Ubuntu 24.04，升级 runner 前先核实当前锁定的 Playwright 对 Chromium 的系统支持。构建两份带 revision 标签的镜像。独立项目 wolfci 启动 PostgreSQL、Redis、Nginx、前端、两个 API、两个 Match Worker 和一个 Analysis Worker。模型固定为 fake。检查并发开局、断点续流、终局和复盘，再用 Chromium 检查入座、旁观、断网重载、丢失确认、双用户和导出。失败先看步骤与容器状态，结束自动清理容器。Kafka 和 Grafana 通过[单独演练](../DEPLOY.md#无密钥演练)核验。
 5. **镜像交接**。推送触发的集成任务用 docker save 导出已通过测试的两个镜像及 ID，保留 2 天。[发布任务](../.github/workflows/release.yml)按本次运行的 artifact ID 下载、导入、比对两个镜像 ID 和 revision，全部吻合后才登录 GHCR。过期后重跑整条 CI。镜像是 Linux runner 的原生架构，未做多架构发布。
 
 在本机按部署指南启动演练项目后，可以单独重放浏览器检查。仅对独立模拟环境执行。

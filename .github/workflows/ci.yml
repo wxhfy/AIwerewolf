@@ -129,7 +129,8 @@ jobs:
       COMPOSE_PROJECT_NAME: wolfci
       COMPOSE_FILE: docker-compose.yml:docker-compose.exercise.yml
     needs: [test, frontend, recovery]
-    runs-on: ubuntu-latest
+    # The locked Playwright Chromium build supports Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Validate compose file
