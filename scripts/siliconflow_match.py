@@ -12,6 +12,7 @@ import sys
 import httpx
 
 from scripts.view_local_room import open_room
+from scripts.view_local_room import require_local_database
 
 CONFIG = {
     "provider": "siliconflow",
@@ -58,6 +59,7 @@ def configure() -> None:
 
 
 def run_one(web: str, players: int, seed: int, open_browser: bool) -> None:
+    require_local_database()
     from backend.application.analysis.service import PostGameAnalysisService
     from backend.db.database import init_db
     from backend.workers.match_worker import MatchWorker
@@ -75,7 +77,7 @@ def run_one(web: str, players: int, seed: int, open_browser: bool) -> None:
 
     room, game = prepare(players, seed)
     worker = MatchWorker()
-    job = worker.repository.claim_game(game, worker.worker_id)
+    job = worker.repository.claim_game(game, worker.worker_id, lease_seconds=worker.lease_seconds)
     if job is None:
         raise SystemExit("未取得本局任务，请检查数据库路径是否与本机 API 一致、是否另有对局进程。")
     try:
@@ -92,8 +94,14 @@ def run_one(web: str, players: int, seed: int, open_browser: bool) -> None:
             finally:
                 os.environ["SILICONFLOW_API_KEY"] = key
         state = worker.executor.execute(job)
-    except (Exception, KeyboardInterrupt) as exc:
-        worker.repository.fail(job.id, worker.worker_id, type(exc).__name__)
+    except (Exception, KeyboardInterrupt, SystemExit) as exc:
+        worker.repository.fail(
+            job.id,
+            worker.worker_id,
+            type(exc).__name__,
+            attempt=job.attempts,
+            retryable=not isinstance(exc, (KeyboardInterrupt, SystemExit, ValueError)),
+        )
         raise
     print(f"第 {state.day} 天结束，正在生成复盘，可能需要几分钟。", flush=True)
     print(f"复盘  {web}/games/{game}/report", flush=True)
