@@ -10,6 +10,16 @@ from backend.engine.models import Player
 from backend.engine.models import Role
 
 
+def roster_roles(payload: dict[str, Any]) -> list[str]:
+    """Extract the roles for first-claim advice without raising on malformed legacy records."""
+    players = payload.get("players")
+    if not isinstance(players, list) or not all(
+        isinstance(player, dict) and isinstance(player.get("role"), str) for player in players
+    ):
+        return []
+    return [player["role"] for player in players]
+
+
 @dataclass(frozen=True)
 class MatchExecutionSpec:
     """Serializable input required to reproduce a prepared AI match roster."""
@@ -73,6 +83,8 @@ class MatchExecutionSpec:
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> MatchExecutionSpec:
+        if not payload.get("match_id") or not payload.get("room_id") or not roster_roles(payload):
+            raise ValueError("Incomplete prepared match")
         return cls(
             match_id=str(payload["match_id"]),
             room_id=str(payload["room_id"]),

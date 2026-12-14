@@ -15,6 +15,7 @@ from sqlalchemy import or_
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.application.matches.recall import snapshot_advice
+from backend.application.matches.spec import roster_roles
 from backend.core.config import _bool_env
 from backend.core.retry import failure_code
 from backend.core.retry import retry_delay
@@ -24,6 +25,7 @@ from backend.db.models import GameRoom
 from backend.db.models import MatchCheckpoint
 from backend.db.models import MatchJob
 from backend.db.transactions import write_transaction
+from backend.infrastructure.persistence.common import _comparable_utc
 
 
 def _now() -> datetime:
@@ -129,12 +131,14 @@ class MatchJobRepository:
             row = query.order_by(MatchJob.created_at.asc()).first()
             if row is None:
                 return None
-            if not row.attempts and "recall_by_role" not in (row.payload or {}):
-                players = (row.payload or {}).get("players", [])
+            # A broken legacy roster must reach the executor's per-job failure handler.
+            # Raising before the claim commits would keep this row first in every poll.
+            payload = row.payload if isinstance(row.payload, dict) else {}
+            if not row.attempts and "recall_by_role" not in payload and (roles := roster_roles(payload)):
                 advice = {}
-                if _bool_env("TRACK_C_RECALL_ENABLED", True) and players and not os.getenv("TIER_EXPERIMENT_ID"):
-                    advice = snapshot_advice(db, row.game_id, [p["role"] for p in players], len(players))
-                row.payload = {**(row.payload or {}), "recall_by_role": advice}
+                if _bool_env("TRACK_C_RECALL_ENABLED", True) and not os.getenv("TIER_EXPERIMENT_ID"):
+                    advice = snapshot_advice(db, row.game_id, roles, len(roles))
+                payload = row.payload = {**payload, "recall_by_role": advice}
             row.status = "running"
             row.retry_at = None
             row.worker_id = worker_id
@@ -150,7 +154,7 @@ class MatchJobRepository:
                 room.status = "running"
                 room.updated_at = now.timestamp()
             db.flush()
-            return ClaimedMatchJob(row.id, row.game_id, row.room_id, dict(row.payload or {}), row.attempts)
+            return ClaimedMatchJob(row.id, row.game_id, row.room_id, dict(payload), row.attempts)
 
     def heartbeat(
         self,
@@ -171,7 +175,7 @@ class MatchJobRepository:
             now = _now()
             if row is None or (attempt is not None and row.attempts != attempt):
                 raise RuntimeError(f"Worker {worker_id} no longer owns job {job_id}")
-            if row.lease_expires_at is None or row.lease_expires_at.replace(tzinfo=timezone.utc) <= now:
+            if row.lease_expires_at is None or _comparable_utc(row.lease_expires_at) <= now:
                 raise RuntimeError(f"Worker {worker_id} lease expired for job {job_id}")
             row.heartbeat_at = now
             row.lease_expires_at = now + timedelta(seconds=lease_seconds)
@@ -225,6 +229,10 @@ class MatchJobRepository:
                 .first()
             )
             if row is None or (attempt is not None and row.attempts != attempt):
+                return
+            # A late model error cannot consume the recovery path, even before the
+            # sweeper has handed this attempt to a replacement.
+            if row.lease_expires_at is None or _comparable_utc(row.lease_expires_at) <= _now():
                 return
             checkpoint = db.query(MatchCheckpoint).filter(MatchCheckpoint.game_id == row.game_id).first()
             recoverable = retryable and checkpoint is not None and int(row.attempts or 0) < int(row.max_attempts or 1)

@@ -57,16 +57,32 @@ SELECT status, COUNT(*), MIN(created_at)
 FROM match_jobs GROUP BY status;
 ```
 
+### 查被隔离的赛后消息
+
+分析 Worker 分派 `match.analysis.requested` 前会核实原局已经结束。源记录不存在或未完局时，该消息单独记为 `failed`，保留 ID 和尝试次数，日志事件为 `analysis.dispatch_failed`。同批正常对局照常处理。以下 SQL 只读内部消息，不包括 Kafka 生命周期事件。
+
+```sql
+SELECT e.id, e.aggregate_id AS match_id, e.attempts, e.created_at, g.status AS game_status
+FROM outbox_events e LEFT JOIN games g ON g.id = e.aggregate_id
+WHERE e.aggregate_type = 'match' AND e.event_type = 'match.analysis.requested'
+  AND e.status = 'failed' AND e.last_error = 'MissingFinishedMatch'
+ORDER BY e.created_at LIMIT 50;
+```
+
+先核实数据库恢复范围、原局 ID 及终局证据。源对局确实恢复为 `finished` 后，后台核对会自动重新分派原记录。已存在的分析任务不会因此重置。不要直接伪造终局或把 Outbox 改成已投递。
+
 ### 重试和人工处理
 
 | 环节 | 基础栈默认值 | 处理原则 |
 | --- | --- | --- |
 | 对局 | `MATCH_WORKER_POLL_SECONDS=1`，`MATCH_MAX_ATTEMPTS=3` | 领取次数含首次。存在检查点、有剩余次数且错误可重试才重新排队。Worker 将 ValueError 视为不可重试 |
-| 租约 | `MATCH_LEASE_SECONDS=600`，`MATCH_LEASE_RECOVERY_SECONDS=30` | 进度和有界慢决策续租。过期后由空闲 Worker 扫描接管。演练覆盖为 15 秒和 2 秒 |
+| 租约 | `MATCH_LEASE_SECONDS=600`，`MATCH_LEASE_RECOVERY_SECONDS=30` | 进度和有界慢决策续租。过期或缺少租约时，旧 Worker 返回的失败也不能覆盖对局。由空闲 Worker 扫描接管。演练覆盖为 15 秒和 2 秒 |
 | 赛后 | 轮询 2 秒，每批最多 5 个，`ANALYSIS_JOB_STALE_SECONDS=900`，默认最多 3 次 | 定期刷新领取时间。令牌变更后旧执行者不能写入。状态重建失败直接失败 |
 | 模型 | `LLM_TIMEOUT_SECONDS=30`，`LLM_MAX_RETRIES=1` | 模型端重试和整局重新领取分别计数。调高前先核对供应商配额及单次决策时限 |
 | 数据库轮询 | 连接或连接池异常时退避上限 30 秒 | 恢复连接后继续轮询，轮询失败本身不消耗任务次数 |
 | 业务重试及 Relay | 指数退避并加随机抖动，上限 300 秒 | 对局和分析查看 `retry_at`，Kafka 查看 `available_at`。Relay 没有自动转死信的次数上限 |
+
+入队记录缺少角色或座位列表格式错误时，Worker 只将该局判为失败，保留原始记录，后续对局继续领取。排查时先检查写入版本和备份完整性，不要重新随机分配角色。
 
 暂停中的对局先通过原页面恢复。已失败且耗尽次数的对局，保留记录定位原因，修复后新开一局。不要直接修改租约、清空动作或覆盖检查点。需重做赛后分析时，由原用户向 `POST /api/v1/matches/{id}/analysis/retry` 发起请求，返回 202 后轮询分析接口。正在执行或对局尚未结束会返回 409，已在排队则保持原计划。已完成任务再次提交会重新排队，应避免反复执行。
 
@@ -123,14 +139,14 @@ moonlab ps -a
 
 ### Worker 中断与双实例竞争
 
-独立脚本需要允许创建和删除临时库的本机 PostgreSQL 账户。下例采用演练栈端口和公开的测试默认值。脚本创建随机测试库、启动两个本地 API，模拟进程中断、竞争接管、跨实例 SSE 续读和一次消息 ACK 丢失，正常退出时清理临时库。模型与 ACK 使用模拟实现，该脚本不连接 Redis 或 Kafka。
+独立脚本需要允许创建和删除临时库的本机 PostgreSQL 账户。下例采用演练栈端口和公开的测试默认值。脚本创建随机测试库、启动两个本地 API，模拟进程中断、竞争接管、跨实例 SSE 续读、来源缺失的分析消息、并发 Relay 和一次消息 ACK 丢失，正常退出时清理临时库。模型与 ACK 使用模拟实现，该脚本不连接 Redis 或 Kafka。
 
 ```bash
 RELIABILITY_DATABASE_URL=postgresql+psycopg2://werewolf:werewolf_dev_password@127.0.0.1:15433/werewolf \
   .venv/bin/python -m scripts.reliability_smoke
 ```
 
-通过标志为 `PASS 2 APIs, 1 owner`，决策前缀保持一致，快照连续，评分齐全，完局消息重发仍使用原 ID。若中途强制退出，先检查临时进程是否仍有连接，按创建记录核实临时库归属再处理。
+通过标志为 `PASS 2 APIs, 1 owner`，决策前缀保持一致，快照连续，评分齐全，完局消息重发仍使用原 ID，输出 `1 orphan isolated` 表示异常的内部消息已隔离。若中途强制退出，先检查临时进程是否仍有连接，按创建记录核实临时库归属再处理。
 
 ### 中间件中断
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from sqlalchemy import and_
 from sqlalchemy import or_
 
+from backend.core.telemetry import emit
 from backend.db.analysis_claim import guard_analysis_write
 from backend.db.database import SessionLocal
 from backend.db.database import init_db
@@ -22,6 +23,8 @@ from backend.infrastructure.persistence.match_lease import MatchLease
 from backend.infrastructure.persistence.match_state import _persist_finished_game
 from backend.infrastructure.persistence.reviews import _save_post_game_metrics
 from backend.infrastructure.persistence.reviews import save_published_review
+
+_MISSING_FINISHED_MATCH = "MissingFinishedMatch"
 
 
 def _ensure_match_analysis_outbox(db, game_id: str, *, source: str) -> OutboxEvent:
@@ -44,9 +47,9 @@ def _ensure_match_analysis_outbox(db, game_id: str, *, source: str) -> OutboxEve
         )
         db.add(event)
         db.flush()
-    elif event.status == "failed":
+    elif event.status == "failed" and event.last_error == _MISSING_FINISHED_MATCH:
         event.status = "pending"
-        event.updated_at = _now()
+        event.last_error = ""
     return event
 
 
@@ -157,34 +160,48 @@ def complete_match_transaction(
 def dispatch_match_analysis_outbox(*, limit: int = 50) -> int:
     """Relay committed analysis events into the durable Analysis Job table."""
     init_db()
-    db = SessionLocal()
-    try:
-        query = (
+    rejected = []
+    with write_transaction(SessionLocal) as db:
+        events = (
             db.query(OutboxEvent)
-            .filter(OutboxEvent.event_type == "match.analysis.requested", OutboxEvent.status == "pending")
-            .order_by(OutboxEvent.created_at.asc())
+            .filter_by(aggregate_type="match", event_type="match.analysis.requested", status="pending")
+            .order_by(OutboxEvent.created_at, OutboxEvent.id)
+            .with_for_update(skip_locked=True)
             .limit(max(1, limit))
+            .all()
         )
-        if db.bind is not None and db.bind.dialect.name == "postgresql":
-            query = query.with_for_update(skip_locked=True)
-        events = query.all()
+        if not events:
+            return 0
+        # The generic outbox has no FK. A partial restore may leave an event
+        # without a finished source. Never acknowledge it or poison the batch.
+        finished = {
+            mid
+            for (mid,) in db.query(Game.id)
+            .filter(Game.id.in_({event.aggregate_id for event in events}), Game.status == "finished")
+            .order_by(Game.id)
+            .with_for_update()
+        }
         for event in events:
-            game_id = str(event.aggregate_id)
+            game_id = event.aggregate_id
+            event.attempts = int(event.attempts or 0) + 1
+            if game_id not in finished:
+                event.status = "failed"
+                event.last_error = _MISSING_FINISHED_MATCH
+                rejected.append((game_id, event.id))
+                continue
             _ensure_track_c_post_game_job_row(db, game_id, source="outbox_relay")
             event.status = "published"
-            event.attempts = int(event.attempts or 0) + 1
+            event.last_error = ""
             event.published_at = _now()
-        db.commit()
-        return len(events)
-    finally:
-        db.close()
+    for game_id, event_id in rejected:
+        emit("analysis.dispatch_failed", match_id=game_id, event_id=event_id, status=_MISSING_FINISHED_MATCH)
+    return len(events) - len(rejected)
 
 
 def reconcile_finished_match_analysis(*, limit: int = 100) -> int:
     """Repair finished games missing either side of the analysis boundary."""
     init_db()
-    db = SessionLocal()
-    try:
+    with write_transaction(SessionLocal) as db:
         rows = (
             db.query(Game)
             .outerjoin(TrackCPostGameJob, TrackCPostGameJob.game_id == Game.id)
@@ -198,7 +215,11 @@ def reconcile_finished_match_analysis(*, limit: int = 100) -> int:
             )
             .filter(
                 Game.status == "finished",
-                or_(TrackCPostGameJob.id.is_(None), OutboxEvent.id.is_(None)),
+                or_(
+                    TrackCPostGameJob.id.is_(None),
+                    OutboxEvent.id.is_(None),
+                    and_(OutboxEvent.status == "failed", OutboxEvent.last_error == _MISSING_FINISHED_MATCH),
+                ),
             )
             .order_by(Game.finished_at.asc(), Game.id.asc())
             .with_for_update(of=Game, skip_locked=True)
@@ -208,7 +229,4 @@ def reconcile_finished_match_analysis(*, limit: int = 100) -> int:
         for game in rows:
             _ensure_track_c_post_game_job_row(db, game.id, source="reconciler")
             _ensure_match_analysis_outbox(db, game.id, source="reconciler")
-        db.commit()
         return len(rows)
-    finally:
-        db.close()

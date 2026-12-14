@@ -194,7 +194,22 @@ def exercise():
         final = get_match_checkpoint(mid)
         assert final["status"] == "finished" and final["seq"] == seq[-1]
         assert final["cursor"]["decision_ids"] == [record.id for record in state.decision_records]
+        # A partial restore can leave an internal event whose source match is absent.
+        # It must not stop another game's scoring or cause a false broker notification.
+        orphan_id = str(uuid.uuid4())
+        with SessionLocal.begin() as db:
+            db.add(
+                OutboxEvent(
+                    id=orphan_id,
+                    aggregate_type="match",
+                    aggregate_id=str(uuid.uuid4()),
+                    event_type="match.analysis.requested",
+                )
+            )
         assert sum(pool.map(lambda _: AnalysisWorker().run_once(), range(2))) == 1
+        with SessionLocal() as db:
+            orphan = db.get(OutboxEvent, orphan_id)
+            assert orphan.status == "failed" and orphan.attempts == 1 and not orphan.published_at
         summary = browser.get(f"{urls[0]}/api/v1/matches/{mid}/analysis").raise_for_status().json()
         assert summary["decision_count"] == summary["evaluated_decision_count"] > 0 and summary["trace_gaps"] == 0
         with SessionLocal() as db:
@@ -215,11 +230,17 @@ def exercise():
         assert relay_one(ack)
         assert not relay_one(ack)
         time.sleep(2.1)
-        assert relay_one(ack) and relay_one(ack) and not relay_one(ack)
+        # Concurrent relay instances compete after recovery. No analysis fact can overtake the match ACK.
+        sent = sum(pool.map(lambda _: relay_one(ack), range(6)))
+        # Contenders may all skip the first relay's row before its transaction commits.
+        assert sent in (1, 2)
+        if sent == 1:
+            assert relay_one(ack)
+        assert not relay_one(ack)
         assert attempts[0] == attempts[1]
         assert [e["event_type"] for e in attempts] == [MATCH_COMPLETED, MATCH_COMPLETED, ANALYSIS_COMPLETED]
         print(
-            f"PASS 2 APIs, 1 owner, {len(prefix)} recovered decisions, {len(seq)} snapshots, {summary['decision_count']} scores, 2 ordered facts with 1 retry"
+            f"PASS 2 APIs, 1 owner, {len(prefix)} recovered decisions, {len(seq)} snapshots, {summary['decision_count']} scores, 2 ordered facts with 1 retry, 1 orphan isolated"
         )
 
 

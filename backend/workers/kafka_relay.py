@@ -17,6 +17,7 @@ from backend.core.telemetry import emit
 from backend.db.database import SessionLocal
 from backend.db.database import init_db
 from backend.db.models import OutboxEvent
+from backend.db.transactions import write_transaction
 from backend.infrastructure.messaging.events import ANALYSIS_COMPLETED
 from backend.infrastructure.messaging.events import EVENT_TYPES
 from backend.infrastructure.messaging.events import MATCH_COMPLETED
@@ -25,7 +26,7 @@ from backend.workers.polling import run_loop
 
 def relay_one(send) -> bool:
     now = datetime.now(timezone.utc)
-    with SessionLocal.begin() as db:
+    with write_transaction(SessionLocal) as db:
         query = db.query(OutboxEvent).filter(
             OutboxEvent.status == "pending", OutboxEvent.event_type.in_(EVENT_TYPES), OutboxEvent.available_at <= now
         )

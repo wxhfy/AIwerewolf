@@ -1,3 +1,7 @@
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
+
 from sqlalchemy import create_engine
 from sqlalchemy import inspect
 
@@ -169,6 +173,7 @@ def test_execution_failure_requeues_from_checkpoint() -> None:
                 attempts=1,
                 max_attempts=2,
                 worker_id="worker-1",
+                lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
             )
         )
     save_match_checkpoint(
