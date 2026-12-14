@@ -694,7 +694,11 @@ class WerewolfGame:
         self._log(
             EventType.SYSTEM_MESSAGE,
             "public",
-            {"message": f"{winner.name} won the badge election and becomes sheriff."},
+            {
+                "message": f"{winner.name} won the badge election and becomes sheriff.",
+                "notice": "sheriff",
+                "player_id": winner.id,
+            },
         )
         # Election done — clear ballot/candidate roster so day 2+ won't loop.
         self.state.badge.candidates = []
@@ -1008,7 +1012,9 @@ class WerewolfGame:
             names = [self.state.player(death["player_id"]).name for death in unique_deaths]
             self._log(EventType.SYSTEM_MESSAGE, "public", {"message": f"Night deaths: {', '.join(names)}."})
         else:
-            self._log(EventType.SYSTEM_MESSAGE, "public", {"message": "No one died last night."})
+            self._log(
+                EventType.SYSTEM_MESSAGE, "public", {"message": "No one died last night.", "notice": "quiet_night"}
+            )
         # Hunter killed at night can shoot (unless poisoned - handled in _kill)
         for death in unique_deaths:
             target = self.state.player(death["player_id"])
@@ -1088,7 +1094,9 @@ class WerewolfGame:
         if not pk_players:
             return
         names = ", ".join(player.name for player in pk_players)
-        self._log(EventType.SYSTEM_MESSAGE, "public", {"message": f"Vote tie. PK speeches between {names}."})
+        self._log(
+            EventType.SYSTEM_MESSAGE, "public", {"message": f"Vote tie. PK speeches between {names}.", "notice": "tie"}
+        )
 
         # Sequential PK speeches: each side can answer the prior speaker.
         pk_sorted = self._seat_sorted(pk_players)
@@ -1194,7 +1202,9 @@ class WerewolfGame:
         if len(target_ids) > 1 and self.state.pk_targets:
             self.state.day_history[self.state.day] = {"voteTie": True}
             self._log(
-                EventType.SYSTEM_MESSAGE, "public", {"message": "PK vote tied again. No one is eliminated today."}
+                EventType.SYSTEM_MESSAGE,
+                "public",
+                {"message": "PK vote tied again. No one is eliminated today.", "notice": "tie_again"},
             )
             self.state.pk_targets = []
             self.state.pk_source = None
@@ -1211,7 +1221,11 @@ class WerewolfGame:
             self._log(
                 EventType.SYSTEM_MESSAGE,
                 "public",
-                {"message": f"{executed.name} revealed as Idiot and survives exile, but loses voting rights."},
+                {
+                    "message": f"{executed.name} revealed as Idiot and survives exile, but loses voting rights.",
+                    "notice": "idiot",
+                    "player_id": executed.id,
+                },
             )
             self.state.pk_targets = []
             self.state.pk_source = None
@@ -1220,7 +1234,11 @@ class WerewolfGame:
             return
         # 先公布投票结果，再遗言（CLAUDE.md 规则 #4）
         target = self.state.player(target_id)
-        self._log(EventType.SYSTEM_MESSAGE, "public", {"message": f"{target.name} was voted out."})
+        self._log(
+            EventType.SYSTEM_MESSAGE,
+            "public",
+            {"message": f"{target.name} was voted out.", "notice": "exile", "player_id": target.id},
+        )
         self._last_words_phase(target_id)
         self._kill(target_id, "vote")
         # Check win immediately after death — skip hunter/badge on decided game

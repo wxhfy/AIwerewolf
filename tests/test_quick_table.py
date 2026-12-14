@@ -131,3 +131,16 @@ def test_watch_speakers_do_not_echo_same_lines_or_double_claim():
             assert signature not in seen
             seen.add(signature)
         assert len(fake_seers) <= 1
+
+
+def test_journal_survives_localized_system_messages():
+    from backend.application.matches.quick import QuickTable
+    from backend.engine.models import EventType
+
+    game = QuickTable(17, 9, "watch", None, [])
+    table = game.play_turn()
+    assert any(e["kind"] == "badge" for e in table["events"])
+    for event in game.state.events:
+        if event.type == EventType.SYSTEM_MESSAGE:
+            event.payload["message"] = "系统提示"
+    assert game._timeline() == table["events"]
