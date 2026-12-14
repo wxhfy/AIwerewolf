@@ -6,9 +6,37 @@
 
 <p align="center"><strong>面向非对称信息博弈的多智能体认知决策、完整回放与策略演化平台</strong></p>
 
-AI 狼人杀不是把多个模型简单接到聊天室里，而是一套由后端状态机主持、严格裁剪角色视角、异步执行完整对局并保存全流程证据的研究与工程系统。当前主线聚焦 **纯 AI 对局闭环**，真人对战暂不开放。
+打开首页就能在 **月隐村** 入座或旁观。想观察大模型博弈和赛后评估，进入右上角的 **模型房**。
 
-## 项目目标
+| 入口 | 玩法 | 运行条件 |
+|---|---|---|
+| `/` → 入座 | 你坐 1 号位，按身份决定查验、夜间行动、竞选、发言、投票和遗言 | 前端 + API，其余席位使用本地规则策略 |
+| `/` → 旁观 | 全身份视角，支持暂停、单步、倍速、跳至本轮末尾和终局分段回看 | 同上，无需模型密钥 |
+| `/arena` → 模型房 | 7–12 人大模型对局、角色记忆与策略评测 | 服务端模型配置、数据库与对局 Worker，赛后分析另需 Analysis Worker |
+
+### 先玩一局
+
+使用 Python 3.12 和 Node.js 22。在仓库根目录启动单进程 API，开发环境默认使用 SQLite。
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+AIWEREWOLF_SKIP_DOTENV=true DATABASE_URL='' .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+```
+
+在另一个终端启动前端，打开 [月隐村](http://127.0.0.1:3001/)。
+
+```bash
+cd frontend
+npm ci
+npm run dev -- --hostname 127.0.0.1
+```
+
+建议先选九人经典局、预言家。点红圈头像后确认查验，白天可输入「我怀疑 3 号」。右侧「笔记」能查阅一个人的发言、行动和得票。完整规则、续玩条件和测试命令见[快速桌说明](docs/quick-table.md)。
+
+## 模型房与评估平台
+
+### 项目目标
 
 系统围绕四个目标设计：
 
@@ -32,7 +60,7 @@ AI 狼人杀不是把多个模型简单接到聊天室里，而是一套由后�
 | Track B 逐步复盘、报告和运行指标 | 已实现 |
 | Track C 策略知识抽取与检索回流 | 已实现现有链路 |
 
-## 总体架构
+## 模型房架构
 
 ```text
 浏览器展示层
@@ -109,7 +137,7 @@ PlayerView
 | 领域引擎 | Python dataclass、Enum、确定性状态机 |
 | Agent | 自研可迁移 Harness、结构化动作协议、动态认知记忆 |
 | 模型接入 | OpenAI-compatible / Anthropic-compatible 客户端适配 |
-| 数据库 | SQLAlchemy、PostgreSQL；SQLite 仅用于单进程测试 |
+| 数据库 | SQLAlchemy、PostgreSQL；SQLite 用于单进程测试与本地演示 |
 | 通知 | Redis，可降级为数据库轮询 |
 | 本地编排 | Docker Compose |
 
@@ -136,7 +164,7 @@ AIwerewolf/
 └── Makefile
 ```
 
-## 快速启动
+## 启动完整模型服务
 
 ### Docker Compose
 
@@ -189,6 +217,9 @@ SQLite 只适用于测试和单进程演示。API 与 Worker 分进程运行时�
 | `GET /api/v1/health/live` | 进程存活检查 |
 | `GET /api/v1/health/ready` | 数据库和 Redis 就绪检查 |
 | `GET /api/v1/system/capabilities` | 查询当前部署能力 |
+| `POST /api/v1/tables` | 新建本地策略快速桌 |
+| `POST /api/v1/tables/{id}/moves` | 提交当前版本动作 |
+| `GET /api/v1/tables/{id}/stream` | 读取当前席位可见的有序事件和合法选项 |
 | `POST /api/rooms` | 创建纯 AI 房间 |
 | `POST /api/rooms/{room_id}/prepare` | 创建并持久化初始对局 |
 | `POST /api/rooms/{room_id}/start` | 提交 Match Worker 任务 |
@@ -240,8 +271,8 @@ cd frontend && npm run lint && npm run build
 
 ## 支持范围
 
-- 当前版本面向纯 AI 对局，支持房间创建、对局执行、状态流订阅、历史回放和赛后分析。
-- 真人席位、真人行动提交和混合对局不属于当前公开功能范围。
+- 模型房面向纯 AI 对局，支持房间创建、对局执行、状态流订阅、历史回放和赛后分析。
+- 快速桌支持一名真人与本地策略玩家同桌。暂不支持多人联机或真人加入模型房。
 - SQLite 适用于单进程测试和本地演示；多进程运行使用 PostgreSQL 与 Redis。
 - 详细部署约束、运维门槛和内部工程状态请查看 `docs/architecture/` 下的架构文档，不在项目首页展开。
 
