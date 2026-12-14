@@ -71,6 +71,7 @@ export class TableError extends Error {
   constructor(
     public status: number,
     message: string,
+    public retrySeconds?: number,
   ) {
     super(message);
   }
@@ -83,14 +84,15 @@ export async function post(path: string, payload: object) {
     signal: AbortSignal.timeout(15000),
   });
   const value = await res.json().catch(() => ({}));
+  if (res.status === 429) {
+    const after = Number(res.headers.get("Retry-After"));
+    const seconds = Number.isSafeInteger(after) && after > 0 ? after : 3;
+    throw new TableError(res.status, `操作太快，请在 ${seconds} 秒后再试。`, seconds);
+  }
   if (!res.ok)
     throw new TableError(
       res.status,
-      res.status === 429
-        ? `操作太快，请在 ${res.headers.get("Retry-After") || 3} 秒后再试。`
-        : typeof value.detail === "string"
-          ? value.detail
-          : "牌桌暂时无法连接，请重试。",
+      typeof value.detail === "string" ? value.detail : "牌桌暂时无法连接，请重试。",
     );
   return value;
 }

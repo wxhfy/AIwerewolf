@@ -32,17 +32,22 @@ export function useTable(id: string) {
   const [pending, setPending] = useState(false);
   const savedKey = "moon.projection." + id;
   const moveKey = "moon.move." + id;
+  const retryKey = moveKey + ".retry";
+  const [retryAt, setRetryAt] = useState(0);
+  const retryUntil = useRef(0);
+  const retried = useRef(false);
   const cursorKey = "moon.cursor." + id;
   const queued = useRef<Move | undefined>(undefined);
   const lock = useRef(false);
   const initialized = useRef(false);
   const sync = useCallback(
     async (move?: Move) => {
-      if (lock.current) return;
+      if (lock.current || retryUntil.current > Date.now()) return;
       lock.current = true;
       setBusy(true);
       setError("");
       if (move) {
+        retried.current = false;
         queued.current = move;
         saveSession(moveKey, move);
       }
@@ -50,6 +55,8 @@ export function useTable(id: string) {
       function clearCommand() {
         queued.current = undefined;
         saveSession(moveKey);
+        saveSession(retryKey);
+        setRetryAt(0);
         setPending(false);
       }
       function show(next: Table) {
@@ -63,8 +70,18 @@ export function useTable(id: string) {
         setTable(next);
       }
       try {
-        if (!initialized.current && !command) await getViewer();
+        if (!initialized.current) await getViewer();
         if (command) {
+          const due = readSession<number>(retryKey);
+          if (due && due > Date.now()) {
+            retryUntil.current = due;
+            setRetryAt(due);
+            setPending(true);
+            const saved = readSession<Table>(savedKey);
+            if (saved) show(saved);
+            return;
+          }
+          if (due) retried.current = true;
           // Exact replay covers both a lost request and a lost response. Never advance the revision locally.
           try {
             await post("/" + id + "/moves", command);
@@ -72,7 +89,18 @@ export function useTable(id: string) {
             if (!(e instanceof TableError) || e.status >= 500) throw e;
             if (e.status === 429) {
               setPending(true);
-              setError(e.message);
+              const saved = readSession<Table>(savedKey);
+              if (saved) show(saved);
+              if (!retried.current && e.retrySeconds && e.retrySeconds <= 120) {
+                const nextAttempt = Date.now() + e.retrySeconds * 1000;
+                retried.current = true;
+                saveSession(retryKey, nextAttempt);
+                retryUntil.current = nextAttempt;
+                setRetryAt(nextAttempt);
+              } else {
+                setError(e.message);
+                setRetryAt(0);
+              }
               return;
             }
             clearCommand();
@@ -114,8 +142,20 @@ export function useTable(id: string) {
         setBusy(false);
       }
     },
-    [id, cursorKey, savedKey, moveKey],
+    [id, cursorKey, savedKey, moveKey, retryKey],
   );
+  useEffect(() => {
+    if (!retryAt) return;
+    const timer = setTimeout(
+      () => {
+        setRetryAt(0);
+        retryUntil.current = 0;
+        if (navigator.onLine) void sync();
+      },
+      Math.max(0, retryAt - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [retryAt, sync]);
   const loaded = !!table;
   useEffect(() => {
     if (loaded) void prepareShell().catch(() => {});
@@ -133,10 +173,10 @@ export function useTable(id: string) {
     };
   }, [sync]);
   useEffect(() => {
-    if (!offline || busy || error || !navigator.onLine) return;
+    if (!offline || busy || retryAt || error || !navigator.onLine) return;
     const timer = setTimeout(() => void sync(), 8000);
     return () => clearTimeout(timer);
-  }, [offline, sync, busy, error]);
+  }, [offline, sync, busy, error, retryAt]);
   const send = useCallback(
     (option: string, speech = "") => {
       if (!table || busy || pending) return;
@@ -168,6 +208,7 @@ export function useTable(id: string) {
     busy: busy || pending,
     offline,
     pending,
+    retryAt,
     error,
     sync: () => void sync(),
   };

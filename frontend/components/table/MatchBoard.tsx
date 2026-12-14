@@ -160,11 +160,17 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
         {(play.offline || quick?.pending) && (
           <div className="offlineNotice" role="status">
             <span>
-              {quick?.pending ? "行动待同步 · 恢复连接后核对本轮结果" : "当前离线 · 可回看已收到的消息"}
+              {quick?.retryAt
+                ? "行动待同步 · 已保存，稍后自动重试"
+                : quick?.pending
+                  ? "行动待同步 · 恢复连接后核对本轮结果"
+                  : "当前离线 · 可回看已收到的消息"}
             </span>
-            <button className="lineBtn" onClick={play.sync}>
-              立即同步
-            </button>
+            {!quick?.retryAt && !issue && (
+              <button className="lineBtn" onClick={play.sync}>
+                立即同步
+              </button>
+            )}
           </div>
         )}
         {issue}

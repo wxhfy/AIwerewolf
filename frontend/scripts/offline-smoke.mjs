@@ -54,8 +54,24 @@ try {
     await faces.first().waitFor();
     assert.equal(await faces.count(), 9);
     await faces.evaluateAll((images) => Promise.all(images.map((image) => image.decode())));
+    const moveTimes = [];
+    await page.route("**/moves", async (route) => {
+        moveTimes.push(Date.now());
+        if (moveTimes.length === 1) {
+            await route.fulfill({ status: 429, headers: { "Retry-After": "1" }, json: { detail: "busy" } });
+        } else {
+            await route.continue();
+        }
+    });
     await ctx.setOffline(false);
+    await page
+        .getByText(/稍后自动重试/)
+        .first()
+        .waitFor({ timeout: 5000 });
     await page.locator(".line.check.personal").first().waitFor();
+    assert.equal(moveTimes.length, 2);
+    assert(moveTimes[1] - moveTimes[0] >= 950, "must respect the retry window");
+    await page.unroute("**/moves");
     assert.equal((await read()).revision, 1);
     assert.equal((await read()).events.filter((e) => e.kind === "check").length, 1);
     for (let i = 0; i < 20; i++) {
