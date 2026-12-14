@@ -106,7 +106,7 @@ export default function FixedReplayDemoPage() {
                     <strong>{p.name}</strong>
                     <small>
                       {roles[p.role as Role][0]}
-                      {done ? " · " + p.finalScore : ""}
+                      {done ? " · AI" + p.seat + " · " + p.finalScore.toFixed(1) + " 分" : ""}
                     </small>
                   </span>
                 </div>

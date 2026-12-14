@@ -113,11 +113,24 @@ try {
     await page.locator(".sceneChange[data-phase=end][open]").waitFor();
     await page.keyboard.press("Escape");
     await page.locator(".ending").waitFor();
+    const seat = page.getByTestId("seat-score-1");
+    await seat.getByText("AI1", { exact: true }).waitFor({ timeout: 60000 });
+    const statusPath = "/api/games/" + match + "/reviews/status";
+    const saved = await (await ctx.request.get(statusPath)).json();
+    assert.equal(saved.playerScores.length, 7);
+    const ai1 = saved.playerScores.find((row) => row.seat === 1);
+    assert(ai1?.isAi && Number.isFinite(ai1.score));
+    const firstScore = ai1.score.toFixed(1);
+    assert.equal(await seat.locator("strong").innerText(), firstScore + " 分");
+    assert((await seat.innerText()).includes(ai1.name));
+    await page.getByText("模拟局 · 评分仅供演练。", { exact: true }).waitFor();
     assert.equal(await me(ctx), viewer);
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.locator(".ending").waitFor();
     await page.keyboard.press("Escape");
+    await page.getByTestId("seat-score-1").getByText(firstScore, { exact: false }).waitFor();
     for (const url of [
+        statusPath,
         route + "/snapshot",
         "/api/v1/matches/" + match + "/analysis",
         "/api/matches/" + match + "/stream",
@@ -147,9 +160,14 @@ try {
     await doc.locator(".report").waitFor({ timeout: 60000 });
     assert.equal(await doc.locator(".sb-row").count(), 7);
     assert.equal(await doc.locator(".pc-name").count(), 7);
+    const reportScore = doc.locator(".sb-row").filter({ hasText: ai1.name }).locator(".sb-score");
+    assert.equal(await reportScore.innerText(), firstScore);
     const audit = await (await ctx.request.get("/api/v1/matches/" + match + "/analysis")).json();
     assert.equal(audit.job.status, "completed");
     assert.equal(audit.trace_gaps, 0);
+    assert.equal(audit.learning_status, "blocked");
+    assert.equal(audit.learning_block_reason, "simulated_model");
+    assert.deepEqual(audit.strategy_counts, {});
     assert.equal(audit.decision_count, audit.evaluated_decision_count);
     assert(audit.decision_count > 0);
     assert.deepEqual(errors, []);
@@ -157,7 +175,7 @@ try {
         "PASS",
         match,
         "SSE, offline refresh, visitor isolation, export, night/day/end, review",
-        audit.decision_count,
+        audit.decision_count, "AI1", ai1.name, firstScore,
     );
 } finally {
     await browser.close();

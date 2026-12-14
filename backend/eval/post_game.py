@@ -125,7 +125,7 @@ def run_post_game_scoring(
     )
 
     if not allow_learning:
-        logger.info("Track C skipped after review rejection: %s", game_id)
+        logger.info("Track C skipped because match is ineligible: %s", game_id)
         if return_details:
             return {"decisions_scored": decisions_scored, "lessons_stored": 0, "promoted_count": 0}
         return 0

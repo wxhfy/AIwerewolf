@@ -6,6 +6,7 @@ import Link from "next/link";
 import { CSSProperties, useCallback, useMemo, useRef, useState } from "react";
 import { Journal, Marks, Mark } from "@/components/table/Journal";
 import { Scene } from "./Scene";
+import { MatchScores } from "@/components/review/MatchScores";
 import { Flight, Identity } from "@/components/table/Effects";
 import { Icon } from "@/components/table/Icon";
 import Portrait from "@/components/table/Portrait";
@@ -336,6 +337,7 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
                       </Link>
                     </div>
                   </div>
+                  {room?.match && <MatchScores matchId={room.match} offline={play.offline} />}
                 </div>
               ) : prompt && quick ? (
                 <TurnActions

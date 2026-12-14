@@ -162,7 +162,15 @@ class AnalysisRepository:
                 .group_by(StrategyKnowledgeDoc.status)
                 .all()
             )
-            learning_status = (job.extra_metadata or {}).get("learning_status") if job else None
+            job_metadata = (job.extra_metadata or {}) if job else {}
+            learning_status = job_metadata.get("learning_status")
+            learning_block_reason = job_metadata.get("learning_block_reason")
+            # Old jobs can say completed even when the recorded provider was fake.
+            if learning_status == "completed" and not learning_block_reason:
+                has_simulation = db.query(AgentDecision.id).filter_by(game_id=game_id, provider="fake").first()
+                if has_simulation:
+                    learning_status = "blocked"
+                    learning_block_reason = "simulated_model"
             gaps = trace_gaps(game_id, db) if game.status == "finished" else 0
             if gaps:
                 learning_status = "blocked"
@@ -200,6 +208,7 @@ class AnalysisRepository:
                 "scoring_tiers": tiers,
                 "evaluator_versions": versions,
                 "learning_status": learning_status or "pending",
+                "learning_block_reason": learning_block_reason,
                 "fallback_count": fallback_count,
                 "strategy_counts": {str(status): int(count) for status, count in strategy_rows},
             }

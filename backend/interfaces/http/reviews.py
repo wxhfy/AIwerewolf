@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from math import isfinite
+
 from fastapi import APIRouter
 from fastapi import HTTPException
 from fastapi.responses import HTMLResponse
@@ -17,6 +19,32 @@ def game_reviews(game_id: str):
     if payload is None:
         raise HTTPException(status_code=404, detail="Review not found")
     return payload
+
+
+def _player_scores(payload: dict) -> list[dict]:
+    # The published Track B report owns the score. The terminal roster only
+    # supplies the seat and display label. No private evidence leaves this probe.
+    players = {
+        row["id"]: row
+        for row in (payload.get("replay_bundle") or {}).get("players", [])
+        if isinstance(row, dict) and isinstance(row.get("seat"), int) and row.get("id")
+    }
+    scores = []
+    for row in (payload.get("review_report") or {}).get("scoreboard", []):
+        if not isinstance(row, dict):
+            continue
+        player = players.get(row.get("player_id"))
+        score = row.get("adjusted_final_score")
+        if (
+            not player
+            or not isinstance(player.get("name"), str)
+            or not isinstance(player.get("is_ai"), bool)
+            or type(score) not in (int, float)
+            or not isfinite(score)
+        ):
+            continue
+        scores.append({"seat": player["seat"], "name": player["name"], "isAi": player["is_ai"], "score": score})
+    return sorted(scores, key=lambda row: row["seat"])
 
 
 @router.get("/api/games/{game_id}/reviews/status")
@@ -40,6 +68,7 @@ def game_review_status(game_id: str):
         "grade": payload.get("grade"),
         "score": payload.get("score"),
         "publishedAt": payload.get("published_at"),
+        "playerScores": _player_scores(payload),
     }
 
 

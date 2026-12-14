@@ -12,16 +12,20 @@ export interface MatchAnalysis {
   evaluator_versions?: Record<string, number>;
   scoring_tiers: Record<string, number>;
   learning_status: string;
+  learning_block_reason?: string | null;
   trace_gaps: number;
   fallback_count: number;
   strategy_counts: Record<string, number>;
 }
+
+export type PlayerScore = { seat: number; name: string; isAi: boolean; score: number };
 
 export interface ReviewStatus {
   game_id?: string;
   status: "idle" | "pending" | "ready" | "error";
   hasHtml: boolean;
   hasMarkdown: boolean;
+  playerScores?: PlayerScore[];
   publishAllowed?: boolean;
   grade?: string | null;
   score?: number | null;

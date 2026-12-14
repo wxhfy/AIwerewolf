@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.db.models import AgentDecision
 from backend.db.models import PublishedReview
 from backend.db.models import StrategyKnowledgeDoc
 from backend.db.models import TrackCPostGameJob
@@ -43,6 +45,10 @@ def snapshot_advice(db: Session, match_id: str, roles: list[str], player_count: 
             PublishedReview.status == "approved",
             PublishedReview.publish_allowed.is_(True),
             TrackCPostGameJob.status == "completed",
+            # Historical simulations may carry a completed learning flag.
+            ~select(AgentDecision.id)
+            .where(AgentDecision.game_id == PublishedReview.game_id, AgentDecision.provider == "fake")
+            .exists(),
         )
         if (metadata or {}).get("learning_status") == "completed"
     }

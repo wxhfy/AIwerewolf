@@ -49,6 +49,7 @@ def test_create_game_api() -> None:
     pending_status = client.get(f"/api/games/{data['id']}/reviews/status")
     assert pending_status.status_code == 200
     assert pending_status.json()["status"] == "pending"
+    assert pending_status.json()["playerScores"] == []
 
     completed = PostGameAnalysisService().execute(data["id"])
     assert completed is not None
@@ -71,6 +72,19 @@ def test_create_game_api() -> None:
     assert status["hasHtml"] is True
     assert status["hasMarkdown"] is True
     assert status["publishAllowed"] is True
+    scores = status["playerScores"]
+    assert [row["seat"] for row in scores] == list(range(1, 11))
+    roster = {player["seat"]: player for player in review["replay_bundle"]["players"]}
+    saved_scores = {row["player_id"]: row["adjusted_final_score"] for row in review["review_report"]["scoreboard"]}
+    assert scores == [
+        {
+            "seat": seat,
+            "name": roster[seat]["name"],
+            "isAi": roster[seat]["is_ai"],
+            "score": saved_scores[roster[seat]["id"]],
+        }
+        for seat in range(1, 11)
+    ]
 
     metrics_response = client.get(f"/api/games/{data['id']}/metrics")
     assert metrics_response.status_code == 200
@@ -107,7 +121,10 @@ def test_post_game_analysis_is_async_persisted_and_idempotent() -> None:
     assert payload["evaluation_coverage"] == 1.0
     assert sum(payload["evaluator_versions"].values()) == payload["decision_count"]
     assert sum(payload["scoring_tiers"].values()) == payload["decision_count"]
-    assert payload["learning_status"] == "completed"
+    assert payload["learning_status"] == "blocked"
+    assert payload["learning_block_reason"] == "simulated_model"
+    assert payload["strategy_counts"] == {}
+    assert set(payload["scoring_tiers"]) <= {"deterministic", "deterministic_generic"}
 
     evaluations = client.get(f"/api/v1/matches/{data['id']}/decision-evaluations")
     assert evaluations.status_code == 200

@@ -3,8 +3,10 @@ from uuid import uuid4
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from backend.db.models import AgentDecision
 from backend.db.models import Base
 from backend.db.models import Game
+from backend.db.models import Player
 from backend.db.models import PublishedReview
 from backend.db.models import StrategyKnowledgeDoc
 from backend.db.models import TrackCPostGameJob
@@ -77,6 +79,16 @@ def test_recall_requires_two_approved_sources_and_freezes_only_general_tips():
         reviews[1].publish_allowed = False
         assert snap() == {}
         assert doc.usage_count == 0
+        # A previously approved simulation must also be excluded without editing history.
+        reviews[1].publish_allowed = True
+        test_player = Player(id="fake-seat", game_id=sources[1], seat_no=1, name="Test", role="Seer")
+        db.add(test_player)
+        db.flush()
+        sample = AgentDecision(game_id=sources[1], player_id=test_player.id, provider="fake")
+        db.add(sample)
+        assert snap() == {}
+        sample.provider = "siliconflow"
+        assert snap()["Seer"]["DAY_VOTE"] == [advice]
 
 
 def test_recall_context_never_sends_other_phases_or_roles():

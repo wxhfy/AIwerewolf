@@ -32,6 +32,7 @@ class MatchAnalysisResponse(BaseModel):
     trace_gaps: int = 0
     fallback_count: int = 0
     learning_status: str = "pending"
+    learning_block_reason: str | None = None
     strategy_counts: dict[str, int] = Field(default_factory=dict)
 
 

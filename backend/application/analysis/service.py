@@ -48,8 +48,12 @@ class PostGameAnalysisService:
                     and report["status"] == "approved"
                     and report["validation_result"].get("publish_allowed") is True
                 )
-                result = run_post_game_scoring(state, game_id, return_details=True, allow_learning=approved)
-                reflection_docs = run_agent_reflections(state) if approved else 0
+                # Provider is captured by the executed decisions, so changing the
+                # worker's current environment cannot turn a simulation into a source.
+                simulated = any(record.provider == "fake" for record in state.decision_records)
+                allow_learning = approved and not simulated
+                result = run_post_game_scoring(state, game_id, return_details=True, allow_learning=allow_learning)
+                reflection_docs = run_agent_reflections(state) if allow_learning else 0
         except Exception as exc:
             emit("analysis.failed", match_id=game_id, attempt=job.get("attempts"))
             fail_track_c_post_game_job(
@@ -71,7 +75,8 @@ class PostGameAnalysisService:
                 "decisions_scored": int(details.get("decisions_scored", 0)),
                 "reflection_docs": int(reflection_docs),
                 "trace_gaps": gaps,
-                "learning_status": "completed" if approved else "blocked",
+                "learning_status": "completed" if allow_learning else "blocked",
+                "learning_block_reason": "simulated_model" if simulated else None,
             },
         )
 
@@ -80,7 +85,7 @@ class PostGameAnalysisService:
                 "analysis.completed",
                 match_id=game_id,
                 count=details.get("decisions_scored", 0),
-                status="approved" if approved else "blocked",
+                status="approved" if allow_learning else "blocked",
                 elapsed_ms=round((time.perf_counter() - started) * 1000),
             )
         return completed

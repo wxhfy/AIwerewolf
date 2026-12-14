@@ -7,6 +7,7 @@ export function AnalysisSummary({ data, zh }: { data: MatchAnalysis; zh: boolean
   const heavy = tiers.heavy_llm || 0;
   const blocked = ["ineligible", "blocked"].includes(data.learning_status);
   const ready = job.status === "completed";
+  const simulated = data.learning_block_reason === "simulated_model";
   const label = (cn: string, en: string) => (zh ? cn : en);
   const legacy = data.learning_status === "unknown";
   const versions = Object.entries(data.evaluator_versions ?? {});
@@ -41,22 +42,24 @@ export function AnalysisSummary({ data, zh }: { data: MatchAnalysis; zh: boolean
             {label("经验整理", "Lessons")} · {policy}
           </h2>
           <p className="mt-1 text-xs text-text-sub">
-            {legacy
-              ? label(
-                  "缺少学习审核记录，后续对局不引用。",
-                  "Missing learning approval. Excluded from future matches.",
-                )
-              : blocked
-                ? label("保留复盘，后续对局不引用本局。", "Review retained. No recall in future matches.")
-                : ready
-                  ? label(
-                      `关联条目中，候选 ${strategy.candidate || 0} · 已启用 ${strategy.active || 0}`,
-                      `Related records · ${strategy.candidate || 0} candidate · ${strategy.active || 0} active`,
-                    )
-                  : label(
-                      `已尝试 ${job.attempts} / ${job.max_attempts} 次`,
-                      `Attempts ${job.attempts} / ${job.max_attempts}`,
-                    )}
+            {simulated
+              ? label("模拟对局仅供演练，后续对局不引用。", "Simulation only. Excluded from future matches.")
+              : legacy
+                ? label(
+                    "缺少学习审核记录，后续对局不引用。",
+                    "Missing learning approval. Excluded from future matches.",
+                  )
+                : blocked
+                  ? label("保留复盘，后续对局不引用本局。", "Review retained. No recall in future matches.")
+                  : ready
+                    ? label(
+                        `关联条目中，候选 ${strategy.candidate || 0} · 已启用 ${strategy.active || 0}`,
+                        `Related records · ${strategy.candidate || 0} candidate · ${strategy.active || 0} active`,
+                      )
+                    : label(
+                        `已尝试 ${job.attempts} / ${job.max_attempts} 次`,
+                        `Attempts ${job.attempts} / ${job.max_attempts}`,
+                      )}
           </p>
         </div>
         <div>
