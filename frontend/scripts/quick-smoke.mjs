@@ -33,6 +33,12 @@ async function play(width, height, role) {
             assert.equal(await page.locator(".seat small:empty").count(), 8);
             await page.reload({ waitUntil: "networkidle" });
             assert.equal(await page.locator(".identity").count(), 0);
+            await press("笔记");
+            await page.getByLabel("查阅座位").selectOption("3");
+            await press("疑狼");
+            assert.equal(await page.locator(".seat").nth(2).locator("small").innerText(), "疑狼");
+            await page.reload({ waitUntil: "networkidle" });
+            assert.equal(await page.locator(".seat").nth(2).locator("small").innerText(), "疑狼");
             await page.locator(".seat.legal").first().click();
             await page.locator(".actionBtns .goldBtn").click();
             await page.locator(".line.check.personal").waitFor();
@@ -70,6 +76,9 @@ async function play(width, height, role) {
             await page.waitForTimeout(60);
         }
         await button("回看本局").waitFor();
+        await press("笔记");
+        await page.getByLabel("查阅座位").selectOption("1");
+        assert.equal(await button("疑狼").count(), 0);
         await press("票型");
         await page.locator(".ballots").first().waitFor();
         await press("回看本局");

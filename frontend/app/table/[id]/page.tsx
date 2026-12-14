@@ -3,7 +3,7 @@
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { useState } from "react";
-import { Journal } from "@/components/table/Journal";
+import { Journal, Marks, Mark } from "@/components/table/Journal";
 import { Flight, Identity } from "@/components/table/Effects";
 import { Icon } from "@/components/table/Icon";
 import Portrait from "@/components/table/Portrait";
@@ -16,7 +16,25 @@ import "./table.css";
 
 export default function TablePage() {
   const { id } = useParams<{ id: string }>();
+  return <Match key={id} id={id} />;
+}
+
+function Match({ id }: { id: string }) {
   const play = useTable(id);
+  const key = "moon.notes." + id;
+  const [marks, setMarks] = useState<Marks>(() => {
+    if (typeof window === "undefined") return {};
+    try {
+      return JSON.parse(sessionStorage.getItem(key) || "{}") || {};
+    } catch {
+      return {};
+    }
+  });
+  function mark(seat: number, value: Mark) {
+    const next = { ...marks, [seat]: marks[seat] === value ? undefined : value };
+    setMarks(next);
+    sessionStorage.setItem(key, JSON.stringify(next));
+  }
   const {
     table,
     event,
@@ -50,6 +68,7 @@ export default function TablePage() {
       </Shell>
     );
   const { players, events, human, winner, revision } = table;
+  const writing = !!human && !play.review && !finished;
   const chosen = selection?.revision === revision ? selection.option : undefined;
   const visible = events.slice(0, cursor);
   const dead = new Set(visible.filter((e) => e.kind === "death").map((e) => e.target));
@@ -83,7 +102,16 @@ export default function TablePage() {
             <span>
               {players.length - dead.size} / {players.length} 存活
             </span>
-            <b>{mine?.role ? "我的身份 · " + roles[mine.role][0] : "上帝视角"}</b>
+            <b>
+              {mine?.role ? (
+                <>
+                  <span>我的身份 · </span>
+                  {roles[mine.role][0]}
+                </>
+              ) : (
+                "上帝视角"
+              )}
+            </b>
           </div>
         </div>
         {issue}
@@ -123,7 +151,9 @@ export default function TablePage() {
                       ? "验 · " + check.text
                       : visible.some((e) => e.kind === "reveal" && e.target === p.seat)
                         ? "白痴"
-                        : "";
+                        : writing
+                          ? marks[p.seat] || ""
+                          : "";
                   const focused = actor === p.seat;
                   return (
                     <button
@@ -163,7 +193,7 @@ export default function TablePage() {
                       </span>
                       <span className="seatCaption">
                         <strong>{p.name}</strong>
-                        <small>{label}</small>
+                        <small className={label === "疑狼" ? "red" : undefined}>{label}</small>
                       </span>
                     </button>
                   );
@@ -267,17 +297,17 @@ export default function TablePage() {
                       ? "同步中"
                       : atTip
                         ? "下一夜"
-                        : table.prompt?.kind === "CONTINUE"
+                        : table.prompt?.kind === "CONTINUE" || winner
                           ? "本轮末尾"
-                          : winner
-                            ? "本轮末尾"
-                            : "到我行动"}
+                          : "到我行动"}
                   </button>
                 </div>
               )}
             </div>
           </div>
           <Journal
+            marks={marks}
+            mark={writing ? mark : undefined}
             visible={visible}
             players={players}
             human={human}

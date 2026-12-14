@@ -561,3 +561,80 @@
   background-clip: border-box;
   box-shadow: inset 0 0 18px #f4ebd3aa;
 }
+@media (max-height: 700px) and (max-aspect-ratio: 1/1) {
+  .moonHeader .topRow {
+    height: 52px;
+  }
+  .lobbyBody {
+    padding: 34svh 0 12px;
+    min-height: calc(100svh - 52px);
+  }
+  .menu h1 {
+    width: min(79%, 258px);
+    margin-bottom: 6px;
+  }
+  .lineup {
+    margin: 6px 0 9px;
+    min-height: 51px;
+  }
+  .heroActions button {
+    height: 56px;
+  }
+  .moonApp:not(.atTable) .valley {
+    height: 53%;
+  }
+}
+@media (min-aspect-ratio: 19/10) {
+  .moonApp:not(.atTable) .valley {
+    background-position: 60% 22%;
+  }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .moonHeader .topRow {
+    height: 50px;
+  }
+  .moonApp:not(.atTable) .topRow {
+    justify-content: flex-start;
+  }
+  .topRow nav {
+    font-size: 14px;
+    gap: 18px;
+  }
+  .lobbyBody {
+    min-height: calc(100svh - 50px);
+    padding: 0 0 20px;
+    align-items: center;
+    justify-content: flex-start;
+  }
+  .moonApp:not(.atTable) .valley {
+    height: auto;
+    mask-image: none;
+    background-position: 60% 38%;
+  }
+  .menu {
+    width: 43vw;
+    margin-left: 3%;
+  }
+  .menu h1 {
+    width: min(80%, 56svh);
+    margin-bottom: 5px;
+  }
+  .lineup {
+    font-size: 15px;
+    margin: 6px 0 8px;
+    min-height: 46px;
+  }
+  .lineup p {
+    font-size: 13px;
+    margin-top: 1px;
+  }
+  .boards button {
+    min-height: 40px;
+    font-size: 19px;
+  }
+  .heroActions button {
+    font-size: 21px;
+    padding: 0 8px;
+    height: 48px;
+  }
+}

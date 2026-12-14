@@ -438,7 +438,7 @@
 .logTabs {
   height: 55px;
   border-bottom: 1px solid var(--line);
-  gap: 26px;
+  gap: clamp(12px, 1.4vw, 22px);
 }
 .logTabs button {
   height: 100%;
@@ -658,7 +658,7 @@
     padding: 4px 0;
     font-size: 16px;
   }
-  .gameInfo span {
+  .gameInfo > span {
     display: none;
   }
   .flight {
@@ -804,5 +804,65 @@
   }
   .logTabs {
     height: 48px;
+  }
+}
+
+.paperNotes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+  border-bottom: 1px dashed var(--line);
+}
+.paperNotes select {
+  font: 19px var(--hand);
+  background: transparent;
+  min-height: 40px;
+  cursor: pointer;
+  margin-right: auto;
+}
+.paperNotes button {
+  font: 18px var(--hand);
+  position: relative;
+  min-height: 40px;
+  padding: 0 9px;
+}
+.paperNotes button[aria-pressed="true"] {
+  color: var(--red);
+  background: url("/moon/circle.webp") center/100% 100% no-repeat;
+}
+.paperNotes small {
+  width: 100%;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+@media (max-width: 365px) {
+  .gameInfo b span {
+    display: none;
+  }
+  .phaseChip span,
+  .gameInfo b {
+    white-space: nowrap;
+  }
+  .logTabs {
+    gap: 12px;
+  }
+  .logTabs button {
+    font-size: 21px;
+  }
+}
+@media (min-width: 981px) and (max-height: 760px) {
+  .atTable .topRow {
+    height: 54px;
+  }
+  .playLayout {
+    padding-top: 11px;
+    padding-bottom: 8px;
+  }
+  .commandPanel {
+    padding-block: 10px;
+    min-height: 74px;
   }
 }

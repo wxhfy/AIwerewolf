@@ -41,7 +41,13 @@ function Ballots({ events, players }: { events: Turn[]; players: Player[] }) {
   );
 }
 
+type Tab = "记事" | "票型" | "笔记";
+export type Mark = "疑狼" | "偏好人";
+export type Marks = Partial<Record<number, Mark>>;
+
 export function Journal({
+  marks,
+  mark,
   visible,
   players,
   human,
@@ -49,6 +55,8 @@ export function Journal({
   paused,
   prompt,
 }: {
+  marks: Marks;
+  mark?: (seat: number, value: Mark) => void;
   visible: Turn[];
   players: Player[];
   human: number | null;
@@ -56,27 +64,59 @@ export function Journal({
   paused: boolean;
   prompt: boolean;
 }) {
-  const [votesOnly, filter] = useState(false);
+  const [tab, filter] = useState<Tab>("记事");
+  const [seat, choose] = useState(human === 1 ? 2 : 1);
+  const notebook = tab === "笔记";
+  const lines = notebook ? visible.filter((e) => e.actor === seat || e.target === seat) : visible;
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   useEffect(() => {
     if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [visible.length, votesOnly]);
-  const toggle = (votes: boolean) => {
+  }, [lines.length, tab, seat]);
+  const toggle = (votes: Tab) => {
     follow.current = true;
     filter(votes);
   };
   return (
     <aside className="journal">
       <div className="logTabs">
-        <button aria-pressed={!votesOnly} onClick={() => toggle(false)}>
-          记事
-        </button>
-        <button aria-pressed={votesOnly} onClick={() => toggle(true)}>
-          票型
-        </button>
+        {(["记事", "票型", "笔记"] as const).map((name) => (
+          <button key={name} aria-pressed={tab === name} onClick={() => toggle(name)}>
+            {name}
+          </button>
+        ))}
         <span>{finished ? "终局" : prompt ? "轮到你了" : paused ? "已暂停" : "进行中"}</span>
       </div>
+      {notebook && (
+        <div className="paperNotes">
+          <select
+            value={seat}
+            aria-label="查阅座位"
+            onChange={(e) => {
+              follow.current = true;
+              choose(Number(e.target.value));
+            }}
+          >
+            {players.map((p) => (
+              <option value={p.seat} key={p.seat}>
+                {p.seat} 号 {p.name}
+              </option>
+            ))}
+          </select>
+          {mark &&
+            !players[seat - 1].known &&
+            (["疑狼", "偏好人"] as const).map((value) => (
+              <button key={value} aria-pressed={marks[seat] === value} onClick={() => mark(seat, value)}>
+                {value}
+              </button>
+            ))}
+          <small>
+            {mark && !players[seat - 1].known
+              ? "仅自己可见，再点一次取消标记。"
+              : "按时间查阅该席位的行动和得票。"}
+          </small>
+        </div>
+      )}
       <div
         ref={log}
         className="logBody"
@@ -85,16 +125,21 @@ export function Journal({
           follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 42;
         }}
       >
-        {votesOnly ? (
+        {tab === "票型" ? (
           <Ballots events={visible} players={players} />
+        ) : !lines.length ? (
+          <p className="hint">此人还没有留下记录。</p>
         ) : (
-          visible.map((e) => (
+          lines.map((e) => (
             <div key={e.seq} className={"line " + e.kind + (e.private ? " personal" : "")}>
               {e.kind === "speech" ? (
                 <>
                   <b>
                     {e.actor} 号 {players[e.actor! - 1].name}
-                    <small>{phaseText[e.phase]}</small>
+                    <small>
+                      {notebook && "第 " + e.day + " 天 · "}
+                      {phaseText[e.phase]}
+                    </small>
                   </b>
                   <p>{e.text}</p>
                 </>
