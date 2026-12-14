@@ -1,0 +1,121 @@
+.atTable .valley{opacity:.35;filter:saturate(.8);background-size:cover;background-position:center;mask-image:linear-gradient(black,transparent)}
+.atTable .topRow{height:68px;gap:36px}
+.atTable .wrap{width:min(93%,1420px)}
+.playLayout{padding:20px 0 32px;--tone:#9bbce6;--glow:#25496a}
+.playLayout.byDay{--tone:#edd099;--glow:#805d3c}
+.gameBar,.gameInfo,.phaseChip,.controls,.actionBtns,.turnRow,.logTabs,.skip,.announcer,.issue{display:flex;align-items:center}
+.gameBar,.turnRow{justify-content:space-between;gap:16px}
+.gameBar{padding-bottom:20px}
+.gameInfo,.phaseChip{gap:16px}
+.phaseChip{color:var(--tone)}
+.phaseChip strong{font:700 22px var(--serif)}
+.phaseChip span{border-left:1px solid var(--line);padding-left:18px;color:var(--soft)}
+.gameInfo{font-size:14px;color:#bbcbd9}
+.gameInfo b{border:1px solid #d1b68150;border-radius:8px;padding:6px 16px;font-weight:500;color:var(--gold);background:#d3a75114}
+.playGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(310px,27%);gap:22px}
+.stage,.journal,.commandPanel{border:1px solid var(--line);background:#091624e8;border-radius:18px}
+.stage{display:flex;flex-direction:column;min-width:0;background:linear-gradient(150deg,#0c1a2abe,#060f1cea)}
+.felt{position:relative;min-height:clamp(490px,calc(100svh - 304px),690px);flex:1}
+.ring{position:absolute;inset:12% 9%;border-radius:50%;border:1px solid #ffe2a961;outline:1px solid #edd0a530;outline-offset:8px;box-shadow:0 20px 60px #01071490,inset 0 0 0 8px #ffffff05,inset 0 0 54px #0009;background:radial-gradient(ellipse at center,#091621a1 20%,#08162560 80%),url("/moon/valley.webp") center/cover;overflow:hidden}
+.ring::before{content:"";position:absolute;inset:0;border-radius:50%;background:linear-gradient(120deg,var(--glow),#142b3a);opacity:.58;mix-blend-mode:screen}
+.ring::after{content:"";position:absolute;inset:4%;border-radius:50%;border:1px dashed #f9dc9b30;background:radial-gradient(ellipse,#091422cf,#07162566)}
+.seats{position:absolute;inset:0}
+.moonApp .seat{width:86px;position:absolute;transform:translate(-50%,-50%);display:flex;align-items:center;flex-direction:column;line-height:1.25;z-index:1}
+.moonApp .seat:disabled{opacity:1;cursor:default}
+.moonApp .seat:active:not(:disabled){transform:translate(-50%,-50%) scale(.96)}
+.avatar{position:relative;display:block;width:clamp(54px,5vw,76px);aspect-ratio:1;margin:0 auto 7px;transition:transform .28s, box-shadow .25s;border:2px solid #8094a5;border-radius:50%;box-shadow:0 2px 0 3px #0b1526,0 8px 22px #030912b8;background:#102238}
+.face{border-radius:50%;height:100%;width:100%}
+.seat strong{font-size:14px;font-weight:600;color:#f3eeeb;text-shadow:0 2px 4px #08121d}
+.seat small{font-size:12px;color:var(--accent,#abbcd1);text-shadow:0 2px 4px #08121d;margin-top:2px}
+.avatar b,.badge{display:grid;place-items:center;position:absolute;bottom:-2px;left:-4px;color:#efd49d;font:600 12px Georgia,serif;min-width:23px;height:23px;border-radius:50%;border:1px solid #c7a565;background:#0b1725}
+.badge{top:-6px;right:-4px;left:auto;bottom:auto;color:#392706;background:#edc882;width:25px;height:25px}
+.gone .face{filter:grayscale(1) brightness(.48)}
+.deadTag,.selection{display:grid;place-items:center;position:absolute;inset:0;border-radius:50%;font-size:13px;color:white;text-shadow:0 1px 3px black}
+.acting .avatar,.selected .avatar,.legal:hover .avatar{border-color:#f9da98;box-shadow:0 0 0 4px #efc88638,0 0 28px #ffc06275}
+.legal .avatar{border-color:#ebd59e;box-shadow:0 0 0 3px #ebd59e24, 0 0 15px #d4ac6d38}
+.seats:has(.legal) .seat:not(.legal,.selected) .avatar{border-color:#8194a1;box-shadow:none;filter:brightness(.75)}
+.legal:hover .avatar,.selected .avatar{transform:translateY(-4px) scale(1.08)}
+.selection{background:#111e2b9c;color:#ffdd99}
+.announcement{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:57%;max-height:44%;text-align:center;overflow:auto;scrollbar-width:thin}
+.announcer{gap:9px;justify-content:center;color:var(--gold);font-size:14px;margin-bottom:12px}
+.announcement p{font:600 clamp(17px,1.45vw,22px)/1.75 var(--serif);color:#fff3db;overflow-wrap:anywhere}
+.commandPanel{margin:10px 18px 18px;padding:18px 24px;background:#102134db;min-height:88px;border-radius:12px}
+.controls{gap:22px;min-height:50px}
+.controls button{color:#e1d4b9}
+.controls .roundControl{display:grid;place-items:center;border-radius:50%;width:44px;height:44px;color:#201d1a;background:var(--gold)}
+.controls .speed{font:600 16px Georgia,serif;width:38px;border:1px solid var(--line);padding:4px;border-radius:5px}
+.progress{flex:1;height:3px;border-radius:3px;background:#ffffff21}
+.progress i{display:block;height:100%;background:var(--gold);transition:width .3s}
+.skip{font-size:14px;gap:8px}
+.actionBtns{gap:8px}
+.turnRow strong,.talkForm label{font-size:16px;color:var(--gold);font-weight:500}
+.turnRow small{display:block;color:var(--soft);margin-top:4px;font-size:13px}
+.actionBtns button,.actionBtns a,.talkForm button{font-size:14px;padding:0 16px;min-height:43px;white-space:nowrap}
+.moonApp .actionBtns .goldBtn:disabled,.talkForm button:disabled{opacity:.42;cursor:default}
+.talkForm{display:grid;grid-template-columns:1fr auto;gap:10px}
+.talkForm label{grid-column:1/-1}
+.talkForm label small{float:right;font-size:13px;color:var(--muted)}
+.talkForm input{background:#0a1525;color:white;font-size:15px;border:1px solid var(--line);border-radius:8px;min-width:0;padding:10px 14px}
+.journal{display:flex;flex-direction:column;overflow:hidden}
+.logTabs{height:62px;border-bottom:1px solid var(--line);padding:0 22px;gap:22px;color:#97adbc}
+.logTabs button{height:100%;position:relative;font-size:15px}
+.logTabs button[aria-pressed=true]{color:var(--gold);border-bottom:2px solid var(--gold)}
+.logTabs span{margin-left:auto;font-size:12px}
+.logTabs span::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-right:6px}
+.logTabs .live{color:#89dabc}
+.logBody{flex:1;height:0;flex-basis:0;overflow-y:auto;padding:2px 22px 20px;scrollbar-width:thin;scrollbar-color:#8698a752 transparent}
+.line{margin-top:14px;font-size:14px;color:#cedae3;overflow-wrap:anywhere}
+.line b{color:#97c3de;display:flex;gap:8px;align-items:center;font-weight:500;margin-bottom:6px}
+.line small{color:#99aebc;display:block;font-size:12px}
+.line.speech p{background:#17293c;border-radius:2px 12px 12px 12px;padding:10px 14px;line-height:1.75}
+.line.personal,.line.night{color:#beb8eb}
+.line.death{color:#ed9995}
+.line.day,.line.badge,.line.end{color:#efcc8b}
+.line.day,.line.night{text-align:center;border-block:1px solid var(--line);padding:10px 0}
+.loading{min-height:60vh;display:grid;place-items:center}
+.issue{gap:20px;padding:15px;flex-wrap:wrap;color:#ffb797}
+@media(max-width:1150px){
+ .playGrid{grid-template-columns:minmax(0,1fr) 286px;gap:12px}
+ .commandPanel{padding:14px;margin:8px}.actionBtns button{padding:0 10px}
+ .turnRow{flex-wrap:wrap}
+ .announcement{width:52%}
+}
+@media(max-width:980px){
+ .playGrid{grid-template-columns:1fr}
+ .journal{height:390px}
+ .felt{min-height:515px}
+}
+@media(max-width:720px){
+ .atTable .topRow{gap:18px;height:59px}
+ .atTable .brand span,.atTable .guideBtn span{display:none}
+ .navBack{font-size:13px;gap:6px}
+ .playLayout{padding-top:13px}
+ .gameBar{padding-bottom:14px;gap:5px}
+ .phaseChip,.gameInfo{gap:7px;font-size:12px}
+ .phaseChip svg{width:16px}.phaseChip strong{font-size:16px;white-space:nowrap}.phaseChip span{padding-left:7px}
+ .gameInfo b{padding:4px 7px}
+ .gameInfo span{display:none}
+ .stage{border-radius:13px}
+ .felt{min-height:0}
+ .ring{display:none}
+ .seats{position:static;display:grid;grid-template-columns:repeat(3,1fr);gap:14px 2px;padding:17px 7px}
+ .seats:has(.seat:nth-child(10)){grid-template-columns:repeat(4,1fr)}
+ .seats:has(.seat:nth-child(8):last-child){grid-template-columns:repeat(4,1fr)}
+ .moonApp button.seat,.moonApp .seat:active:not(:disabled){position:static;width:100%;transform:none}
+ .avatar{width:46px;margin-bottom:4px}
+ .avatar b{height:18px;min-width:18px;font-size:10px}
+ .badge{width:20px;height:20px}
+ .badge svg{width:14px}
+ .seat strong{font-size:13px}.seat small{font-size:11px}
+ .announcement{position:static;transform:none;width:auto;max-height:150px;min-height:94px;margin:0 10px;padding:12px;border-block:1px solid var(--line);background:radial-gradient(ellipse at center,#20395199,transparent)}
+ .announcer{font-size:12px;margin-bottom:6px;gap:6px}.announcer svg{width:16px}
+ .announcement p{font-size:16px;line-height:1.6}
+ .commandPanel{min-height:0;padding:12px}
+ .controls{gap:14px;min-height:36px}
+ .controls .roundControl{width:36px;height:36px}
+ .skip{gap:5px;font-size:13px}
+ .turnRow{gap:8px}.turnRow strong,.talkForm label{font-size:14px}.turnRow small{font-size:12px}
+ .actionBtns{width:100%}.actionBtns button,.actionBtns a,.talkForm button{flex:1;font-size:13px;padding:0 8px;min-height:39px}
+ .talkForm{grid-template-columns:1fr;gap:7px}.talkForm input{font-size:16px;padding:8px}
+ .logTabs{height:48px}
+}

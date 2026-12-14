@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;600;700&family=Noto+Sans+SC:wght@300;400;500&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -42,7 +40,7 @@
   --color-text-sub-rgb: 92 82 69;
 
   /* Typography */
-  --font-display: 'Noto Serif SC', serif;
+  --font-display: 'Noto Serif SC', 'Songti SC', serif;
   --font-body: 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
 
   /* Animation */
