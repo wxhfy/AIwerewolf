@@ -28,7 +28,11 @@ export async function getViewer() {
 const pending = new Map();
 let worker;
 let serial = 0;
+let loadingTimer;
+let ready = false;
 function failed() {
+  clearTimeout(loadingTimer);
+  ready = false;
   worker?.terminate();
   worker = undefined;
   document.documentElement.dataset.engine = "failed";
@@ -38,10 +42,15 @@ function failed() {
 export function prepare() {
   if (worker) return;
   document.documentElement.dataset.engine = "loading";
+  // Downloading Python on a cold connection can take longer than a move.
   worker = new Worker("./worker.js");
+  loadingTimer = setTimeout(failed, 10 * 60 * 1000);
   worker.onerror = failed;
   worker.onmessage = ({ data }) => {
     if (data.ready) {
+      clearTimeout(loadingTimer);
+      ready = true;
+      for (const task of pending.values()) task.start();
       document.documentElement.dataset.engine = "ready";
       window.dispatchEvent(new Event("moon-ready"));
       return;
@@ -57,10 +66,14 @@ export function prepare() {
 function simulate(game) {
   prepare();
   const id = ++serial;
-  const timeout = setTimeout(failed, 90000);
+  let timeout;
   return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    worker.postMessage({ id, game });
+    function start() {
+      timeout = setTimeout(failed, 90000);
+      worker.postMessage({ id, game });
+    }
+    pending.set(id, { resolve, reject, start });
+    if (ready) start();
   }).finally(() => clearTimeout(timeout));
 }
 

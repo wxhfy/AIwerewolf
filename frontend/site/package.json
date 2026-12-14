@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node smoke.mjs"
+    "test": "node slow-start.mjs && node smoke.mjs"
   },
   "dependencies": {
     "esbuild": "0.25.12",
