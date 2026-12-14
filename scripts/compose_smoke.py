@@ -1,7 +1,6 @@
 """Run one isolated fake match through the local Compose gateway.
 
-Only the opt-in exercise stack is accepted. No shell secrets, Docker socket or
-database credentials are needed. Use --grafana-port with the monitoring overlay.
+Only the opt-in exercise stack is accepted. Only --recreate-ci invokes Docker. Use --grafana-port with the monitoring overlay.
 Use --restart-check to keep the current visitor in memory between checks.
 """
 
@@ -9,6 +8,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID
@@ -130,10 +132,55 @@ def verify_monitoring(port: int, mid: str, expected_apis: int):
     raise TimeoutError("Grafana did not observe all requested collectors, lifecycle events and broker ACKs")
 
 
+def recreate_ci(port: int) -> None:
+    """Only recreate a separately named, local, disposable CI stack. Never remove its volumes."""
+    project = os.getenv("COMPOSE_PROJECT_NAME", "")
+    require(
+        project.startswith("wolfci") and os.getenv("COMPOSE_FILE") == "docker-compose.yml:docker-compose.exercise.yml",
+        "Use a dedicated CI exercise project",
+    )
+    compose = ["docker-compose"] if shutil.which("docker-compose") else ["docker", "compose"]
+    address = subprocess.run(
+        [*compose, "port", "nginx", "80"], capture_output=True, text=True, check=True, timeout=20
+    ).stdout.strip()
+    require(address == f"127.0.0.1:{port}", "CI gateway port does not match this project")
+    subprocess.run([*compose, "down"], check=True, timeout=150)
+    subprocess.run(
+        [
+            *compose,
+            "up",
+            "-d",
+            "--no-build",
+            "--pull",
+            "never",
+            "--wait",
+            "--wait-timeout",
+            "240",
+            "--scale",
+            "backend=2",
+            "--scale",
+            "match-worker=2",
+        ],
+        check=True,
+        timeout=270,
+    )
+
+
+def recovery_proof(client: httpx.Client, mid: str) -> tuple:
+    """Capture the exact result, cursor and score rows in memory. Keep the visitor cookie private."""
+    path = f"/api/v1/matches/{mid}"
+    state = client.get(path).raise_for_status().json()
+    scores = client.get(path + "/decision-evaluations", params={"limit": 500}).raise_for_status().json()
+    require(0 < len(scores) < 500, "Missing or truncated evaluation sample")
+    return state["snapshot"], state["latest_seq"], sorted(scores, key=lambda row: row["id"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=80)
-    parser.add_argument("--restart-check", action="store_true", help="Repeat the read path after a manual restart")
+    recovery = parser.add_mutually_exclusive_group()
+    recovery.add_argument("--recreate-ci", action="store_true", help="Recreate the dedicated wolfci exercise stack")
+    recovery.add_argument("--restart-check", action="store_true", help="Repeat the read path after a manual restart")
     parser.add_argument("--grafana-port", type=int)
     parser.add_argument("--expected-apis", type=int, default=1)
     args = parser.parse_args()
@@ -148,9 +195,17 @@ def main():
         require(health["checks"]["database"] == health["checks"]["redis"] == "ok", "Database or Redis unavailable")
         room = create_match(client)
         mid = verify_match(client, room)
-        if args.restart_check:
-            input("Restart the exercise stack with its volumes intact, then press Enter to verify recovery. ")
+        if args.restart_check or args.recreate_ci:
+            before = recovery_proof(client, mid)
+            if args.recreate_ci:
+                recreate_ci(args.port)
+            else:
+                input("Restart the exercise stack with its volumes intact, then press Enter to verify recovery. ")
             require(verify_match(client, room) == mid, "Unexpected match after restart")
+            require(recovery_proof(client, mid) == before, "Snapshot or scores changed after restart")
+            with local_client(args.port) as stranger:
+                require(stranger.get(f"/api/v1/matches/{mid}").status_code == 404, "Visitor isolation lost")
+            print("Restart verified: same visitor, snapshot, cursor, scores and isolation")
     if args.grafana_port:
         verify_monitoring(args.grafana_port, mid, args.expected_apis)
 

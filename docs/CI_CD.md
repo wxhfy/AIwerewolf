@@ -15,7 +15,7 @@
 1. **静态检查**。Python 3.12、Ruff 0.17.7。执行 `make lint`、`bash -n scripts/deploy_remote.sh` 和 `go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.9 -shellcheck=""`。Go 使用 1.25。前端在 Node.js 22 执行 `npm ci --legacy-peer-deps`、`npm run lint` 和 `npm run build`。
 2. **测试**。PR 主套件跳过三个长耗时文件，文件清单以 [CI](../.github/workflows/ci.yml) 为准。[定时验收](../.github/workflows/acceptance.yml) 单独运行这些文件及关键证据测试。JUnit 文件分别保留 7 天和 14 天。核对 skipped 及原因，空缺数据不能作为模型质量通过的证据。
 3. **恢复**。CI 在专用 PostgreSQL 16 实例运行 `python -m scripts.reliability_smoke`。仅对本机可创建临时库的测试实例设置 `RELIABILITY_DATABASE_URL`。脚本创建和清理独立数据库，验证并发、进程接管、顺序快照和 ACK 丢失。消息确认在这一项中模拟。
-4. **容器集成**。使用 Ubuntu 24.04，升级 runner 前先核实当前锁定的 Playwright 对 Chromium 的系统支持。构建两份带 revision 标签的镜像。独立项目 wolfci 启动 PostgreSQL、Redis、Nginx、前端、两个 API、两个 Match Worker 和一个 Analysis Worker。模型固定为 fake。检查并发开局、断点续流、终局和复盘，再用 Chromium 检查入座、旁观、断网重载、丢失确认、双用户和导出。失败先看步骤与容器状态，结束自动清理容器。Kafka 和 Grafana 通过[单独演练](../DEPLOY.md#无密钥演练)核验。
+4. **容器集成**。使用 Ubuntu 24.04，升级 runner 前先核实当前锁定的 Playwright 对 Chromium 的系统支持。构建两份带 revision 标签的镜像。独立项目 wolfci 启动 PostgreSQL、Redis、Nginx、前端、两个 API、两个 Match Worker 和一个 Analysis Worker。模型固定为 fake。通过 `scripts.compose_smoke --recreate-ci` 完成一局并强制重建应用容器。保留数据卷，核对同一访客、快照、游标和逐条评分，另一个访客仍须收到 404。仅在专用 CI 项目运行此参数。Chromium 验证入座、旁观、断网重载、丢失确认和导出，还会丢弃一帧增量消息，检查客户端能从上一条已应用的游标恢复。失败先看步骤与容器状态，结束自动清理容器。Kafka 和 Grafana 通过[单独演练](../DEPLOY.md#无密钥演练)核验。
 5. **镜像交接**。推送或手动触发的集成任务用 docker save 导出已通过测试的两个镜像及 ID，保留 2 天。[发布任务](../.github/workflows/release.yml)按本次运行的 artifact ID 下载、导入、比对两个镜像 ID 和 revision，构建与导入都固定在 Ubuntu 24.04，避免不同存储驱动对镜像 ID 定义不一致。仅推送且校验全部吻合后才登录 GHCR。过期后重跑整条 CI。镜像是 Linux runner 的原生架构，未做多架构发布。
 
 在本机按部署指南启动演练项目后，可以单独重放浏览器检查。仅对独立模拟环境执行。
@@ -37,7 +37,7 @@ node scripts/model-smoke.mjs
 - 仓库设置的 Pages 来源为 GitHub Actions。只有 main 推送能使用 github-pages 环境发布，PR、手动 CI 和版本标签只检查站点。镜像上传和 Pages 发布互相独立。更新失败时先看对应任务，已发布站点继续服务。回退可通过回退变更再推送 main 走同一流程。
 - 页面复用大厅和牌桌，构建时替换网络适配器。[Worker](../frontend/site/worker.js) 在同源 Pyodide 里运行 [QuickTable](../backend/application/matches/quick.py)。静态包仅含公开资源、浏览器运行时、规则白名单和七人历史选段。无外部模型调用、跨设备同步、实时模型房、后台评分或服务器授权能力。
 - 浏览器用 IndexedDB 保存访客编号、随机种子、策略版本、操作和牌桌快照，保留最近创建的 20 局。跨标签写入时再次比对版本，重复指令不重复推进。旧事件无法复现时保留已有记录。对局簿索引使用本地存储，笔记、播放位置、未确认动作和草稿按标签页保存。同一浏览器配置文件会共享存档，清站点数据或退出隐私会话可能丢失。单机数据由玩家控制，不用于可信排名或训练。
-- 首次访问约 20 MB。离线缓存只含本站构建清单中的文件，按 SHA-256 校验。大厅出现「已可离线游玩」后支持断网重开。升级时先关闭所有旧标签页，再打开应用。若浏览器收回存储，请联网重载。
+- 首次访问约 12 MB。Worker 用 Rust 编译的 WebAssembly 解压 Brotli 引擎包。慢网下载、对局执行分别计时，下载中断可在页面重试。离线缓存只含本站构建清单中的文件，按 SHA-256 校验。大厅出现「已可离线游玩」后支持断网重开。升级时先关闭所有旧标签页，再打开应用。若浏览器收回存储，请联网重载。
 - 自行部署到子目录时保留末尾斜杠，启用 HTTPS 或本机回环地址，正确返回 `application/wasm`。生产后端仍按下节单独配置。
 
 在根目录准备 Python 3.12、Node.js 22，再运行下列命令。静态产物只有 `frontend/site/dist/`。本地验证使用和 GitHub Pages 一样的子路径。
@@ -55,9 +55,12 @@ python -m http.server 18789 --bind 127.0.0.1 --directory "$webroot" &
 server=$!
 export WEB=http://127.0.0.1:18789/AIwerewolf/
 npm test --prefix site
+node scripts/replay-perf.mjs
 node scripts/quick-smoke.mjs
 kill "$server"
 ```
+
+静态站测试覆盖慢网、禁用 HTTP 缓存时引擎仅下载一次、断网重试与跨访客隔离。回放测试记录逐步播放与切速的中位耗时、P95，并检查切速时是否重复解析历史消息。不同机器的毫秒数只用于同环境对比。
 
 ## 配置部署
 

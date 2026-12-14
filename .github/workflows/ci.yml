@@ -26,8 +26,8 @@ jobs:
     name: Backend lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -36,7 +36,7 @@ jobs:
       - run: ruff check backend/ tests/ configs/ scripts/ frontend/site/engine.py
       - run: ruff format --check backend/ tests/ configs/ scripts/ frontend/site/engine.py
       - run: bash -n scripts/deploy_remote.sh
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: "1.25"
           cache: false
@@ -48,8 +48,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -63,7 +63,7 @@ jobs:
           --ignore=tests/test_c_acceptance_verification.py
           --ignore=tests/test_track_b_badcase_regression.py
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: backend-junit
@@ -86,8 +86,8 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 5s
           --health-timeout 5s --health-retries 12
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -105,8 +105,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: npm
@@ -132,15 +132,15 @@ jobs:
     # The locked Playwright Chromium build supports Ubuntu 24.04.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Validate compose file
         run: |
           docker compose -f docker-compose.yml config --quiet
           docker compose config --quiet
           docker compose -f docker-compose.yml -f docker-compose.exercise.yml -f docker-compose.observability.yml config --quiet
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: Validate backend image build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
@@ -152,7 +152,7 @@ jobs:
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
       - name: Validate frontend image build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: ./frontend
           file: ./frontend/Dockerfile
@@ -166,12 +166,13 @@ jobs:
 
       - name: Start isolated exercise
         run: docker compose up -d --no-build --wait --wait-timeout 240 --scale backend=2 --scale match-worker=2
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: python -m pip install httpx==0.28.1
-      - run: python -m scripts.compose_smoke --port "$NGINX_PORT"
-      - uses: actions/setup-node@v4
+      - name: Recreate the exercise stack and verify the same match and scores
+        run: python -m scripts.compose_smoke --port "$NGINX_PORT" --recreate-ci
+      - uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: npm
@@ -192,7 +193,7 @@ jobs:
         run: |
           docker image inspect --format '{{.Id}}' "$BACKEND_IMAGE" "$FRONTEND_IMAGE" > image-ids
           docker save "$BACKEND_IMAGE" "$FRONTEND_IMAGE" | gzip -1 > images.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         id: bundle
         if: github.event_name != 'pull_request'
         with:
@@ -236,11 +237,11 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: npm
@@ -263,6 +264,7 @@ jobs:
           trap 'kill "$server"' EXIT
           curl -fsS --retry 5 --retry-connrefused "$WEB" -o /dev/null
           npm test --prefix site
+          node scripts/replay-perf.mjs
           node scripts/quick-smoke.mjs
       - uses: actions/upload-pages-artifact@v5
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
