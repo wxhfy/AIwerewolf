@@ -1185,6 +1185,8 @@ class WerewolfGame:
             # already marked done for the regular day flow.
             self._clear_phase_done(Phase.DAY_PK_SPEECH, Phase.DAY_VOTE, Phase.DAY_RESOLVE)
             self._pk_speech_phase(target_ids)
+            if self.interrupt_phase_cycle or self.state.winner is not None:
+                return  # 白狼王自爆后，本日结束，加赛候选人可能已全部出局。
             self.state.votes = {}
             self._vote_phase()
             self._day_resolve()

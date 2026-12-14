@@ -672,3 +672,31 @@ def test_actor_sequence_strict_llm_handler_error_is_not_masked_by_nameerror() ->
 
     with pytest.raises(RuntimeError, match="remote read timeout"):
         game._run_actor_sequence(Phase.NIGHT_WOLF_ACTION, [players[0]], failing_handler)
+
+
+def test_white_wolf_king_interrupts_tied_ballot_before_a_second_vote():
+    game = WerewolfGame(
+        players=[
+            Player(id="W", seat=1, name="W", role=Role.WHITE_WOLF_KING, alignment=Alignment.WOLF),
+            Player(id="V", seat=2, name="V", role=Role.VILLAGER, alignment=Alignment.VILLAGE),
+            Player(id="S", seat=3, name="S", role=Role.SEER, alignment=Alignment.VILLAGE),
+            Player(id="G", seat=4, name="G", role=Role.GUARD, alignment=Alignment.VILLAGE),
+        ],
+        seed=2,
+    )
+    game.initialize()
+    game.state.day = 1
+    game.state.votes = {"W": "V", "V": "W", "S": "V", "G": "W"}
+
+    def scripted_ask(player, request, many=False):
+        if request == "TALK":
+            return Decision(player.id, ActionType.TALK, speech="发言", reasoning="scripted")
+        if request == "BOOM":
+            return Decision(player.id, ActionType.BOOM, target_id="V", reasoning="scripted")
+        raise AssertionError(request)
+
+    game._ask = scripted_ask
+    game._batch_ask = lambda players, request: [scripted_ask(p, request) for p in players]
+    game._day_resolve()
+    assert game.state.phase == Phase.WHITE_WOLF_KING_BOOM
+    assert {p.id for p in game.state.alive_players} == {"S", "G"}

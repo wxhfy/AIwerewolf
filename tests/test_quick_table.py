@@ -108,3 +108,26 @@ def test_variants_and_action_limits():
         assert not any(o["type"] == "witch_save_and_poison" for o in t["prompt"]["options"])
         if role == "Guard":
             assert any(o["target"] == 1 for o in t["prompt"]["options"])
+
+
+def test_watch_speakers_do_not_echo_same_lines_or_double_claim():
+    import re
+
+    from backend.application.matches.quick import QuickTable
+
+    for seed in range(20):
+        game = QuickTable(seed, 12, "watch", None, [])
+        game._select = lambda kind, options: (options[0], "")
+        table = game.play_turn()
+        wolves = {p["seat"] for p in table["players"] if p["role"] in ("Werewolf", "WhiteWolfKing")}
+        seen, fake_seers = set(), set()
+        for event in table["events"]:
+            if event["kind"] != "speech":
+                continue
+            text = event["text"]
+            if "我跳预言家" in text and event["actor"] in wolves:
+                fake_seers.add(event["actor"])
+            signature = event["day"], re.sub(r"\d+", "#", text)
+            assert signature not in seen
+            seen.add(signature)
+        assert len(fake_seers) <= 1
