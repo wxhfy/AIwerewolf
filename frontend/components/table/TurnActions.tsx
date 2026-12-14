@@ -1,3 +1,4 @@
+import { readSession, saveSession } from "./offline";
 import { useState } from "react";
 import { Option, Prompt } from "./model";
 import { instructions, verbs } from "./narration";
@@ -9,10 +10,11 @@ type Props = {
   setChosen: (option?: Option) => void;
   send: (id: string, speech?: string) => void;
   busy: boolean;
+  draftKey: string;
 };
 
-export function TurnActions({ prompt, chosen, setChosen, send, busy }: Props) {
-  const [speech, setSpeech] = useState("");
+export function TurnActions({ prompt, chosen, setChosen, send, busy, draftKey }: Props) {
+  const [speech, setSpeech] = useState(() => readSession<string>(draftKey) || "");
   const kind = prompt.kind;
   if (prompt.options[0].type === "talk") {
     return (
@@ -32,7 +34,11 @@ export function TurnActions({ prompt, chosen, setChosen, send, busy }: Props) {
           placeholder="说说你的判断，例如「我怀疑 3 号」"
           autoComplete="off"
           value={speech}
-          onChange={(e) => setSpeech(e.target.value)}
+          disabled={busy}
+          onChange={(e) => {
+            setSpeech(e.target.value);
+            saveSession(draftKey, e.target.value);
+          }}
           maxLength={140}
         />
         <button type="submit" disabled={busy || !speech.trim()} className="goldBtn">

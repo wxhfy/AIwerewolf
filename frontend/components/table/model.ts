@@ -64,6 +64,14 @@ export function remember(entry: Entry) {
     /* 隐私浏览不阻止本次对局 */
   }
 }
+export class TableError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 export async function post(path: string, payload: object) {
   const res = await fetch(api + path, {
     method: "POST",
@@ -73,7 +81,14 @@ export async function post(path: string, payload: object) {
   });
   const value = await res.json().catch(() => ({}));
   if (!res.ok)
-    throw new Error(typeof value.detail === "string" ? value.detail : "牌桌暂时无法连接，请重试。");
+    throw new TableError(
+      res.status,
+      res.status === 429
+        ? `操作太快，请在 ${res.headers.get("Retry-After") || 3} 秒后再试。`
+        : typeof value.detail === "string"
+          ? value.detail
+          : "牌桌暂时无法连接，请重试。",
+    );
   return value;
 }
 export async function createTable(board: Board, mode: Mode, role?: Role) {

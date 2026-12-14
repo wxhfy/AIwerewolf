@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, Entry, historyList, post, remember, Table } from "./model";
+import { useCallback, useEffect, useState, useRef } from "react";
+import { api, Entry, historyList, post, remember, Table, TableError } from "./model";
+import { prepareShell, readSession, saveSession } from "./offline";
+type Move = { revision: number; option: string; speech: string };
 import { chime } from "./Shell";
 
 // 每次命令只确认版本，事件与可操作选项以同一份服务端快照为准。
@@ -9,7 +11,10 @@ async function load(id: string): Promise<Table> {
     signal: AbortSignal.timeout(15000),
   });
   if (!res.ok)
-    throw new Error(res.status === 404 ? "当前浏览器找不到这场对局。" : "暂时无法同步牌桌，请重试。");
+    throw new TableError(
+      res.status,
+      res.status === 404 ? "当前浏览器找不到这场对局。" : "暂时无法同步牌桌，请重试。",
+    );
   const data = (await res.text()).split("\n").find((line) => line.startsWith("data: "));
   if (!data) throw new Error("未收到牌桌数据，请重试。");
   return JSON.parse(data.slice(6));
@@ -25,60 +30,125 @@ export function useTable(id: string) {
   const [error, setError] = useState("");
   const [dealing, setDealing] = useState(false);
   const [help, setHelp] = useState(false);
-  const reload = useCallback(
-    async (initial = false) => {
-      const next = await load(id);
-      const key = "moon.cursor." + id;
-      if (initial) {
-        if (next.human && next.revision === 0 && !sessionStorage.getItem(key + ".dealt")) setDealing(true);
-        setReview(!!next.winner && historyList().some((item) => item.id === id && item.result));
-        const saved = Number(sessionStorage.getItem(key)) || 1;
-        seek(Math.max(1, Math.min(saved, next.events.length)));
-      }
-      setTable(next);
+  const [offline, setOffline] = useState(false);
+  const [pending, setPending] = useState(false);
+  const savedKey = "moon.projection." + id;
+  const moveKey = "moon.move." + id;
+  const cursorKey = "moon.cursor." + id;
+  const queued = useRef<Move | undefined>(undefined);
+  const lock = useRef(false);
+  const initialized = useRef(false);
+  const sync = useCallback(
+    async (move?: Move) => {
+      if (lock.current) return;
+      lock.current = true;
+      setBusy(true);
       setError("");
-      return next;
+      if (move) {
+        queued.current = move;
+        saveSession(moveKey, move);
+      }
+      const command = queued.current ?? readSession<Move>(moveKey);
+      function clearCommand() {
+        queued.current = undefined;
+        saveSession(moveKey);
+        setPending(false);
+      }
+      function show(next: Table) {
+        if (!initialized.current) {
+          if (next.human && next.revision === 0 && !readSession(cursorKey + ".dealt")) setDealing(true);
+          setReview(!!next.winner && historyList().some((i) => i.id === id && i.result));
+          const saved = Number(readSession(cursorKey)) || 1;
+          seek(Math.max(1, Math.min(saved, next.events.length)));
+          initialized.current = true;
+        }
+        setTable(next);
+      }
+      try {
+        if (command) {
+          // Exact replay covers both a lost request and a lost response. Never advance the revision locally.
+          try {
+            await post("/" + id + "/moves", command);
+          } catch (e) {
+            if (!(e instanceof TableError) || e.status >= 500) throw e;
+            if (e.status === 429) {
+              setPending(true);
+              setError(e.message);
+              return;
+            }
+            clearCommand();
+            setError(e.message);
+            setRunning(false);
+          }
+        }
+        const next = await load(id);
+        show(next);
+        saveSession(savedKey, next);
+        setOffline(false);
+        if (command && next.revision > command.revision) {
+          if (queued.current || readSession(moveKey)) {
+            seek((c) => Math.min(c + 1, next.events.length));
+            setRunning(true);
+            if (command.option !== "next") chime(392);
+          }
+          saveSession("moon.draft." + id + "." + command.revision);
+          clearCommand();
+        }
+      } catch (e) {
+        if (e instanceof TableError && [401, 403, 404].includes(e.status)) {
+          saveSession(savedKey);
+          clearCommand();
+          setTable(undefined);
+          setOffline(false);
+          setError(e.message);
+          return;
+        }
+        const saved = readSession<Table>(savedKey);
+        if (saved?.events?.length) show(saved);
+        setPending(!!command);
+        setRunning(false);
+        setOffline(true);
+        if (!saved) setError("暂时无法同步。请保持当前页面，连接恢复后再试。");
+        else if (command && !readSession(moveKey)) setError("浏览器存储空间不足，请保持当前页面。");
+      } finally {
+        lock.current = false;
+        setBusy(false);
+      }
     },
-    [id],
+    [id, cursorKey, savedKey, moveKey],
   );
   useEffect(() => {
-    let active = true;
-    void reload(true).catch((e) => {
-      if (active) setError(e.message);
-    });
+    void prepareShell().catch(() => {});
+    const onOnline = () => void sync();
+    const onOffline = () => setOffline(true);
+    onOnline();
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
     return () => {
-      active = false;
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      delete document.documentElement.dataset.offlineReady;
     };
-  }, [reload]);
+  }, [sync]);
+  useEffect(() => {
+    if (!offline || busy || error || !navigator.onLine) return;
+    const timer = setTimeout(() => void sync(), 8000);
+    return () => clearTimeout(timer);
+  }, [offline, sync, busy, error]);
   const event = table?.events[cursor - 1];
   const atTip = !!table && cursor === table.events.length;
   const finished = !!table?.winner && atTip;
   const prompt = atTip && table?.prompt?.kind !== "CONTINUE" ? table?.prompt : null;
   const send = useCallback(
-    async (option: string, speech = "") => {
-      if (!table || busy) return;
-      setBusy(true);
-      setError("");
-      try {
-        await post("/" + id + "/moves", { revision: table.revision, option, speech });
-        const next = await reload();
-        seek(Math.min(table.events.length + 1, next.events.length));
-        if (option !== "next") {
-          setRunning(true);
-          chime(392);
-        }
-      } catch (e) {
-        setRunning(false);
-        setError(e instanceof Error ? e.message : "提交失败，请同步后再试。");
-      } finally {
-        setBusy(false);
-      }
+    (option: string, speech = "") => {
+      if (!table || busy || pending) return;
+      void sync({ option, speech, revision: table.revision });
     },
-    [id, table, busy, reload],
+    [sync, table, busy, pending],
   );
   useEffect(() => {
     if (!table || !event) return;
-    sessionStorage.setItem("moon.cursor." + id, String(cursor));
+    saveSession("moon.cursor." + id, cursor);
     if (finished) {
       setReview(true);
       const item: Entry | undefined = historyList().find((x) => x.id === id);
@@ -101,7 +171,7 @@ export function useTable(id: string) {
     return () => clearTimeout(timer);
   }, [running, help, dealing, event, busy, finished, error, prompt, step, speed]);
   function accept() {
-    sessionStorage.setItem("moon.cursor." + id + ".dealt", "1");
+    saveSession("moon.cursor." + id + ".dealt", 1);
     setDealing(false);
   }
   useEffect(() => {
@@ -126,10 +196,12 @@ export function useTable(id: string) {
     speed,
     setSpeed,
     send,
-    busy,
+    busy: busy || pending,
+    offline,
+    pending,
     error,
     step,
     setHelp,
-    sync: () => reload(!table).catch((e) => setError(e.message)),
+    sync: () => void sync(),
   };
 }

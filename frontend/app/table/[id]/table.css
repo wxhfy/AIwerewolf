@@ -901,3 +901,10 @@
     padding: 0 4px;
   }
 }
+
+.offlineNotice {
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  border-block:1px solid var(--line);margin:0 0 12px;padding:7px 2px;
+  font-size:14px;color:var(--red);
+}
+.offlineNotice .lineBtn {white-space:nowrap}

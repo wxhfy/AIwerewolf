@@ -11,6 +11,7 @@ import Shell from "@/components/table/Shell";
 import { TurnActions } from "@/components/table/TurnActions";
 import { Option, roles, wolf } from "@/components/table/model";
 import { ballotRounds, describe, phaseText, position, total } from "@/components/table/narration";
+import { saveSession } from "@/components/table/offline";
 import { useTable } from "@/components/table/useTable";
 import "./table.css";
 
@@ -34,7 +35,7 @@ function Match({ id }: { id: string }) {
   function mark(seat: number, value: Mark) {
     const next = { ...marks, [seat]: marks[seat] === value ? undefined : value };
     setMarks(next);
-    sessionStorage.setItem(key, JSON.stringify(next));
+    saveSession(key, next);
   }
   const {
     table,
@@ -134,6 +135,18 @@ function Match({ id }: { id: string }) {
             </b>
           </div>
         </div>
+        {(play.offline || play.pending) && (
+          <div className="offlineNotice" role="status">
+            <span>
+              {play.pending
+                ? "行动待同步 · 恢复连接后核对本轮结果"
+                : "当前离线 · 可回看已收到的消息，发言会暂存在此页"}
+            </span>
+            <button className="lineBtn" onClick={play.sync}>
+              立即同步
+            </button>
+          </div>
+        )}
         {issue}
         {(play.review || finished) && (
           <div className="chapters" aria-label="回看对局">
@@ -286,6 +299,7 @@ function Match({ id }: { id: string }) {
               ) : prompt ? (
                 <TurnActions
                   key={revision}
+                  draftKey={"moon.draft." + id + "." + revision}
                   prompt={prompt}
                   chosen={chosen}
                   setChosen={(option) => select({ revision, option })}
