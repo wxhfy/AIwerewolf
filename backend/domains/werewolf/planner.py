@@ -153,15 +153,7 @@ class LLMActionPlanner:
                         {
                             "role": "user",
                             "content": json.dumps(
-                                {
-                                    "error": repair_error,
-                                    "invalid_output": content[:4000],
-                                    "legal_options": [option.option_id for option in request.action_space.options],
-                                    "response_schemas": {
-                                        option.option_id: option.response_schema
-                                        for option in request.action_space.options
-                                    },
-                                },
+                                self._repair_context(request, repair_error, content),
                                 ensure_ascii=False,
                             ),
                         },
@@ -309,6 +301,23 @@ class LLMActionPlanner:
         except Exception:
             return ""
         return ""
+
+    @staticmethod
+    def _repair_context(request: DecisionRequest, error: str, content: str) -> dict[str, Any]:
+        options = request.action_space.options
+        payload = {
+            "decision": request.decision_point.kind,
+            "legal_options": [option.option_id for option in options],
+        }
+        if not any(option.response_schema for option in options):
+            # Do not prime a closed choice with an illegal ID in both the error and the previous answer.
+            return {**payload, "instruction": "从以上选项中重新选择一项，原样复制 option_id，response 填空对象。"}
+        return {
+            **payload,
+            "error": error,
+            "invalid_output": content[:4000],
+            "response_schemas": {option.option_id: option.response_schema for option in options},
+        }
 
     def _chat(
         self,

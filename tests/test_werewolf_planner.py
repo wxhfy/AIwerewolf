@@ -715,3 +715,39 @@ def test_llm_planner_can_call_actor_scoped_evidence_tool_then_submit_action() ->
     assert result.action.option_id == "vote:P2"
     assert result.tool_calls == 1
     assert client.calls == 2
+
+
+def test_closed_action_repair_only_offers_legal_targets() -> None:
+    # A small model tends to copy the invalid option from its own previous reply.
+    client = RepairingClient()
+    calls = []
+
+    def choose(messages, **kwargs):
+        calls.append(messages)
+        choice = "attack:P4" if len(calls) == 1 else "attack:P2"
+        content = json.dumps({"option_id": choice, "response": {}, "reasoning": "choice"})
+        return {"choices": [{"message": {"content": content}}], "usage": {}}
+
+    client.chat_sync = choose
+    request = DecisionRequest(
+        request_id="wolf-vote",
+        environment_id="werewolf",
+        episode_id="game-1",
+        actor=ActorRef(actor_id="P1", agent_definition_id="test"),
+        decision_point=DecisionPoint(kind="WOLF_TEAM_VOTE", sequence=1),
+        information_state=InformationState(schema_id="test", schema_version="1", observation={}),
+        action_space=ActionSpace(
+            options=tuple(
+                ActionOption(option_id=f"attack:{target}", action_type="attack", parameters={"target_id": target})
+                for target in ("P2", "P3")
+            )
+        ),
+        memory_scope=MemoryScope(namespace="match", episode_id="game-1", actor_id="P1"),
+    )
+    step = LLMActionPlanner(client).next_step(request, PlannerContext(1, 2500, (), (), (), (), ()))
+    assert len(calls) == 2
+    assert "attack:P4" not in json.dumps(calls[1])
+    assert json.loads(calls[1][-1]["content"])["legal_options"] == ["attack:P2", "attack:P3"]
+    assert step.action_selection.option_id == "attack:P2"
+    assert "attack:P4" in step.action_selection.metadata["repair_error"]
+    assert not step.action_selection.metadata["fallback_used"]
