@@ -6,6 +6,7 @@ import { t, tPhase } from "@/lib/i18n";
 import { getChatCompletionIds, normalizeSpeechContent } from "@/lib/eventFilter";
 import { useTypewriter } from "@/hooks/useTypewriter";
 import { cn } from "@/lib/utils";
+import Portrait from "@/components/table/Portrait";
 import { MentionText } from "@/components/game/MentionText";
 
 interface BottomDialogueDockProps {
@@ -97,9 +98,13 @@ export function BottomDialogueDock({
             latestChat && !finished && "ring-2 ring-primary/25",
           )}
         >
-          <span className="font-display text-2xl font-bold text-primary">
-            {getPlayerInitial(player, speakerName)}
-          </span>
+          {player ? (
+            <Portrait seat={player.portraitId || player.seat} className="h-full w-full object-cover" />
+          ) : (
+            <span className="font-display text-2xl font-bold text-primary">
+              {getPlayerInitial(player, speakerName)}
+            </span>
+          )}
           {speakerSeat != null && (
             <span className="absolute bottom-1 right-1 rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
               {speakerSeat}

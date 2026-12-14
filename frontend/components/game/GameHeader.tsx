@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Language } from "@/types";
 import { format, t } from "@/lib/i18n";
 import { truncate } from "@/lib/utils";
@@ -41,7 +42,9 @@ export function GameHeader({
   return (
     <header className="relative z-10 flex flex-wrap items-center gap-3 border-b border-border bg-cardBackground px-4 py-2.5 md:px-6" data-phase-aware>
       <div className="flex items-center gap-3">
-        <span className="font-display text-lg font-semibold text-primary">AI Werewolf</span>
+        <Link href="/arena" className="font-display text-lg font-semibold text-primary">
+          {language === Language.ZH ? "‹ 月隐村" : "‹ Village"}
+        </Link>
         <span className="text-xs text-text-sub">{t("roomLabel", language)}: {truncate(roomId, 8)}</span>
       </div>
       <div className="mx-auto flex items-center gap-2">

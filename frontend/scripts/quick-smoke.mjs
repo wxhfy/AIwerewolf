@@ -50,6 +50,13 @@ async function play(width, height, role) {
             await press("下一条");
             assert.equal(await page.locator(".seat small:empty").count(), 0);
         }
+        const faces = page.locator(".seat img.face");
+        assert.equal(await faces.count(), role ? 9 : 12);
+        const portraits = await faces.evaluateAll(async (images) => {
+            await Promise.all(images.map((img) => img.decode()));
+            return images.map((img) => img.currentSrc);
+        });
+        assert.equal(new Set(portraits).size, portraits.length, "每席应使用不同的本地小像");
         for (let i = 0; i < 130; i++) {
             const panel = page.locator(".commandPanel");
             await page.waitForFunction(() =>
