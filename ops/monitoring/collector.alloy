@@ -1,0 +1,32 @@
+local.file_match "service" {
+  path_targets = [{
+    __path__ = "/events/*.jsonl",
+    service  = "werewolf",
+  }]
+  sync_period = "5s"
+}
+
+loki.source.file "service" {
+  targets = local.file_match.service.targets
+  forward_to = [loki.process.service.receiver]
+}
+
+loki.process "service" {
+  stage.json {
+    expressions = { timestamp = "timestamp", event = "event" }
+  }
+  stage.timestamp {
+    source = "timestamp"
+    format = "RFC3339Nano"
+  }
+  stage.labels {
+    values = { event = "" }
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

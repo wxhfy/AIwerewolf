@@ -1,0 +1,25 @@
+# Opt in explicitly for isolated smoke tests. Never load model keys or the regular data volumes here.
+x-fake: &fake
+  APP_ENV: test
+  LLM_PROVIDER: fake
+  MODEL_POOL: fake:fake-llm
+  _TEST_ALLOW_FAKE_LLM: "true"
+  SILICONFLOW_API_KEY: ""
+  DEEPSEEK_API_KEY: ""
+  GLM_API_KEY: ""
+  DOUBAO_API_KEY: ""
+services:
+  backend:
+    environment: *fake
+  match-worker:
+    environment:
+      <<: *fake
+      MATCH_LEASE_SECONDS: "15"
+      MATCH_LEASE_RECOVERY_SECONDS: "2"
+  analysis-worker:
+    environment: *fake
+volumes:
+  werewolf-pg-data:
+    name: "${COMPOSE_PROJECT_NAME}_exercise_pg"
+  werewolf-redis-data:
+    name: "${COMPOSE_PROJECT_NAME}_exercise_redis"

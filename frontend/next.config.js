@@ -8,6 +8,7 @@ const envDevOrigins = (process.env.NEXT_ALLOWED_DEV_ORIGINS || "")
 const allowedDevOrigins = Array.from(new Set([...defaultDevOrigins, ...envDevOrigins]));
 
 const nextConfig = {
+  ...(process.env.NEXT_STANDALONE === "1" ? { output: "standalone" } : {}),
   distDir: process.env.NEXT_DIST_DIR || ".next",
   allowedDevOrigins,
   async rewrites() {

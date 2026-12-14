@@ -1,61 +1,22 @@
-# AI Werewolf — Backend production Dockerfile
-# ============================================================================
-FROM python:3.12-slim AS backend-base
-
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        gcc libpq-dev curl \
-    && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /app
-
-COPY requirements.txt ./
+FROM python:3.12-slim AS build
+WORKDIR /build
+COPY requirements-runtime.txt .
 ARG PIP_INDEX_URL
-ARG PIP_TRUSTED_HOST
-RUN pip install --upgrade pip && pip install -r requirements.txt
+RUN pip wheel --no-cache-dir --wheel-dir /wheels -r requirements-runtime.txt
 
-# ============================================================================
-# Runtime
-# ============================================================================
-FROM python:3.12-slim AS runtime
-
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        libpq-dev curl \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --shell /bin/bash werewolf \
-    && mkdir -p /app /app/data /app/outputs \
-    && chown -R werewolf:werewolf /app
-
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 WORKDIR /app
-
-# Copy Python packages from backend-base
-COPY --from=backend-base /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
-COPY --from=backend-base /usr/local/bin /usr/local/bin
-
-# Copy application code
-COPY --chown=werewolf:werewolf backend/ ./backend/
-COPY --chown=werewolf:werewolf configs/ ./configs/
-
-# Entrypoint
-COPY --chown=werewolf:werewolf scripts/docker-entrypoint.sh /usr/local/bin/entrypoint
+RUN useradd --create-home --uid 10001 werewolf && mkdir -p /app/data /app/outputs /events && chown werewolf:werewolf /app/data /app/outputs /events
+COPY --from=build /wheels /wheels
+COPY requirements-runtime.txt .
+RUN pip install --no-index --find-links=/wheels --no-cache-dir -r requirements-runtime.txt && rm -rf /wheels
+COPY backend/ ./backend/
+COPY configs/ ./configs/
+COPY scripts/docker-entrypoint.sh /usr/local/bin/entrypoint
 RUN chmod +x /usr/local/bin/entrypoint
-
 USER werewolf
-
 EXPOSE 8000
-
-HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
-    CMD curl -sf http://127.0.0.1:8000/api/v1/health/ready || exit 1
-
+HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=5 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=4)"
 ENTRYPOINT ["entrypoint"]
-CMD ["uvicorn", "backend.app:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "backend.app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

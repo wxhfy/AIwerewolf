@@ -30,15 +30,25 @@ jobs:
           registry: ${{env.REGISTRY}}
           username: ${{github.actor}}
           password: ${{secrets.GITHUB_TOKEN}}
-      - name: Extract image metadata
-        id: meta
+      - name: Extract backend metadata
+        id: backend
         uses: docker/metadata-action@v5
         with:
           images: |
             ${{env.REGISTRY}}/${{env.IMAGE_NAMESPACE}}/aiwerewolf-backend
+          tags: |
+            type=sha,format=long
+            type=ref,event=branch
+            type=ref,event=tag
+            type=raw,value=latest,enable=${{github.ref == 'refs/heads/main'}}
+      - name: Extract frontend metadata
+        id: frontend
+        uses: docker/metadata-action@v5
+        with:
+          images: |
             ${{env.REGISTRY}}/${{env.IMAGE_NAMESPACE}}/aiwerewolf-frontend
           tags: |
-            type=sha
+            type=sha,format=long
             type=ref,event=branch
             type=ref,event=tag
             type=raw,value=latest,enable=${{github.ref == 'refs/heads/main'}}
@@ -49,18 +59,18 @@ jobs:
           context: .
           file: ./Dockerfile
           push: true
-          tags: ${{steps.meta.outputs.tags}}
-          labels: ${{steps.meta.outputs.labels}}
+          tags: ${{steps.backend.outputs.tags}}
+          labels: ${{steps.backend.outputs.labels}}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Build and push frontend
         uses: docker/build-push-action@v6
         with:
-          context: .
+          context: ./frontend
           file: ./frontend/Dockerfile
           push: true
-          tags: ${{steps.meta.outputs.tags}}
-          labels: ${{steps.meta.outputs.labels}}
+          tags: ${{steps.frontend.outputs.tags}}
+          labels: ${{steps.frontend.outputs.labels}}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Write deployment summary

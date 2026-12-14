@@ -1,0 +1,33 @@
+groups:
+  - name: werewolf
+    rules:
+      - alert: WerewolfApiUnavailable
+        expr: up{job="werewolf"} == 0 or absent(up{job="werewolf"})
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: 游戏 API 实例无法采集
+      - alert: WerewolfDatabaseMetricsUnavailable
+        expr: werewolf_collector_up == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: 数据库指标读取失败
+      - alert: WerewolfBacklog
+        expr: max by (queue) (werewolf_oldest_pending_seconds) > 300
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.queue }} 队列等待超过五分钟"
+      - alert: WerewolfRedisDegraded
+        expr: sum by (operation) (increase(werewolf_redis_fallback_total[5m])) > 5
+        for: 30s
+        labels: {severity: warning}
+        annotations:
+          summary: Redis 持续降级
+      - alert: WerewolfHttpErrors
+        expr: sum(increase(werewolf_http_requests_total{status=~"5.."}[5m])) > 5
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: 游戏 API 最近五分钟出现多次服务错误

@@ -1,321 +1,209 @@
-# ============================================================================
-# AI Werewolf — Full-stack Docker Compose
-# ============================================================================
-# Quick start:
-#   docker compose up -d              # start everything
-#   docker compose --profile dev up   # dev mode (hot-reload + exposed ports)
-# ============================================================================
+# Local stack. Use the observability overlay for the broker and monitoring.
+x-database: &database
+  DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg2://werewolf:werewolf_dev_password@postgres:5432/werewolf}
+  AUTO_MIGRATE: "false"
+  DB_POOL_SIZE: ${DB_POOL_SIZE:-4}
+  DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-2}
+
+x-service: &service
+  <<: *database
+  APP_ENV: ${APP_ENV:-development}
+  AUTH_MODE: ${AUTH_MODE:-disabled}
+  AUTH_TOKENS: ${AUTH_TOKENS:-}
+  REDIS_URL: ${COMPOSE_REDIS_URL:-redis://redis:6379/0}
+  LLM_PROVIDER: ${LLM_PROVIDER:-deepseek}
+  AIWEREWOLF_STRICT_MODE: ${AIWEREWOLF_STRICT_MODE:-true}
+  ALLOW_FALLBACK: ${ALLOW_FALLBACK:-false}
+  TRACK_C_RECALL_ENABLED: ${TRACK_C_RECALL_ENABLED:-true}
+  KAFKA_EVENTS_ENABLED: ${KAFKA_EVENTS_ENABLED:-false}
+
+x-models: &models
+  <<: *service
+  MODEL_POOL: ${MODEL_POOL:-}
+  GLM_API_KEY: ${GLM_API_KEY:-}
+  GLM_BASE_URL: ${GLM_BASE_URL:-https://open.bigmodel.cn/api/paas/v4}
+  GLM_MODEL: ${GLM_MODEL:-glm-4-flash-250414}
+  SILICONFLOW_API_KEY: ${SILICONFLOW_API_KEY:-}
+  SILICONFLOW_BASE_URL: ${SILICONFLOW_BASE_URL:-https://api.siliconflow.cn/v1}
+  SILICONFLOW_MODEL: ${SILICONFLOW_MODEL:-Qwen/Qwen2.5-7B-Instruct}
+  DOUBAO_API_KEY: ${DOUBAO_API_KEY:-}
+  DOUBAO_BASE_URL: ${DOUBAO_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
+  DOUBAO_MODEL: ${DOUBAO_MODEL:-Doubao-Seed-2.0-pro}
+  DOUBAO_ENDPOINT: ${DOUBAO_ENDPOINT:-}
+  DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+  DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+  DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-v4-flash}
+  LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-1}
+  LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-30}
+  WORKER_HEARTBEAT_FILE: /tmp/worker-heartbeat
+
+x-backend: &backend
+  image: ${BACKEND_IMAGE:-aiwerewolf-backend:local}
+  restart: unless-stopped
+  init: true
+  depends_on:
+    migrate: {condition: service_completed_successfully}
+  networks: [werewolf-net]
+
+x-worker: &worker
+  <<: *backend
+  stop_grace_period: 60s
+  healthcheck:
+    test: ["CMD", "python", "-c", "import os,time,sys; sys.exit(time.time()-os.stat('/tmp/worker-heartbeat').st_mtime>120)"]
+    start_period: 30s
+    interval: 20s
+    timeout: 5s
+    retries: 3
 
 services:
-  # ------------------------------------------------------------------
-  # PostgreSQL 15
-  # ------------------------------------------------------------------
   postgres:
     image: ${POSTGRES_IMAGE:-postgres:16-alpine}
-    container_name: ${POSTGRES_CONTAINER_NAME:-werewolf-pg}
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-werewolf}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-werewolf_dev_password}
       POSTGRES_DB: ${POSTGRES_DB:-werewolf}
-    ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
-    volumes:
-      - werewolf-pg-data:/var/lib/postgresql/data
+    ports: ["127.0.0.1:${POSTGRES_PORT:-5433}:5432"]
+    volumes: [werewolf-pg-data:/var/lib/postgresql/data]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U werewolf -d werewolf"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - werewolf-net
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [werewolf-net]
 
   redis:
     image: ${REDIS_IMAGE:-redis:7-alpine}
-    container_name: ${REDIS_CONTAINER_NAME:-werewolf-redis}
     restart: unless-stopped
     command: redis-server --appendonly yes
-    ports:
-      - "127.0.0.1:${REDIS_PORT:-6380}:6379"
-    volumes:
-      - werewolf-redis-data:/data
+    ports: ["127.0.0.1:${REDIS_PORT:-6380}:6379"]
+    volumes: [werewolf-redis-data:/data]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
-    networks:
-      - werewolf-net
+    networks: [werewolf-net]
 
-  # ------------------------------------------------------------------
-  # FastAPI Backend
-  # ------------------------------------------------------------------
-  backend:
+  migrate:
     image: ${BACKEND_IMAGE:-aiwerewolf-backend:local}
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: ${BACKEND_CONTAINER_NAME:-werewolf-backend}
-    restart: unless-stopped
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+      postgres: {condition: service_healthy}
     environment:
-      DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg2://werewolf:werewolf_dev_password@postgres:5432/werewolf}
-      REDIS_URL: ${COMPOSE_REDIS_URL:-redis://redis:6379/0}
+      <<: *database
+      AUTO_MIGRATE: "true"
       APP_ENV: ${APP_ENV:-development}
       AUTH_MODE: ${AUTH_MODE:-disabled}
       AUTH_TOKENS: ${AUTH_TOKENS:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-deepseek}
-      GLM_API_KEY: ${GLM_API_KEY:-}
-      GLM_BASE_URL: ${GLM_BASE_URL:-https://open.bigmodel.cn/api/paas/v4}
-      GLM_MODEL: ${GLM_MODEL:-glm-4-flash-250414}
-      DOUBAO_API_KEY: ${DOUBAO_API_KEY:-}
-      DOUBAO_BASE_URL: ${DOUBAO_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
-      DOUBAO_MODEL: ${DOUBAO_MODEL:-Doubao-Seed-2.0-pro}
-      DOUBAO_ENDPOINT: ${DOUBAO_ENDPOINT:-}
-      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
-      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-v4-flash}
       AIWEREWOLF_STRICT_MODE: ${AIWEREWOLF_STRICT_MODE:-true}
-      ALLOW_FALLBACK: ${ALLOW_FALLBACK:-false}
-      AUTO_MIGRATE: "true"
-    expose:
-      - "${BACKEND_CONTAINER_PORT:-8000}"
-    networks:
-      - werewolf-net
+    command: ["true"]
+    restart: "no"
+    healthcheck: {disable: true}
+    networks: [werewolf-net]
+
+  backend:
+    <<: *backend
+    build: {context: .}
+    environment: &api
+      <<: *service
+      MATCH_MAX_ATTEMPTS: ${MATCH_MAX_ATTEMPTS:-3}
+      RATE_LIMIT_REQUESTS: ${RATE_LIMIT_REQUESTS:-600}
+      RATE_LIMIT_WRITE_REQUESTS: ${RATE_LIMIT_WRITE_REQUESTS:-120}
+      RATE_LIMIT_START_REQUESTS: ${RATE_LIMIT_START_REQUESTS:-24}
+      RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+      MAX_LIVE_STREAMS: ${MAX_LIVE_STREAMS:-128}
+      METRICS_ENABLED: ${METRICS_ENABLED:-false}
+      # Container port 8000 stays internal. Nginx replaces client address headers.
+      FORWARDED_ALLOW_IPS: "*"
+    expose: ["8000"]
 
   match-worker:
-    image: ${BACKEND_IMAGE:-aiwerewolf-backend:local}
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: ${MATCH_WORKER_CONTAINER_NAME:-werewolf-match-worker}
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    environment:
-      DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg2://werewolf:werewolf_dev_password@postgres:5432/werewolf}
-      REDIS_URL: ${COMPOSE_REDIS_URL:-redis://redis:6379/0}
-      APP_ENV: ${APP_ENV:-development}
-      AUTH_MODE: ${AUTH_MODE:-disabled}
-      AUTH_TOKENS: ${AUTH_TOKENS:-}
-      LLM_PROVIDER: ${LLM_PROVIDER:-deepseek}
-      GLM_API_KEY: ${GLM_API_KEY:-}
-      GLM_BASE_URL: ${GLM_BASE_URL:-https://open.bigmodel.cn/api/paas/v4}
-      GLM_MODEL: ${GLM_MODEL:-glm-4-flash-250414}
-      DOUBAO_API_KEY: ${DOUBAO_API_KEY:-}
-      DOUBAO_BASE_URL: ${DOUBAO_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
-      DOUBAO_MODEL: ${DOUBAO_MODEL:-Doubao-Seed-2.0-pro}
-      DOUBAO_ENDPOINT: ${DOUBAO_ENDPOINT:-}
-      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
-      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-v4-flash}
-      AIWEREWOLF_STRICT_MODE: ${AIWEREWOLF_STRICT_MODE:-true}
-      ALLOW_FALLBACK: ${ALLOW_FALLBACK:-false}
-      AUTO_MIGRATE: "true"
+    <<: *worker
+    environment: &match
+      <<: *models
       MATCH_WORKER_POLL_SECONDS: ${MATCH_WORKER_POLL_SECONDS:-1}
+      MATCH_LEASE_SECONDS: ${MATCH_LEASE_SECONDS:-600}
+      MATCH_LEASE_RECOVERY_SECONDS: ${MATCH_LEASE_RECOVERY_SECONDS:-30}
     command: python -m backend.workers.match_worker
-    healthcheck:
-      disable: true
-    networks:
-      - werewolf-net
 
   analysis-worker:
-    image: ${BACKEND_IMAGE:-aiwerewolf-backend:local}
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: ${ANALYSIS_WORKER_CONTAINER_NAME:-werewolf-analysis-worker}
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg2://werewolf:werewolf_dev_password@postgres:5432/werewolf}
-      APP_ENV: ${APP_ENV:-development}
-      AUTH_MODE: ${AUTH_MODE:-disabled}
-      AUTH_TOKENS: ${AUTH_TOKENS:-}
-      LLM_PROVIDER: ${LLM_PROVIDER:-deepseek}
-      GLM_API_KEY: ${GLM_API_KEY:-}
-      GLM_BASE_URL: ${GLM_BASE_URL:-https://open.bigmodel.cn/api/paas/v4}
-      GLM_MODEL: ${GLM_MODEL:-glm-4-flash-250414}
-      DOUBAO_API_KEY: ${DOUBAO_API_KEY:-}
-      DOUBAO_BASE_URL: ${DOUBAO_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
-      DOUBAO_MODEL: ${DOUBAO_MODEL:-Doubao-Seed-2.0-pro}
-      DOUBAO_ENDPOINT: ${DOUBAO_ENDPOINT:-}
-      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
-      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-v4-flash}
-      AUTO_MIGRATE: "true"
+    <<: *worker
+    environment: &analysis
+      <<: *models
       ANALYSIS_WORKER_POLL_SECONDS: ${ANALYSIS_WORKER_POLL_SECONDS:-2}
       ANALYSIS_WORKER_BATCH_SIZE: ${ANALYSIS_WORKER_BATCH_SIZE:-5}
       ANALYSIS_JOB_STALE_SECONDS: ${ANALYSIS_JOB_STALE_SECONDS:-900}
     command: python -m backend.workers.analysis_worker
-    healthcheck:
-      disable: true
-    networks:
-      - werewolf-net
 
-  # ------------------------------------------------------------------
-  # Next.js Frontend
-  # ------------------------------------------------------------------
   frontend:
     image: ${FRONTEND_IMAGE:-aiwerewolf-frontend:local}
-    build:
-      context: .
-      dockerfile: frontend/Dockerfile
-    container_name: ${FRONTEND_CONTAINER_NAME:-werewolf-frontend}
+    build: {context: ./frontend}
     restart: unless-stopped
+    init: true
     depends_on:
-      - backend
-    environment:
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost/api}
-      PORT: ${FRONTEND_CONTAINER_PORT:-3001}
-    expose:
-      - "${FRONTEND_CONTAINER_PORT:-3001}"
-    networks:
-      - werewolf-net
+      backend: {condition: service_healthy}
+    expose: ["3001"]
+    networks: [werewolf-net]
 
-  # ------------------------------------------------------------------
-  # Nginx Reverse Proxy
-  # ------------------------------------------------------------------
   nginx:
-    image: nginx:1.27-alpine
-    container_name: ${NGINX_CONTAINER_NAME:-werewolf-nginx}
+    image: ${NGINX_IMAGE:-nginx:1.28-alpine}
     restart: unless-stopped
     depends_on:
-      - backend
-      - frontend
-    ports:
-      - "127.0.0.1:${NGINX_PORT:-80}:80"
-    volumes:
-      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
-    networks:
-      - werewolf-net
+      backend: {condition: service_healthy}
+      frontend: {condition: service_healthy}
+    ports: ["127.0.0.1:${NGINX_PORT:-80}:80"]
+    volumes: ["./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/api/v1/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks: [werewolf-net]
 
-  # ------------------------------------------------------------------
-  # Dev profile — exposed ports + hot-reload mounts
-  # ------------------------------------------------------------------
   dev-backend:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: ${DEV_BACKEND_CONTAINER_NAME:-werewolf-dev-backend}
-    profiles: ["dev"]
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+    <<: *backend
+    profiles: [dev]
     environment:
-      DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg2://werewolf:werewolf_dev_password@postgres:5432/werewolf}
-      REDIS_URL: ${COMPOSE_REDIS_URL:-redis://redis:6379/0}
-      LLM_PROVIDER: ${LLM_PROVIDER:-deepseek}
-      DOUBAO_API_KEY: ${DOUBAO_API_KEY:-}
-      AIWEREWOLF_STRICT_MODE: "true"
-      AUTO_MIGRATE: "true"
-    ports:
-      - "${BACKEND_PORT:-8000}:8000"
-    volumes:
-      - ./backend:/app/backend
-      - ./configs:/app/configs
-      - ./scripts:/app/scripts
+      <<: *api
+      FORWARDED_ALLOW_IPS: "127.0.0.1"
+    ports: ["127.0.0.1:${BACKEND_PORT:-8000}:8000"]
+    volumes: &sources ["./backend:/app/backend:ro", "./configs:/app/configs:ro", "./scripts:/app/scripts:ro"]
     command: uvicorn backend.app:app --host 0.0.0.0 --port 8000 --reload
-    networks:
-      - werewolf-net
 
   dev-match-worker:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: ${DEV_MATCH_WORKER_CONTAINER_NAME:-werewolf-dev-match-worker}
-    profiles: ["dev"]
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    environment:
-      DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg2://werewolf:werewolf_dev_password@postgres:5432/werewolf}
-      REDIS_URL: ${COMPOSE_REDIS_URL:-redis://redis:6379/0}
-      LLM_PROVIDER: ${LLM_PROVIDER:-deepseek}
-      DOUBAO_API_KEY: ${DOUBAO_API_KEY:-}
-      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-      AIWEREWOLF_STRICT_MODE: "true"
-      AUTO_MIGRATE: "true"
-    volumes:
-      - ./backend:/app/backend
-      - ./configs:/app/configs
-      - ./scripts:/app/scripts
+    <<: *worker
+    profiles: [dev]
+    environment: *match
+    volumes: *sources
     command: python -m backend.workers.match_worker
-    healthcheck:
-      disable: true
-    networks:
-      - werewolf-net
 
   dev-analysis-worker:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: ${DEV_ANALYSIS_WORKER_CONTAINER_NAME:-werewolf-dev-analysis-worker}
-    profiles: ["dev"]
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg2://werewolf:werewolf_dev_password@postgres:5432/werewolf}
-      LLM_PROVIDER: ${LLM_PROVIDER:-deepseek}
-      DOUBAO_API_KEY: ${DOUBAO_API_KEY:-}
-      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-      AUTO_MIGRATE: "true"
-      ANALYSIS_WORKER_POLL_SECONDS: ${ANALYSIS_WORKER_POLL_SECONDS:-2}
-      ANALYSIS_WORKER_BATCH_SIZE: ${ANALYSIS_WORKER_BATCH_SIZE:-5}
-      ANALYSIS_JOB_STALE_SECONDS: ${ANALYSIS_JOB_STALE_SECONDS:-900}
-    volumes:
-      - ./backend:/app/backend
-      - ./configs:/app/configs
-      - ./scripts:/app/scripts
+    <<: *worker
+    profiles: [dev]
+    environment: *analysis
+    volumes: *sources
     command: python -m backend.workers.analysis_worker
-    healthcheck:
-      disable: true
-    networks:
-      - werewolf-net
 
   dev-frontend:
-    image: node:20-alpine
-    container_name: ${DEV_FRONTEND_CONTAINER_NAME:-werewolf-dev-frontend}
-    profiles: ["dev"]
-    restart: unless-stopped
+    image: node:22-alpine
+    profiles: [dev]
     depends_on:
-      - dev-backend
+      dev-backend: {condition: service_healthy}
     working_dir: /app
-    ports:
-      - "${FRONTEND_PORT:-3001}:3001"
-    volumes:
-      - ./frontend:/app
+    ports: ["127.0.0.1:${FRONTEND_PORT:-3001}:3001"]
+    volumes: ["./frontend:/app", "/app/node_modules", "/app/.next"]
     environment:
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost/api}
-      PORT: ${FRONTEND_CONTAINER_PORT:-3001}
-    command: sh -c "npm install --legacy-peer-deps && npm run dev"
-    networks:
-      - werewolf-net
+      BACKEND_ORIGIN: http://dev-backend:8000
+      NEXT_TELEMETRY_DISABLED: "1"
+    command: sh -c "npm ci --legacy-peer-deps && npm run dev"
+    networks: [werewolf-net]
 
 networks:
-  werewolf-net:
-    name: werewolf-net
-    driver: bridge
+  werewolf-net: {}
 
 volumes:
   werewolf-pg-data:
-    name: werewolf-pg-data
+    name: ${PG_VOLUME:-werewolf-pg-data}
   werewolf-redis-data:
-    name: werewolf-redis-data
+    name: ${REDIS_VOLUME:-werewolf-redis-data}

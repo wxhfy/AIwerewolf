@@ -1,41 +1,19 @@
-# ============================================================================
-# AI Werewolf — Frontend (Next.js) Dockerfile
-# ============================================================================
-FROM node:20-alpine AS base
-
+FROM node:22-alpine AS build
+ENV NEXT_TELEMETRY_DISABLED=1 NEXT_STANDALONE=1 BACKEND_ORIGIN=http://backend:8000
 WORKDIR /app
-
 ARG NPM_REGISTRY
-RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry $NPM_REGISTRY; fi
-
-# Dependencies
-COPY package.json package-lock.json* ./
-RUN npm ci --legacy-peer-deps 2>/dev/null || npm install --legacy-peer-deps
-
-# Build
-COPY . ./
+COPY package.json package-lock.json ./
+RUN npm ci --legacy-peer-deps --no-audit --no-fund --registry="${NPM_REGISTRY:-https://registry.npmjs.org}"
+COPY . .
 RUN npm run build
 
-# Production runtime
-FROM node:20-alpine AS runtime
-
+FROM node:22-alpine
 WORKDIR /app
-
-RUN addgroup -S werewolf && adduser -S werewolf -G werewolf
-
-COPY --from=base --chown=werewolf:werewolf /app/package.json ./
-COPY --from=base --chown=werewolf:werewolf /app/node_modules ./node_modules
-COPY --from=base --chown=werewolf:werewolf /app/.next ./.next
-COPY --from=base --chown=werewolf:werewolf /app/public ./public
-COPY --from=base --chown=werewolf:werewolf /app/next.config.* ./
-
-USER werewolf
-
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3001 HOSTNAME=0.0.0.0
+COPY --from=build --chown=node:node /app/.next/standalone ./
+COPY --from=build --chown=node:node /app/.next/static ./.next/static
+COPY --from=build --chown=node:node /app/public ./public
+USER node
 EXPOSE 3001
-
-HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-    CMD wget -qO- http://127.0.0.1:3001 > /dev/null || exit 1
-
-ENV NODE_ENV=production
-
-CMD ["npx", "next", "start", "--port", "3001"]
+HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=5 CMD wget -qO- http://127.0.0.1:3001/ > /dev/null || exit 1
+CMD ["node", "server.js"]

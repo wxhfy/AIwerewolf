@@ -11,8 +11,8 @@ printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$IMAGE_OWNER" --password-st
 export BACKEND_IMAGE="ghcr.io/$IMAGE_OWNER/aiwerewolf-backend:$IMAGE_TAG"
 export FRONTEND_IMAGE="ghcr.io/$IMAGE_OWNER/aiwerewolf-frontend:$IMAGE_TAG"
 
-docker compose pull backend match-worker analysis-worker frontend
-docker compose up -d --remove-orphans backend match-worker analysis-worker frontend nginx
+docker compose pull migrate backend match-worker analysis-worker frontend
+docker compose up -d --wait --wait-timeout 180 migrate backend match-worker analysis-worker frontend nginx
 docker compose ps
-curl --fail --silent --show-error http://127.0.0.1/api/v1/health/ready >/dev/null
+curl --fail --silent --show-error "http://127.0.0.1:${NGINX_PORT:-80}/api/v1/health/ready" >/dev/null
 printf '%s\n' 'Deployment health check passed.'

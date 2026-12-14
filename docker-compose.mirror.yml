@@ -12,7 +12,6 @@ services:
     build:
       args:
         PIP_INDEX_URL: "https://mirrors.aliyun.com/pypi/simple/"
-        PIP_TRUSTED_HOST: "mirrors.aliyun.com"
 
   frontend:
     build:
@@ -20,4 +19,4 @@ services:
         NPM_REGISTRY: "https://registry.npmmirror.com"
 
   dev-frontend:
-    command: sh -c "npm config set registry https://registry.npmmirror.com && npm install --legacy-peer-deps && npm run dev"
+    command: sh -c "npm config set registry https://registry.npmmirror.com && npm ci --legacy-peer-deps && npm run dev"

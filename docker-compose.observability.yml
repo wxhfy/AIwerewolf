@@ -1,0 +1,137 @@
+# Single-node local lab. Keeps game commits independent of broker and dashboard availability.
+x-writer: &writer
+  KAFKA_EVENTS_ENABLED: "true"
+  SERVICE_EVENT_DIR: /events
+
+services:
+  backend:
+    environment:
+      METRICS_ENABLED: "true"
+      SERVICE_EVENT_DIR: /events
+    volumes: [service-events:/events]
+  match-worker:
+    environment: *writer
+    volumes: [service-events:/events]
+  analysis-worker:
+    environment: *writer
+    volumes: [service-events:/events]
+
+  kafka:
+    image: apache/kafka:3.9.1
+    restart: unless-stopped
+    networks: [werewolf-net]
+    environment:
+      CLUSTER_ID: "Npn7n7ruQqW1O3nk78hP0Q"
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_RETENTION_HOURS: 168
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx384m"
+    volumes: [broker:/var/lib/kafka/data]
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--list"]
+      interval: 20s
+      start_period: 35s
+      timeout: 15s
+      retries: 6
+
+  topic-init:
+    image: apache/kafka:3.9.1
+    restart: "no"
+    depends_on:
+      kafka: {condition: service_healthy}
+    networks: [werewolf-net]
+    entrypoint: ["/opt/kafka/bin/kafka-topics.sh"]
+    command: ["--bootstrap-server", "kafka:9092", "--create", "--if-not-exists", "--topic", "werewolf.lifecycle.v1", "--partitions", "3", "--replication-factor", "1"]
+
+  kafka-relay:
+    image: ${BACKEND_IMAGE:-aiwerewolf-backend:local}
+    init: true
+    restart: unless-stopped
+    networks: [werewolf-net]
+    depends_on:
+      topic-init: {condition: service_completed_successfully}
+      migrate: {condition: service_completed_successfully}
+    command: python -m backend.workers.kafka_relay
+    environment:
+      DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg2://werewolf:werewolf_dev_password@postgres:5432/werewolf}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      AUTO_MIGRATE: "false"
+      SERVICE_EVENT_DIR: /events
+      WORKER_HEARTBEAT_FILE: /tmp/worker-heartbeat
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "0"
+    volumes: [service-events:/events]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time,sys; sys.exit(time.time()-os.stat('/tmp/worker-heartbeat').st_mtime>120)"]
+      start_period: 30s
+      interval: 20s
+      timeout: 5s
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    restart: unless-stopped
+    networks: [werewolf-net]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=7d"]
+    volumes:
+      - ./ops/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./ops/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - metrics:/prometheus
+
+  loki:
+    image: grafana/loki:3.5.4
+    restart: unless-stopped
+    networks: [werewolf-net]
+    command: ["-config.file=/etc/loki/game.yaml"]
+    volumes:
+      - ./ops/monitoring/loki.yaml:/etc/loki/game.yaml:ro
+      - logs:/loki
+
+  alloy:
+    image: grafana/alloy:v1.10.2
+    restart: unless-stopped
+    networks: [werewolf-net]
+    depends_on: [loki, backend]
+    command: ["run", "--disable-reporting", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
+    volumes:
+      - ./ops/monitoring/collector.alloy:/etc/alloy/config.alloy:ro
+      - service-events:/events:ro
+      - alloy-data:/var/lib/alloy/data
+
+  grafana:
+    image: grafana/grafana:12.1.1
+    restart: unless-stopped
+    networks: [werewolf-net]
+    depends_on: [loki, prometheus]
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3002}:3000"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    volumes:
+      - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./ops/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+
+volumes:
+  broker: {}
+  metrics: {}
+  logs: {}
+  service-events: {}
+  alloy-data: {}
+  grafana-data: {}
