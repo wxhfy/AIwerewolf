@@ -144,6 +144,11 @@ class AnalysisRepository:
                 .group_by(DecisionEvaluation.scoring_tier)
                 .all()
             )
+            versions = dict(
+                score_query.with_entities(DecisionEvaluation.evaluator_version, func.count())
+                .group_by(DecisionEvaluation.evaluator_version)
+                .all()
+            )
             evaluated_count = sum(tiers.values())
             average_score, highlight_count, mistake_count = score_query.with_entities(
                 func.avg(DecisionEvaluation.overall_score),
@@ -164,7 +169,7 @@ class AnalysisRepository:
             elif review and not review.publish_allowed:
                 learning_status = "blocked" if learning_status == "blocked" else "ineligible"
             elif not learning_status and job:
-                learning_status = job.status
+                learning_status = "unknown" if job.status == "completed" else job.status
             issues = (review.validation_result or {}).get("issues", []) if review else []
             fallback_count = sum(
                 int(issue.get("location", {}).get("count", 0))
@@ -193,6 +198,7 @@ class AnalysisRepository:
                 "review_status": str(review.status) if review else None,
                 "trace_gaps": gaps,
                 "scoring_tiers": tiers,
+                "evaluator_versions": versions,
                 "learning_status": learning_status or "pending",
                 "fallback_count": fallback_count,
                 "strategy_counts": {str(status): int(count) for status, count in strategy_rows},

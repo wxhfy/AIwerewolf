@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 from fastapi import APIRouter
 from fastapi import HTTPException
 from fastapi import Response
@@ -55,6 +57,7 @@ def capabilities() -> dict:
         "environment": settings.environment,
         "transport": {"commands": "rest", "updates": "sse", "websocket": False},
         "execution": {
+            "local_preview": os.getenv("AIWEREWOLF_LOCAL_PREVIEW") == "1",
             "match_worker": True,
             "analysis_worker": True,
             "agent_runtime": "local_harness",

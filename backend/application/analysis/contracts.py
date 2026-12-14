@@ -27,6 +27,7 @@ class MatchAnalysisResponse(BaseModel):
     highlight_count: int = 0
     mistake_count: int = 0
     review_status: str | None = None
+    evaluator_versions: dict[str, int] = Field(default_factory=dict)
     scoring_tiers: dict[str, int] = Field(default_factory=dict)
     trace_gaps: int = 0
     fallback_count: int = 0

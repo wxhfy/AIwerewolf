@@ -11,6 +11,7 @@ from backend.db.database import init_db
 from backend.db.models import DecisionEvaluation
 from backend.db.models import MatchJob
 from backend.db.models import OutboxEvent
+from backend.db.models import TrackCPostGameJob
 
 
 def _run_room_match(client: TestClient, room_id: str) -> dict:
@@ -104,6 +105,7 @@ def test_post_game_analysis_is_async_persisted_and_idempotent() -> None:
     assert payload["decision_count"] > 0
     assert payload["evaluated_decision_count"] == payload["decision_count"]
     assert payload["evaluation_coverage"] == 1.0
+    assert sum(payload["evaluator_versions"].values()) == payload["decision_count"]
     assert sum(payload["scoring_tiers"].values()) == payload["decision_count"]
     assert payload["learning_status"] == "completed"
 
@@ -115,6 +117,14 @@ def test_post_game_analysis_is_async_persisted_and_idempotent() -> None:
     with SessionLocal() as db:
         count = db.query(DecisionEvaluation).filter(DecisionEvaluation.game_id == data["id"]).count()
     assert count == payload["decision_count"]
+
+    # Old analysis jobs may have completed without recording the eligibility decision.
+    with SessionLocal.begin() as db:
+        previous = db.query(TrackCPostGameJob).filter_by(game_id=data["id"]).one()
+        previous.extra_metadata = {}
+    legacy = client.get(f"/api/v1/matches/{data['id']}/analysis").json()
+    assert legacy["job"]["status"] == "completed"
+    assert legacy["learning_status"] == "unknown"
 
     retry = client.post(f"/api/v1/matches/{data['id']}/analysis/retry")
     assert retry.status_code == 202
@@ -170,7 +180,8 @@ def test_health_api() -> None:
     assert data["version"]
 
 
-def test_platform_health_capabilities_and_security_headers() -> None:
+def test_platform_health_capabilities_and_security_headers(monkeypatch) -> None:
+    monkeypatch.delenv("AIWEREWOLF_LOCAL_PREVIEW", raising=False)
     init_db()
     client = TestClient(app)
 
@@ -194,6 +205,9 @@ def test_platform_health_capabilities_and_security_headers() -> None:
     assert payload["persistence"]["match_commands"] is True
     assert payload["persistence"]["agent_decision_jobs"] is True
     assert payload["execution"]["analysis_worker"] is True
+    assert payload["execution"]["local_preview"] is False
+    monkeypatch.setenv("AIWEREWOLF_LOCAL_PREVIEW", "1")
+    assert client.get("/api/v1/system/capabilities").json()["execution"]["local_preview"] is True
     assert payload["persistence"]["decision_evaluations"] is True
     assert payload["persistence"]["post_game_analysis_jobs"] is True
     assert payload["persistence"]["strategy_knowledge"] is True
