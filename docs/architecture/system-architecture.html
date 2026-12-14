@@ -1,14 +1,477 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI Werewolf 系统架构</title>
-<style>
-:root{--bg:#0b1020;--p:#111b30;--p2:#162642;--line:#294064;--t:#edf4ff;--m:#9aabcd;--c:#55d5ff;--g:#62e6a7;--a:#ffc857;--r:#ff7185;--v:#ba9bff}*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 85% -10%,#24466d 0,#0b1020 40%),var(--bg);color:var(--t);font:14px/1.55 Inter,Segoe UI,Microsoft YaHei,sans-serif}.shell{max-width:1440px;margin:auto;padding:28px 28px 54px}.hero{display:flex;justify-content:space-between;align-items:end;gap:24px;margin-bottom:22px}.eyebrow{color:var(--c);font-weight:700;letter-spacing:.1em;font-size:12px}.hero h1{font-size:clamp(28px,4vw,48px);line-height:1.08;margin:8px 0 12px}.hero p{color:var(--m);max-width:800px;margin:0}.status{display:flex;gap:8px;flex-wrap:wrap;justify-content:end}.pill{padding:7px 12px;border:1px solid var(--line);border-radius:20px;color:var(--m);white-space:nowrap}.pill b{color:var(--g)}.tabs{display:flex;gap:6px;overflow:auto;border-bottom:1px solid var(--line);margin-bottom:20px}.tab{border:0;background:none;color:var(--m);padding:12px 15px;cursor:pointer;border-bottom:2px solid transparent;white-space:nowrap}.tab.active{color:var(--t);border-color:var(--c)}.view{display:none}.view.active{display:block}.grid{display:grid;grid-template-columns:1.45fr .9fr;gap:18px}.panel{background:linear-gradient(160deg,rgba(22,38,66,.96),rgba(14,23,42,.96));border:1px solid var(--line);border-radius:12px;box-shadow:0 18px 45px #0004;padding:18px}.panel h2{font-size:17px;margin:0 0 4px}.panel h3{font-size:14px;margin:16px 0 6px}.panel p,.panel li{color:var(--m)}.legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--m);font-size:12px;margin:13px 0}.legend span{display:flex;align-items:center;gap:6px}.dot{width:9px;height:9px;border-radius:50%;display:inline-block}.cyan{background:var(--c)}.green{background:var(--g)}.amber{background:var(--a)}.purple{background:var(--v)}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:18px}.metric{border-left:3px solid var(--c);padding:12px 14px;background:#101a2d;border-radius:7px}.metric b{display:block;font-size:22px}.metric span{font-size:12px;color:var(--m)}.metric.g{border-color:var(--g)}.metric.a{border-color:var(--a)}.metric.r{border-color:var(--r)}.flow{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;padding:18px 0;position:relative}.flow:before{content:"";position:absolute;left:5%;right:5%;top:50%;height:2px;background:linear-gradient(90deg,var(--c),var(--g),var(--a),var(--v));opacity:.5}.node{z-index:1;position:relative;min-height:132px;padding:14px 12px;background:#101b31;border:1px solid var(--line);border-radius:10px;cursor:pointer;transition:.18s}.node:hover,.node.selected{transform:translateY(-3px);border-color:var(--c);background:#142642}.node .num{color:var(--c);font-size:11px;font-weight:700}.node h3{margin:7px 0 4px;font-size:15px}.node p{font-size:12px;margin:0;color:var(--m)}.tag,.badge{display:inline-block;margin-top:10px;padding:3px 7px;border-radius:5px;font-size:11px;background:#1d3152;color:var(--c)}.detail{border-top:1px solid var(--line);padding-top:13px;margin-top:12px;min-height:72px;color:var(--m)}.detail strong{color:var(--t)}.timeline{display:grid}.step{display:grid;grid-template-columns:82px 22px 1fr;gap:12px;min-height:72px}.step time{color:var(--c);font-size:12px;padding-top:3px}.rail{position:relative}.rail:before{content:"";position:absolute;left:9px;top:0;bottom:0;width:2px;background:var(--line)}.rail:after{content:"";position:absolute;left:4px;top:5px;width:12px;height:12px;border-radius:50%;background:var(--g);box-shadow:0 0 0 4px #16364a}.step:last-child .rail:before{display:none}.step h3{margin:0 0 3px}.step p{font-size:12px;margin:0}.layer-list{display:grid;gap:10px}.layer{display:grid;grid-template-columns:150px 1fr auto;gap:12px;align-items:center;padding:12px;border:1px solid var(--line);border-radius:9px;background:#080e1b55}.layer b{color:var(--t)}.layer small{color:var(--m)}.badge{margin:0;color:var(--c)}.badge.g{color:var(--g)}.badge.a{color:var(--a)}.context,.data-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.context-card,.data-card{border:1px solid var(--line);border-radius:9px;padding:12px;background:#0d172a}.context-card h3{margin:0 0 8px}.context-card p,.data-card span{font-size:12px;margin:0}.data-card b{display:block;margin-bottom:4px}.arrow{text-align:center;color:var(--c);font-size:20px;padding:4px}.callout{border-left:3px solid var(--a);background:#ffc85712;padding:12px 14px;color:#e9d8ae;border-radius:0 7px 7px 0}.callout.good{border-color:var(--g);background:#62e6a712;color:#b6e8cc}.callout.bad{border-color:var(--r);background:#ff718512;color:#f0b9c2}.footer{text-align:center;color:#7183a5;font-size:12px;margin-top:22px}@media(max-width:1050px){.grid{grid-template-columns:1fr}.flow{grid-template-columns:repeat(3,1fr)}.flow:before{display:none}}@media(max-width:650px){.shell{padding:20px 14px 40px}.hero{display:block}.status{justify-content:start;margin-top:14px}.metrics,.context,.data-grid{grid-template-columns:1fr}.flow{grid-template-columns:1fr}.layer{grid-template-columns:1fr}.step{grid-template-columns:62px 18px 1fr}}
-</style></head><body><div class="shell">
-<header class="hero"><div><div class="eyebrow">AI WEREWOLF / ENGINEERING ARCHITECTURE</div><h1>可迁移的多人信息不对称 Agent 系统</h1><p>前端负责展示与命令提交；后端负责生命周期、规则和信息裁剪；Agent Harness 负责角色认知与模型调用；PostgreSQL 负责事实持久化。对局执行和分析解耦，模型失败不应直接改变领域状态。</p></div><div class="status"><span class="pill">当前阶段 <b>P0-P1</b></span><span class="pill">事实源 <b>PostgreSQL</b></span><span class="pill">实时交付 <b>SSE</b></span></div></header>
-<nav class="tabs"><button class="tab active" data-view="flow">信息流</button><button class="tab" data-view="harness">Agent Harness</button><button class="tab" data-view="data">数据与部署</button><button class="tab" data-view="ownership">职责边界</button><button class="tab" data-view="risks">当前瓶颈</button></nav>
-<section id="flow" class="view active"><div class="metrics"><div class="metric"><b>4</b><span>核心解耦层</span></div><div class="metric g"><b>1</b><span>事实源 PostgreSQL</span></div><div class="metric a"><b>SSE</b><span>有序事件交付</span></div><div class="metric r"><b>LLM</b><span>当前主要时延来源</span></div></div><div class="grid"><div class="panel"><h2>一局 AI 对局的主信息流</h2><p>点击节点查看每一层的输入、输出和边界。</p><div class="legend"><span><i class="dot cyan"></i>控制 / 命令</span><span><i class="dot green"></i>领域事实</span><span><i class="dot amber"></i>模型调用</span><span><i class="dot purple"></i>异步分析</span></div><div class="flow"><article class="node selected" data-detail="client"><span class="num">01 / 展示层</span><h3>Frontend</h3><p>提交命令，消费有序 SSE，不推进规则。</p><span class="tag">REST + SSE</span></article><article class="node" data-detail="api"><span class="num">02 / 管理层</span><h3>API / Application</h3><p>鉴权、幂等、入队、查询、断点恢复。</p><span class="tag">FastAPI</span></article><article class="node" data-detail="worker"><span class="num">03 / 执行层</span><h3>Match Worker</h3><p>租约领取对局，驱动确定性游戏引擎。</p><span class="tag">Job + Lease</span></article><article class="node" data-detail="agent"><span class="num">04 / Agent 层</span><h3>Harness + LLM</h3><p>视角裁剪、记忆、规划、校验和模型调用。</p><span class="tag">DecisionRequest</span></article><article class="node" data-detail="store"><span class="num">05 / 持久化层</span><h3>PostgreSQL</h3><p>事件、快照、决策、记忆、Outbox。</p><span class="tag">Source of Truth</span></article></div><div id="node-detail" class="detail"><strong>Frontend：</strong>用户或上层客户端先通过 REST 创建房间、启动对局、提交命令；实时状态从 SSE 事件流读取，断线后按 seq 补读。</div></div><div class="panel"><h2>运行时顺序</h2><div class="timeline"><div class="step"><time>T0</time><div class="rail"></div><div><h3>创建房间与对局</h3><p>API 写入房间、玩家、match job，返回 game_id。</p></div></div><div class="step"><time>T1</time><div class="rail"></div><div><h3>Worker 获取租约</h3><p>Match Worker 从数据库领取任务，避免 HTTP 长连接承载整局。</p></div></div><div class="step"><time>T2</time><div class="rail"></div><div><h3>推进领域状态</h3><p>规则引擎决定当前阶段、合法动作和公开事件。</p></div></div><div class="step"><time>T3</time><div class="rail"></div><div><h3>请求角色决策</h3><p>按玩家身份裁剪 PlayerView，形成 DecisionRequest。</p></div></div><div class="step"><time>T4</time><div class="rail"></div><div><h3>校验并落库</h3><p>Harness 返回动作，领域层校验；事件与决策持久化。</p></div></div><div class="step"><time>T5</time><div class="rail"></div><div><h3>SSE 交付与异步分析</h3><p>前端消费事件；Track B/C 通过 Outbox 异步执行，不阻塞对局。</p></div></div></div></div></div></section>
-<section id="harness" class="view"><div class="grid"><div class="panel"><h2>Agent Harness 的一轮决策</h2><p>Harness 是角色运行时，不是规则引擎，也不是数据库代理。它接收角色安全视角，输出候选动作。</p><div class="layer-list"><div class="layer"><b>1. PlayerView</b><small>当前玩家能看到的公开信息、私有信息、阶段、存活列表。</small><span class="badge">输入</span></div><div class="layer"><b>2. ActorMemory</b><small>确认事实、公开摘要、最近发言、社会判断、目标和回忆。</small><span class="badge">增量</span></div><div class="layer"><b>3. Context Budget</b><small>按动作类型限制上下文；超预算时完整移除低优先级项。</small><span class="badge a">裁剪</span></div><div class="layer"><b>4. Planner</b><small>生成结构化 DecisionRequest，明确目标、动作空间和输出格式。</small><span class="badge">组织</span></div><div class="layer"><b>5. Model Adapter</b><small>调用 GLM / SiliconFlow 等模型，设置超时、重试和低成本修复。</small><span class="badge a">外部</span></div><div class="layer"><b>6. Validator</b><small>解析 JSON、检查动作合法性；失败时修复或安全降级。</small><span class="badge g">边界</span></div></div></div><div class="panel"><h2>上下文组织</h2><div class="context"><div class="context-card"><h3>私有认知</h3><p>自己的身份、狼人队友、预言家查验、守护结果等，只进入对应角色。</p></div><div class="context-card"><h3>公开事实</h3><p>发言、投票、死亡、警徽、阶段结果，按可见性共享。</p></div><div class="context-card"><h3>阶段摘要</h3><p>按 day + phase 增量聚合，减少重复原始事件，不替代事实事件。</p></div><div class="context-card"><h3>主观判断</h3><p>怀疑、信任、目标和注意力，是角色内部状态，不直接写回规则。</p></div></div><div class="arrow">↓</div><div class="callout good">规则事实由领域引擎决定；Agent 只能在授权视角内推理，并通过合法动作影响游戏。</div></div></div></section>
-<section id="data" class="view"><div class="grid"><div class="panel"><h2>数据持久化边界</h2><p>PostgreSQL 是可恢复事实源，Redis 只做协调、通知和短缓存，不能作为唯一状态副本。</p><div class="data-grid"><div class="data-card"><b>rooms / games</b><span>房间、玩家、对局生命周期</span></div><div class="data-card"><b>match_jobs</b><span>异步对局任务与租约</span></div><div class="data-card"><b>game_events</b><span>唯一 game_id + seq 事件流</span></div><div class="data-card"><b>game_snapshots</b><span>断点恢复和查询投影</span></div><div class="data-card"><b>agent_decisions</b><span>角色决策与动作结果</span></div><div class="data-card"><b>actor_memories</b><span>角色认知状态与摘要</span></div><div class="data-card"><b>agent_harness_events</b><span>上下文、模型、校验轨迹</span></div><div class="data-card"><b>outbox_events</b><span>Transactional Outbox 可靠投递</span></div><div class="data-card"><b>analysis_jobs</b><span>Track B/C 赛后异步任务</span></div></div></div><div class="panel"><h2>进程、线程、协程</h2><div class="layer-list"><div class="layer"><b>API 进程</b><small>REST、查询、SSE；协程等待 I/O，不执行整局。</small><span class="badge">I/O</span></div><div class="layer"><b>Match Worker 进程</b><small>一个 worker 任务持有一个对局租约；模型调用是可等待的异步 I/O。</small><span class="badge g">执行</span></div><div class="layer"><b>Analysis Worker 进程</b><small>消费 Outbox 分析任务，和在线对局资源隔离。</small><span class="badge">异步</span></div><div class="layer"><b>线程池</b><small>只隔离同步 SDK、CPU 密集解析或阻塞库，不绕过状态一致性。</small><span class="badge a">受控</span></div><div class="layer"><b>Kubernetes</b><small>生产环境按 API、Match、Analysis 分别扩缩容；数据库和 Redis 独立管理。</small><span class="badge">部署</span></div></div></div></div></section>
-<section id="ownership" class="view"><div class="panel"><h2>三方协作与代码边界</h2><div class="layer-list"><div class="layer"><b>Frontend Owner</b><small>页面展示、REST/SSE 客户端、断线重连、事件排序、用户反馈。不得实现规则或拼接 Agent 上下文。</small><span class="badge">展示层</span></div><div class="layer"><b>Backend / Platform</b><small>API、生命周期、幂等、调度、SSE、数据库、Outbox、观测。</small><span class="badge g">管理层</span></div><div class="layer"><b>Agent / Evaluation</b><small>PlayerView、角色记忆、Harness、模型适配、输出校验、策略评测和 Track B/C。</small><span class="badge a">智能层</span></div></div><div class="callout" style="margin-top:14px">三方独立开发、各自提交和合并；跨边界只通过 REST、SSE、DecisionRequest、事件 schema 和数据库契约集成。</div></div></section>
-<section id="risks" class="view"><div class="grid"><div class="panel"><h2>当前主要瓶颈</h2><div class="layer-list"><div class="layer"><b>模型超时</b><small>模型请求可能超时；当前已改为记录错误并执行经过 ActionSpace 校验的安全降级动作。</small><span class="badge a">P0</span></div><div class="layer"><b>动作降级</b><small>已覆盖超时、非法 JSON、非法选项的修复和确定性安全降级。</small><span class="badge a">P0</span></div><div class="layer"><b>上下文成本</b><small>继续观测动作类型的 token、延迟和有效信息比例。</small><span class="badge">P1</span></div><div class="layer"><b>真实持久化链路</b><small>SQLite 可用于本地开发；正式环境需验证 PostgreSQL、Outbox 和恢复流程。</small><span class="badge">P1</span></div><div class="layer"><b>策略质量</b><small>Track B/C 暂不进入在线主链，先保证可玩性、合法性、隔离和可恢复。</small><span class="badge g">P1</span></div></div></div><div class="panel"><h2>下一阶段验收顺序</h2><div class="timeline"><div class="step"><time>Gate 1</time><div class="rail"></div><div><h3>完整 AI 对局</h3><p>多局连续运行，无卡死、非法动作和信息泄漏。</p></div></div><div class="step"><time>Gate 2</time><div class="rail"></div><div><h3>模型失败可恢复</h3><p>超时、空响应、JSON 错误都能重试或安全降级。</p></div></div><div class="step"><time>Gate 3</time><div class="rail"></div><div><h3>持久化恢复</h3><p>进程重启后从 checkpoint 和事件流继续，不重复调用已完成决策。</p></div></div><div class="step"><time>Gate 4</time><div class="rail"></div><div><h3>质量评测</h3><p>评估合法性、隔离、发言理解、策略一致性和观赏性。</p></div></div></div></div></div></section>
-<footer class="footer">AI Werewolf · 架构可视化 · 基于当前仓库实现与工程设计文档</footer></div>
-<script>const tabs=[...document.querySelectorAll('.tab')],views=[...document.querySelectorAll('.view')];tabs.forEach(t=>t.addEventListener('click',()=>{tabs.forEach(x=>x.classList.toggle('active',x===t));views.forEach(x=>x.classList.toggle('active',x.id===t.dataset.view));history.replaceState(null,'','#'+t.dataset.view)}));const details={client:'<strong>Frontend：</strong>客户端通过 REST 创建房间、启动对局、提交命令；实时状态从 SSE 读取，断线按 seq 补读。',api:'<strong>API / Application：</strong>负责鉴权、幂等、状态检查和入队，不同步执行整局。',worker:'<strong>Match Worker：</strong>领取租约并驱动领域引擎；重启后从 checkpoint 和事件流恢复。',agent:'<strong>Agent Harness：</strong>接收角色安全的 PlayerView，合并记忆和摘要，调用模型并校验动作。',store:'<strong>PostgreSQL：</strong>保存事件、快照、决策、角色记忆和 outbox；SSE 只是交付协议。'};const d=document.getElementById('node-detail');document.querySelectorAll('.node').forEach(n=>n.addEventListener('click',()=>{document.querySelectorAll('.node').forEach(x=>x.classList.remove('selected'));n.classList.add('selected');d.innerHTML=details[n.dataset.detail]}));if(location.hash){const t=document.querySelector('.tab[data-view="'+location.hash.slice(1)+'"]');if(t)t.click()}</script></body></html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>月隐村 · 一局游戏的去向</title>
+  <style>
+    :root {
+      --ink: #183330;
+      --red: #9f3623;
+      --muted: #52615a;
+      --line: #19383139;
+      --paper: #f8f5ea;
+      --serif: "Songti SC", "Noto Serif CJK SC", serif;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: var(--ink);
+      font:
+        16px/1.75 system-ui,
+        sans-serif;
+      background: var(--paper);
+    }
+    main {
+      max-width: 1210px;
+      margin: auto;
+      padding: 32px 48px;
+    }
+    header,
+    footer,
+    nav,
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    header,
+    footer {
+      color: var(--muted);
+      font-size: 14px;
+    }
+    header {
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--line);
+      letter-spacing: 0.1em;
+    }
+    header strong {
+      font: 700 22px var(--serif);
+      color: var(--red);
+    }
+    .title {
+      position: relative;
+      padding: 38px 0 34px;
+    }
+    svg {
+      width: 47%;
+      height: 100%;
+      position: absolute;
+      right: 0;
+      top: 0;
+    }
+    h1,
+    h2,
+    h3 {
+      font-family: var(--serif);
+      margin: 0;
+      line-height: 1.45;
+    }
+    h1 {
+      font-size: clamp(32px, 4vw, 56px);
+      letter-spacing: 0.04em;
+    }
+    p {
+      margin: 0.5em 0;
+    }
+    .title p {
+      color: var(--muted);
+      max-width: 53%;
+    }
+    nav {
+      justify-content: start;
+      border-bottom: 1px solid var(--ink);
+      gap: clamp(20px, 4vw, 80px);
+    }
+    button {
+      color: inherit;
+      cursor: pointer;
+      background: none;
+      border: 0;
+      font: 600 18px/2.7 var(--serif);
+      padding: 0 1px;
+      position: relative;
+    }
+    button[aria-pressed="true"] {
+      color: var(--red);
+    }
+    button[aria-pressed="true"]::after {
+      content: "";
+      position: absolute;
+      bottom: -2px;
+      left: 0;
+      right: 0;
+      height: 4px;
+      background: var(--red);
+    }
+    button:focus-visible {
+      outline: 2px dashed var(--red);
+      outline-offset: 4px;
+    }
+    button:hover {
+      color: var(--red);
+    }
+    .row {
+      margin: 28px 0;
+    }
+    h2 {
+      font-size: 25px;
+    }
+    small {
+      font:
+        14px/1.5 ui-monospace,
+        monospace;
+      color: var(--muted);
+    }
+    ol {
+      padding: 0;
+      list-style: none;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 26px;
+      margin: 0;
+    }
+    li {
+      position: relative;
+      border-top: 1px solid var(--line);
+      padding: 14px 0 18px;
+    }
+    li::before {
+      content: counter(list-item, decimal-leading-zero);
+      font: italic 26px Georgia;
+      color: var(--red);
+    }
+    li:not(:last-child)::after {
+      content: "→";
+      position: absolute;
+      right: -8px;
+      top: 5px;
+      font-size: 26px;
+      color: var(--red);
+    }
+    li p,
+    .details p {
+      font-size: 15px;
+      color: var(--muted);
+    }
+    h3 {
+      font-size: 21px;
+      margin-top: 7px;
+    }
+    .details {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 40px;
+      padding: 18px 0 22px;
+      border-block: 1px solid var(--line);
+    }
+    .details h3 {
+      font-size: 18px;
+    }
+    .details div + div {
+      border-left: 1px solid var(--line);
+      padding-left: 35px;
+    }
+    .proof {
+      margin: 25px 0 35px;
+      padding: 18px 24px;
+      background: var(--ink);
+      color: var(--paper);
+      display: flex;
+      gap: 25px;
+      align-items: baseline;
+    }
+    .proof b {
+      font-family: var(--serif);
+      white-space: nowrap;
+      color: #f2cb94;
+    }
+    footer {
+      align-items: start;
+      border-top: 1px solid var(--line);
+      padding-top: 14px;
+    }
+    footer span:last-child {
+      text-align: right;
+    }
+    article {
+      animation: show 0.28s ease-out;
+    }
+    @keyframes show {
+      from {
+        opacity: 0.55;
+        transform: translateY(5px);
+      }
+    }
+    @media (max-width: 830px) {
+      main {
+        padding: 24px;
+      }
+      ol {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .title p {
+        max-width: 65%;
+      }
+      svg {
+        width: 35%;
+      }
+      .row {
+        align-items: start;
+        flex-direction: column;
+        gap: 5px;
+      }
+      .proof {
+        display: block;
+      }
+      footer {
+        display: block;
+      }
+      footer span {
+        display: block;
+      }
+      footer span:last-child {
+        text-align: left;
+      }
+    }
+    @media (max-width: 560px) {
+      main {
+        padding: 18px;
+      }
+      header {
+        font-size: 12px;
+      }
+      .title {
+        padding: 24px 0 16px;
+      }
+      h1 {
+        font-size: 29px;
+      }
+      .title p {
+        max-width: none;
+        font-size: 14px;
+      }
+      svg {
+        display: none;
+      }
+      nav {
+        gap: 0;
+        justify-content: space-between;
+      }
+      button {
+        font-size: 16px;
+      }
+      .row {
+        margin: 20px 0;
+      }
+      h2 {
+        font-size: 22px;
+      }
+      ol,
+      .details {
+        grid-template-columns: 1fr;
+        gap: 0;
+      }
+      li {
+        padding: 12px 0 12px 45px;
+      }
+      li h3 {
+        margin: 0;
+        font-size: 18px;
+      }
+      li::before {
+        position: absolute;
+        left: 0;
+        top: 11px;
+        font-size: 22px;
+      }
+      li:not(:last-child)::after {
+        content: "↓";
+        left: 6px;
+        top: 41px;
+        font-size: 17px;
+        width: 20px;
+      }
+      li p {
+        margin: 4px 0;
+      }
+      .details div + div {
+        border: 0;
+        padding: 0;
+      }
+      .proof {
+        margin: 18px 0;
+        padding: 14px;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      article {
+        animation: none;
+      }
+    }
+    @media print {
+      nav,
+      svg {
+        display: none;
+      }
+      .proof {
+        color: var(--ink);
+        background: none;
+        border: 1px solid;
+      }
+      .proof b {
+        color: var(--red);
+      }
+      article {
+        break-inside: avoid;
+      }
+    }
+  </style>
+  <main>
+    <header><strong>月隐村</strong><span>系统架构　／　2026.12</span></header>
+    <div class="title">
+      <svg viewBox="0 0 500 170" preserveAspectRatio="xMaxYMid meet" aria-hidden="true">
+        <defs>
+          <linearGradient id="valley" x2="0" y2="1">
+            <stop stop-color="#6d867a" />
+            <stop offset="1" stop-color="#f8f5ea" />
+          </linearGradient>
+          <path id="pine" d="M0 0l-5 19 3-2-6 12 4-1-7 16 9-3v8h4v-8l9 2-7-14 4 1-5-13 2 1Z" />
+        </defs>
+        <circle cx="342" cy="77" r="53" fill="#b43d25" />
+        <path
+          d="M0 150 64 125l29 1 44-26 17 2 62-48 16 20 9-3 32 37 34-23 46 36L437 44l22 24 41-36V165H0Z"
+          fill="url(#valley)"
+          opacity=".63"
+        />
+        <path d="M0 163q88-40 160-23t139-12Q373 112 424 92l76-23v97Z" fill="url(#valley)" />
+        <g fill="#1c403d">
+          <use href="#pine" transform="translate(386 61) scale(1.6)" />
+          <use href="#pine" transform="translate(405 48) scale(1.8)" />
+          <use href="#pine" transform="translate(439 23) scale(2.4)" />
+          <use href="#pine" transform="translate(463 41) scale(1.8)" />
+          <use href="#pine" transform="translate(484 6) scale(2.6)" />
+          <use href="#pine" transform="translate(367 95)" />
+          <use href="#pine" transform="translate(348 88) scale(1.3)" />
+          <path d="M170 164q97-7 154-34t176-32v66Z" />
+        </g>
+        <path
+          d="M105 69q7-1 13 4 3-8 11-10m18-19q7-1 13 4 3-8 11-10m-2 27q5-1 9 3 4-6 10-8"
+          stroke="#253f36"
+          fill="none"
+          stroke-width="2"
+        />
+      </svg>
+      <h1>一局游戏的去向</h1>
+      <p>沿着一次操作，查看谁作出决定、何时落库，以及中途断线后从哪里继续。</p>
+    </div>
+    <nav aria-label="查看不同流程"></nav>
+    <div id="flow" aria-live="polite"></div>
+    <footer>
+      <span>验收范围　单机多实例 · 独立测试库</span
+      ><span>模型局使用模拟服务，评分重放使用三局历史样本。数据为本次记录。</span>
+    </footer>
+  </main>
+  <script>
+    const flows = [
+      [
+        "快速桌",
+        "投下一票，断网重试会不会算两票？",
+        "POST /api/v1/tables/{id}/moves",
+        [
+          ["选择目标", "浏览器把版本、选项和发言保存在当前标签页，等待服务端确认。"],
+          ["核对归属", "API 核对访客与牌桌绑定，按服务端记录还原当前可选动作。"],
+          ["规则判定", "引擎用种子与已确认动作重建牌局，校验历史前缀，推进到下一次选择。"],
+          ["确认与回显", "按版本更新动作和当前视角。前端读取一帧 SSE，刷新票型与记事。"],
+        ],
+        "同一版本、同一操作可重复提交。若另一页已提交不同选择，服务器返回 409，先刷新再决定。",
+        "页面资源和头像可以缓存。私有投影、待确认动作和草稿只放在当前标签页，关闭后可能丢失。",
+        "浏览器断网刷新后恢复查验和草稿。服务端接收发言后模拟回执丢失，重载后版本只增加一次，记录里只有一条发言。",
+      ],
+      [
+        "模型房",
+        "模型说要投三号，最终投了谁？",
+        "REST  →  Match Worker  →  SSE",
+        [
+          ["建房与准备", "房间记录保存访问者身份。准备阶段确定座位和初始检查点，确认后再提交任务。"],
+          ["按局领取", "对局进程领取租约，固定本局可用的策略。每席只拿到自己的记忆、线索和合法动作。"],
+          ["核对行动", "模型给出提议。引擎判断能否执行，持久化决策、执行经过和记忆。"],
+          ["按序直播", "提交事件、快照和检查点后唤醒订阅者。观众按序号读取，暂停播放不影响服务端。"],
+        ],
+        "同房并发开局只产生一个对局任务。模型返回的文本不能更改票数和胜负。计票与回放看实际执行事件。",
+        "断开直播后从最后确认的序号续接。Redis 不可用时改查 PostgreSQL。读完所有尾帧后才结束直播。",
+        "两台 API 实例并发处理四次开局请求，形成同一任务。读完前 5 帧断开，续接 76 帧到终局，共 81 帧，33 条决策全部完成评分。",
+      ],
+      [
+        "复盘学习",
+        "一条经验什么时候能出现在下一局？",
+        "Track B  →  审核  →  Track C",
+        [
+          ["提交终局", "胜负、末尾事件、任务完成、分析调度与内部发件箱在同一数据库事务提交。"],
+          ["逐步评分", "核对当时可见的发言、目标、实际技能和警长的票权。报告与评分共用证据。"],
+          ["核实来源", "排除干预与记录不全的动作。要求所有来源的报告、学习标记与任务都通过检查。"],
+          ["下局引用", "从最多 128 条候选中，按角色与阶段选取白名单建议，在首次领取时固定。"],
+        ],
+        "策略需要至少两局独立支持，质量分至少 0.75。同一局重复十次也只算一个来源。后续失效的来源不能进入新快照。",
+        "审核拒绝、执行缺口或旧记录缺少学习标记，都不能作为学习通过。旧版评分保留原版本，历史记录不会被回写。",
+        "历史三局共 131 条决策，规则重放与报告一致。5 张警长加权票全部正确识别，13 条受干预样本全部排除。三局都没有新版学习审批。",
+      ],
+      [
+        "故障接管",
+        "进程退出，谁来接下这局游戏？",
+        "PostgreSQL  ·  Redis  ·  Kafka",
+        [
+          ["发现失联", "心跳与数据库租约分开检查。持有者退出后等待有效期结束，避免多进程同时推进。"],
+          ["重新领取", "新进程竞争同一行，领取轮次递增。过期进程不能再提交动作和终局。"],
+          ["恢复进度", "读取检查点、已确认决策与冻结建议，核对历史事件前缀。已有决策不再重复推理。"],
+          ["对外投递", "可选 Relay 在 Kafka 确认后标记已发送。同一局先投递完局，再投递分析完成。"],
+        ],
+        "通知与消息都允许失败。未收到 ACK 或确认后进程退出可能重投，消费端应把事件 ID 去重和业务更新一起提交。",
+        "通过 Grafana 检查 API 采集、任务等待、失败重试、Redis 降级和消息积压。用对局 ID 关联日志。外部模型在落库前中断可能重复计费。",
+        "本机 PostgreSQL 演练在第 13 个决策后终止进程，仅一个进程接管。独立 Kafka 中断演练保留积压，恢复后补发。未验证跨机容灾。",
+      ],
+    ];
+    const nav = document.querySelector("nav"),
+      flow = document.getElementById("flow");
+    function show(i) {
+      const group = flows[i],
+        a = document.createElement("article");
+      [...nav.children].forEach((b, k) => b.setAttribute("aria-pressed", String(i === k)));
+      const make = (parent, tag, value, cls) => {
+        const el = document.createElement(tag);
+        if (cls) el.className = cls;
+        if (value) el.textContent = value;
+        parent.append(el);
+        return el;
+      };
+      const row = make(a, "div", "", "row");
+      make(row, "h2", group[1]);
+      make(row, "small", group[2]);
+      const list = make(a, "ol");
+      for (const [title, desc] of group[3]) {
+        const li = make(list, "li");
+        make(li, "h3", title);
+        make(li, "p", desc);
+      }
+      const details = make(a, "div", "", "details");
+      ["确认条件", "操作边界"].forEach((t, n) => {
+        const block = make(details, "div");
+        make(block, "h3", t);
+        make(block, "p", group[4 + n]);
+      });
+      const proof = make(a, "div", "", "proof");
+      make(proof, "b", "本机实测");
+      make(proof, "span", group[6]);
+      flow.replaceChildren(a);
+    }
+    flows.forEach(([name], i) => {
+      const b = document.createElement("button");
+      b.textContent = name;
+      b.onclick = () => show(i);
+      nav.append(b);
+    });
+    show(0);
+  </script>
+</html>
