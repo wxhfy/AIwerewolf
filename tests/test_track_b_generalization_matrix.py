@@ -127,6 +127,7 @@ def test_pairwise_generalization_examples_generated() -> None:
 
     # Save
     out_path = Path("data/health/pairwise_training_examples_wolf_generalization.jsonl")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     with open(out_path, "w") as f:
         for p in pairwise:
             f.write(json.dumps(p, ensure_ascii=False) + "\n")
