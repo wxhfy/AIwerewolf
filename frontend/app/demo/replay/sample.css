@@ -1,0 +1,51 @@
+.excerpt aside {
+  font: 15px/1.75 var(--serif);
+  color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.excerpt h2 {
+  font: 600 21px/1.7 var(--serif);
+  color: var(--ink);
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.excerpt h2:not(:first-child) {
+  margin-top: 24px;
+}
+.excerpt aside p {
+  margin-block: 12px;
+}
+.excerpt aside button {
+  display: block;
+  width: 100%;
+  padding: 10px 0;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+}
+.excerpt aside b {
+  display: block;
+  color: var(--red);
+}
+.excerpt summary {
+  cursor: pointer;
+}
+.excerpt .controls button {
+  width: auto;
+  padding: 0 8px;
+  font: 600 15px var(--serif);
+}
+.excerpt .chapters {
+  flex-wrap: wrap;
+}
+@media (max-width: 540px) {
+  .excerpt .controls {
+    gap: 6px;
+  }
+  .excerpt .controls button {
+    padding-inline: 3px;
+  }
+  .excerpt .progress {
+    display: none;
+  }
+}

@@ -20,14 +20,14 @@ import { createRoom, prepareRoom } from "@/lib/gameApi";
 import { t } from "@/lib/i18n";
 import { LobbyConfigCard } from "@/components/game/LobbyConfigCard";
 import { PrepareModal } from "@/components/game/PrepareModal";
-import { SettingsModal, GameSettings, deepseekPreset, qwenPreset } from "@/components/SettingsModal";
+import { SettingsModal, GameSettings, serverPreset, qwenPreset } from "@/components/SettingsModal";
 import { BackgroundMusic } from "@/components/game/BackgroundMusic";
 
 const defaultGameSettings: GameSettings = {
   viewMode: ViewMode.MODERATOR,
   language: Language.ZH,
   seed: Math.floor(Math.random() * 1000),
-  ...deepseekPreset,
+  ...serverPreset,
 };
 
 function normalizeGameSettings(raw: unknown): GameSettings {
@@ -39,6 +39,7 @@ function normalizeGameSettings(raw: unknown): GameSettings {
       ? Math.trunc(data.seed)
       : defaultGameSettings.seed;
 
+  if (!data.modelProvider) return { viewMode, language, seed, ...serverPreset };
   if (data.modelProvider === "siliconflow") return { viewMode, language, seed, ...qwenPreset };
   return {
     viewMode,
@@ -62,17 +63,7 @@ function normalizeGameSettings(raw: unknown): GameSettings {
 export default function LobbyPage() {
   const router = useRouter();
 
-  const {
-    language,
-    setLanguage,
-    viewMode,
-    setViewMode,
-    agentType,
-    setAgentType,
-    setGameState,
-    seed,
-    setSeed,
-  } = useAppContext();
+  const { language, setLanguage } = useAppContext();
 
   // Settings state
   const [showSettings, setShowSettings] = useState(false);
@@ -96,29 +87,8 @@ export default function LobbyPage() {
   });
 
   useEffect(() => {
-    if (agentType !== "llm") setAgentType("llm" as AgentType);
-    // Sync language from settings
-    if (gameSettings.language !== language) {
-      setLanguage(gameSettings.language);
-    }
-    if (viewMode !== ViewMode.MODERATOR) {
-      setViewMode(ViewMode.MODERATOR);
-    }
-    if (gameSettings.seed !== seed) {
-      setSeed(gameSettings.seed);
-    }
-  }, [
-    agentType,
-    setAgentType,
-    gameSettings.language,
-    gameSettings.seed,
-    language,
-    seed,
-    setLanguage,
-    setSeed,
-    setViewMode,
-    viewMode,
-  ]);
+    setLanguage(gameSettings.language);
+  }, [gameSettings.language, setLanguage]);
 
   function persistGameSettings(newSettings: GameSettings) {
     setGameSettings(newSettings);
@@ -131,13 +101,34 @@ export default function LobbyPage() {
     const normalizedSettings = normalizeGameSettings(newSettings);
     persistGameSettings(normalizedSettings);
     setLanguage(normalizedSettings.language);
-    setViewMode(ViewMode.MODERATOR);
-    setSeed(normalizedSettings.seed);
   };
 
   const [playerCount, setPlayerCount] = useState(7);
   const mode = "ai";
   const humanSeat = 1;
+  const [localPreview, setLocalPreview] = useState<boolean | "loading" | "error">("loading");
+  useEffect(() => {
+    if (localPreview !== "loading") return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    let disposed = false;
+    void fetch("/api/v1/system/capabilities", { signal: controller.signal, cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error();
+        const { execution } = await response.json();
+        if (!execution) throw new Error();
+        if (!disposed) setLocalPreview(execution.local_preview === true);
+      })
+      .catch(() => {
+        if (!disposed) setLocalPreview("error");
+      })
+      .finally(() => clearTimeout(timer));
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [localPreview]);
   const [isCreating, setIsCreating] = useState(false);
   const [error, setError] = useState("");
 
@@ -173,7 +164,7 @@ export default function LobbyPage() {
     setPrepareSnapshot(null);
     try {
       const room = await createRoom({
-        seed,
+        seed: gameSettings.seed,
         playerCount,
         agentType: AgentType.LLM,
         mode,
@@ -198,22 +189,18 @@ export default function LobbyPage() {
         { label: t("agent", language), value: t("agentLlm", language) },
         {
           label: language === Language.ZH ? "模型" : "Model",
-          value: gameSettings.modelName || createdRoom.llm_model || "-",
+          value:
+            gameSettings.modelName ||
+            createdRoom.llm_model ||
+            (language === Language.ZH ? "服务端默认" : "Server default"),
         },
       ]
     : [];
 
-  async function handleConfirmStart() {
-    if (!createdRoom) return;
+  function handleConfirmStart() {
+    if (!createdRoom || !prepareSnapshot) return;
     setIsStarting(true);
-    setError("");
-    try {
-      setGameState(prepareSnapshot ?? (await prepareRoom(createdRoom.id, true)));
-      router.push(`/room/${createdRoom.id}/play?mode=ai`);
-    } catch (e) {
-      setError(getErrorMessage(e, "启动失败"));
-      setIsStarting(false);
-    }
+    router.push(`/room/${createdRoom.id}/play?mode=ai`);
   }
 
   const zh = language === Language.ZH;
@@ -238,6 +225,8 @@ export default function LobbyPage() {
         <main className="wrap lobbyBody">
           <LobbyConfigCard
             language={language}
+            localPreview={localPreview}
+            retry={() => setLocalPreview("loading")}
             playerCount={playerCount}
             model={gameSettings.modelName}
             isCreating={isCreating}

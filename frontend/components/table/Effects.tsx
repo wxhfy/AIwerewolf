@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef } from "react";
 import { Icon } from "./Icon";
 import { Role, roles, Turn, wolf } from "./model";
-import { position } from "./narration";
+
 import { chime } from "./Shell";
 
 export function Identity({ role, close }: { role: Role; close: () => void }) {
@@ -30,17 +30,10 @@ export function Identity({ role, close }: { role: Role; close: () => void }) {
 export function Flight({ event, count }: { event: Turn; count: number }) {
   const key = useId().replace(/:/g, "");
   if (!event.actor || !event.target || event.target === event.actor) return null;
-  const a = position(event.actor, count),
-    b = position(event.target, count);
-  const x1 = a.x * 10,
-    x2 = b.x * 10,
-    y1 = a.y * 6 - 18,
-    y2 = b.y * 6 - 18;
-  const angle = Math.atan2(y2 - y1, x2 - x1);
-  const endX = x2 - Math.cos(angle) * 52,
-    endY = y2 - Math.sin(angle) * 52;
+  const x1 = ((event.actor - 0.5) * 1000) / count;
+  const x2 = ((event.target - 0.5) * 1000) / count;
   return (
-    <svg className="flight" viewBox="0 0 1000 600" preserveAspectRatio="none" aria-hidden="true">
+    <svg className="flight" viewBox="0 0 1000 44" preserveAspectRatio="none" aria-hidden="true">
       <defs>
         <marker
           id={key}
@@ -55,10 +48,10 @@ export function Flight({ event, count }: { event: Turn; count: number }) {
         </marker>
       </defs>
       <path
-        d={`M ${x1} ${y1} Q ${(x1 + x2) / 2 + Math.sin(angle) * 64} ${(y1 + y2) / 2 - Math.cos(angle) * 64} ${endX} ${endY}`}
+        d={`M ${x1} 33 C ${x1} 0 ${x2} 0 ${x2} 33`}
         fill="none"
         stroke="currentColor"
-        strokeWidth="3.6"
+        strokeWidth="2"
         pathLength="1"
         markerEnd={`url(#${key})`}
       />

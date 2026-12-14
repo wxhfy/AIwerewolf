@@ -64,7 +64,7 @@ export function TurnActions({ prompt, chosen, setChosen, send, busy, draftKey }:
                 (targeted ? "点头像选毒药目标。" : "毒药已用完。")
               : chosen?.target
                 ? "已选中 " + chosen.target + " 号，再次点击可取消"
-                : "点选红圈标出的头像"}
+                : "点选带标记的村民"}
         </small>
       </div>
       <div className="actionBtns">

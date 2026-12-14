@@ -638,3 +638,47 @@
     height: 48px;
   }
 }
+.initialPortrait {
+  display: grid;
+  place-items: center;
+  background: #244a45;
+  color: #f7efd4;
+  font: 24px var(--serif);
+}
+.archivePage .group {
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.archivePage .group:hover {
+  background: #fffaeb90;
+}
+.archivePage .group h3 {
+  font: 600 19px var(--serif);
+}
+.archivePage header {
+  background: transparent;
+  border-bottom: 1px solid var(--line);
+}
+.archivePage .group p {
+  color: var(--ink);
+}
+.readerId,
+.readerRecord {
+  font:
+    14px Georgia,
+    var(--serif);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+}
+.readerId {
+  margin-right: auto;
+}
+@media (max-width: 760px), (max-height: 480px) {
+  .readerId {
+    display: none;
+  }
+}

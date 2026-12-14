@@ -12,21 +12,32 @@ try {
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     page.setDefaultTimeout(15000);
-    const created = await ctx.request.post("/api/v1/tables", {
-        data: { count: 9, mode: "play", role: "Seer" },
-    });
-    const { id } = await created.json();
+    await page.goto("/", { waitUntil: "networkidle" });
+    for (const name of ["入座", "预言家", "确认入座"])
+        await page.getByRole("button", { name, exact: true }).click();
+    await page.waitForURL("**/table/*");
+    const id = new URL(page.url()).pathname.split("/").pop();
     const path = "/api/v1/tables/" + id;
     async function read() {
         const r = await ctx.request.get(path + "/stream");
         return JSON.parse((await r.text()).split("data: ")[1]);
     }
-    await page.goto("/table/" + id, { waitUntil: "networkidle" });
+
     await page.getByRole("button", { name: "开始", exact: true }).click();
     await page.locator(".seat.legal").first().waitFor();
     await page.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes", null, {
         timeout: 10000,
     });
+    assert(
+        await page.evaluate(async () => {
+            const cache = await caches.open("moon-table-shell-v1");
+            const keys = (await cache.keys()).map((r) => new URL(r.url).pathname);
+            return (
+                !keys.some((k) => k.startsWith("/api/")) &&
+                keys.filter((k) => k.startsWith("/moon/portraits/")).length === 9
+            );
+        }),
+    );
     await ctx.setOffline(true);
     await page.locator(".seat.legal").first().click();
     await page.locator(".actionBtns .goldBtn").click();
@@ -39,6 +50,10 @@ try {
         .getByText(/待同步/)
         .first()
         .waitFor();
+    const faces = page.locator(".seat img.face");
+    await faces.first().waitFor();
+    assert.equal(await faces.count(), 9);
+    await faces.evaluateAll((images) => Promise.all(images.map((image) => image.decode())));
     await ctx.setOffline(false);
     await page.locator(".line.check.personal").first().waitFor();
     assert.equal((await read()).revision, 1);

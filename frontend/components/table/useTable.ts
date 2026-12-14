@@ -1,3 +1,5 @@
+import { getViewer } from "@/lib/viewer";
+import { usePlayback } from "./usePlayback";
 import { useCallback, useEffect, useState, useRef } from "react";
 import { api, Entry, historyList, post, remember, Table, TableError } from "./model";
 import { prepareShell, readSession, saveSession } from "./offline";
@@ -22,14 +24,10 @@ async function load(id: string): Promise<Table> {
 
 export function useTable(id: string) {
   const [table, setTable] = useState<Table>();
-  const [cursor, seek] = useState(1);
   const [review, setReview] = useState(false);
-  const [running, setRunning] = useState(true);
-  const [speed, setSpeed] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [dealing, setDealing] = useState(false);
-  const [help, setHelp] = useState(false);
   const [offline, setOffline] = useState(false);
   const [pending, setPending] = useState(false);
   const savedKey = "moon.projection." + id;
@@ -65,6 +63,7 @@ export function useTable(id: string) {
         setTable(next);
       }
       try {
+        if (!initialized.current && !command) await getViewer();
         if (command) {
           // Exact replay covers both a lost request and a lost response. Never advance the revision locally.
           try {
@@ -117,8 +116,11 @@ export function useTable(id: string) {
     },
     [id, cursorKey, savedKey, moveKey],
   );
+  const loaded = !!table;
   useEffect(() => {
-    void prepareShell().catch(() => {});
+    if (loaded) void prepareShell().catch(() => {});
+  }, [loaded, id]);
+  useEffect(() => {
     const onOnline = () => void sync();
     const onOffline = () => setOffline(true);
     onOnline();
@@ -135,10 +137,6 @@ export function useTable(id: string) {
     const timer = setTimeout(() => void sync(), 8000);
     return () => clearTimeout(timer);
   }, [offline, sync, busy, error]);
-  const event = table?.events[cursor - 1];
-  const atTip = !!table && cursor === table.events.length;
-  const finished = !!table?.winner && atTip;
-  const prompt = atTip && table?.prompt?.kind !== "CONTINUE" ? table?.prompt : null;
   const send = useCallback(
     (option: string, speech = "") => {
       if (!table || busy || pending) return;
@@ -146,62 +144,31 @@ export function useTable(id: string) {
     },
     [sync, table, busy, pending],
   );
+  const advance = useCallback(() => send("next"), [send]);
+  const playback = usePlayback(id, table, busy || pending || dealing || !!error, advance);
+  const { seek, setRunning, finished } = playback;
   useEffect(() => {
-    if (!table || !event) return;
-    saveSession("moon.cursor." + id, cursor);
-    if (finished) {
+    if (finished && table) {
       setReview(true);
       const item: Entry | undefined = historyList().find((x) => x.id === id);
       if (item && !item.result) remember({ ...item, result: table.winner === "wolf" ? "狼队胜" : "好人胜" });
     }
-  }, [id, cursor, table, event, finished]);
-  const step = useCallback(() => {
-    if (!table || busy) return;
-    if (!atTip) seek(cursor + 1);
-    else if (table.prompt?.kind === "CONTINUE") void send("next");
-  }, [atTip, busy, cursor, send, table]);
-  useEffect(() => {
-    if (!running || help || dealing || !event || busy || finished || error || prompt) return;
-    // 快放也要让飞票动画落到目标。查验、出局等关键信息多留一点时间。
-    let ms = Math.max(450, 1450 / speed);
-    if (event.kind === "speech") ms = Math.max(1000, 2200 / speed, (event.text.length * 105) / speed);
-    if (event.kind === "vote") ms = Math.max(400, 720 / speed);
-    if (["check", "death", "reveal", "badge"].includes(event.kind)) ms = Math.max(850, 2200 / speed);
-    const timer = setTimeout(step, ms);
-    return () => clearTimeout(timer);
-  }, [running, help, dealing, event, busy, finished, error, prompt, step, speed]);
+  }, [id, table, finished]);
   function accept() {
     saveSession("moon.cursor." + id + ".dealt", 1);
     setDealing(false);
   }
-  useEffect(() => {
-    if (!event || dealing) return;
-    if (event.kind === "night" || event.kind === "day" || event.kind === "end")
-      chime(event.kind === "night" ? 174 : 349);
-    else if (event.kind === "vote") chime(246);
-  }, [event, dealing]);
   return {
+    ...playback,
     review,
     dealing,
     accept,
     table,
-    cursor,
-    seek,
-    event,
-    atTip,
-    finished,
-    prompt,
-    running,
-    setRunning,
-    speed,
-    setSpeed,
     send,
     busy: busy || pending,
     offline,
     pending,
     error,
-    step,
-    setHelp,
     sync: () => void sync(),
   };
 }

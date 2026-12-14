@@ -1,6 +1,6 @@
 // Only cache the public Next shell and its assets. A player's projection never enters Cache Storage.
 const name = "moon-table-shell-v1";
-const table = /^\/table\/[0-9a-f-]{36}$/i;
+const table = /^\/(?:table\/[0-9a-f-]{36}|room\/[0-9a-f-]{36}\/play)$/i;
 const asset = /^\/(?:_next\/static\/|moon\/)/;
 self.addEventListener("install", (e) => e.waitUntil(self.skipWaiting()));
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));

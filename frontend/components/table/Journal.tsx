@@ -149,8 +149,18 @@ export function Journal({
         ) : !lines.length ? (
           <p className="hint">此人还没有留下记录。</p>
         ) : (
-          lines.map((e) => (
-            <div key={e.seq} className={"line " + e.kind + (e.private ? " personal" : "")}>
+          lines.map((e, i) => (
+            <div
+              key={e.seq}
+              className={
+                "line " +
+                e.kind +
+                (e.kind === "vote" && (lines[i - 1]?.kind !== "vote" || lines[i - 1].text !== e.text)
+                  ? " firstVote"
+                  : "") +
+                (e.private ? " personal" : "")
+              }
+            >
               {e.kind === "speech" ? (
                 <>
                   <b>

@@ -13,6 +13,8 @@ export interface GameSettings {
   baseUrl: string;
 }
 
+export const serverPreset = { modelProvider: "", modelName: "", baseUrl: "" };
+
 export const qwenPreset = {
   modelProvider: "siliconflow",
   modelName: "Qwen/Qwen2.5-7B-Instruct",
@@ -41,7 +43,11 @@ export function SettingsModal({ isOpen, onClose, currentSettings, onSave }: Sett
   const silicon = modelProvider === qwenPreset.modelProvider;
 
   function changeProvider(provider: string) {
-    const preset = provider === qwenPreset.modelProvider ? qwenPreset : deepseekPreset;
+    const preset = !provider
+      ? serverPreset
+      : provider === qwenPreset.modelProvider
+        ? qwenPreset
+        : deepseekPreset;
     setModelProvider(preset.modelProvider);
     setModelName(preset.modelName);
     setBaseUrl(preset.baseUrl);
@@ -75,13 +81,15 @@ export function SettingsModal({ isOpen, onClose, currentSettings, onSave }: Sett
       viewMode: ViewMode.MODERATOR,
       language,
       seed: Number.isFinite(seed) ? Math.trunc(seed) : 7,
-      ...(silicon
-        ? qwenPreset
-        : {
-            modelProvider,
-            modelName: modelName.trim() || deepseekPreset.modelName,
-            baseUrl: baseUrl.trim().replace(/\/+$/, "") || deepseekPreset.baseUrl,
-          }),
+      ...(!modelProvider
+        ? serverPreset
+        : silicon
+          ? qwenPreset
+          : {
+              modelProvider,
+              modelName: modelName.trim() || deepseekPreset.modelName,
+              baseUrl: baseUrl.trim().replace(/\/+$/, "") || deepseekPreset.baseUrl,
+            }),
     });
     onClose();
   };
@@ -208,6 +216,7 @@ export function SettingsModal({ isOpen, onClose, currentSettings, onSave }: Sett
                     onChange={(e) => changeProvider(e.target.value)}
                     className="h-11 w-full rounded-lg border border-border/40 bg-cardBackground px-3 text-sm text-textPrimary outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
                   >
+                    <option value="">{language === "zh" ? "跟随服务端" : "Server default"}</option>
                     <option value="siliconflow">
                       {language === "zh" ? "硅基流动 · 千问" : "SiliconFlow · Qwen"}
                     </option>
@@ -219,29 +228,34 @@ export function SettingsModal({ isOpen, onClose, currentSettings, onSave }: Sett
                     {t("modelName")}
                   </span>
                   <input
-                    readOnly={silicon}
+                    readOnly={silicon || !modelProvider}
+                    placeholder={modelProvider ? "" : language === "zh" ? "由服务端选择" : "Server default"}
                     value={modelName}
                     onChange={(e) => setModelName(e.target.value)}
                     className="h-11 w-full rounded-lg border border-border/40 bg-cardBackground px-3 text-sm text-textPrimary outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
                   />
                 </label>
               </div>
-              <label className="mt-3 block">
-                <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-text-sub/70">
-                  {t("requestAddress")}
-                </span>
-                <input
-                  readOnly={silicon}
-                  value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value.replace(/\/+$/, ""))}
-                  placeholder="https://api.deepseek.com/anthropic"
-                  className="h-11 w-full rounded-lg border border-border/40 bg-cardBackground px-3 text-sm text-textPrimary placeholder:text-text-sub/40 outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
-                />
-              </label>
-              <p className="mt-3 text-xs text-text-sub">
-                {language === "zh" ? "服务端环境变量" : "Worker environment"} ·{" "}
-                {silicon ? "SILICONFLOW_API_KEY" : "ANTHROPIC_AUTH_TOKEN"}
-              </p>
+              {modelProvider && (
+                <>
+                  <label className="mt-3 block">
+                    <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-text-sub/70">
+                      {t("requestAddress")}
+                    </span>
+                    <input
+                      readOnly={silicon || !modelProvider}
+                      value={baseUrl}
+                      onChange={(e) => setBaseUrl(e.target.value.replace(/\/+$/, ""))}
+                      placeholder="https://api.deepseek.com/anthropic"
+                      className="h-11 w-full rounded-lg border border-border/40 bg-cardBackground px-3 text-sm text-textPrimary placeholder:text-text-sub/40 outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
+                    />
+                  </label>
+                  <p className="mt-3 text-xs text-text-sub">
+                    {language === "zh" ? "服务端环境变量" : "Worker environment"} ·{" "}
+                    {silicon ? "SILICONFLOW_API_KEY" : "ANTHROPIC_AUTH_TOKEN"}
+                  </p>
+                </>
+              )}
               {silicon && (
                 <a
                   className="mt-2 inline-block text-sm text-primary underline"

@@ -3,6 +3,20 @@
 import { useEffect, useState } from "react";
 import { apiUrl } from "@/lib/api";
 
+export interface MatchAnalysis {
+  match_id: string;
+  match_status: string;
+  job: { status: string; attempts: number; max_attempts: number; retry_at: string | null };
+  decision_count: number;
+  evaluated_decision_count: number;
+  evaluator_versions?: Record<string, number>;
+  scoring_tiers: Record<string, number>;
+  learning_status: string;
+  trace_gaps: number;
+  fallback_count: number;
+  strategy_counts: Record<string, number>;
+}
+
 export interface ReviewStatus {
   game_id?: string;
   status: "idle" | "pending" | "ready" | "error";
@@ -14,103 +28,97 @@ export interface ReviewStatus {
   publishedAt?: string | null;
 }
 
-interface UseReviewStatusOptions {
-  enabled?: boolean;
-  pollIntervalMs?: number;
-}
-
-const idleStatus: ReviewStatus = {
-  status: "idle",
-  hasHtml: false,
-  hasMarkdown: false,
-};
+const idle: ReviewStatus = { status: "idle", hasHtml: false, hasMarkdown: false };
 
 export function useReviewStatus(
   gameId: string | null | undefined,
-  options: UseReviewStatusOptions = {},
+  options: { enabled?: boolean; pollIntervalMs?: number } = {},
 ) {
   const enabled = options.enabled ?? Boolean(gameId);
   const pollIntervalMs = options.pollIntervalMs ?? 3000;
-  const [status, setStatus] = useState<ReviewStatus>(idleStatus);
+  const [status, setStatus] = useState<ReviewStatus>(idle);
+  const [analysis, setAnalysis] = useState<MatchAnalysis | null>(null);
   const [isLoading, setIsLoading] = useState(Boolean(enabled && gameId));
   const [isChecking, setIsChecking] = useState(false);
   const [error, setError] = useState("");
   const [pollCount, setPollCount] = useState(0);
+  const [revision, setRevision] = useState(0);
 
   useEffect(() => {
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let errors = 0;
+    let attempts = 0;
+    setStatus(idle);
+    setError("");
+    setAnalysis(null);
+    setIsLoading(Boolean(enabled && gameId));
+    setIsChecking(false);
+    setPollCount(0);
+    if (!enabled || !gameId) return;
 
     async function probe() {
-      if (!enabled || !gameId) {
-        setStatus(idleStatus);
-        setIsLoading(false);
-        setIsChecking(false);
-        setError("");
-        setPollCount(0);
-        return;
-      }
-
       setIsChecking(true);
+      let finished = false;
+      let delay = pollIntervalMs;
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
       try {
-        const response = await fetch(apiUrl(`/api/games/${gameId}/reviews/status`), { method: "GET" });
-        if (cancelled) return;
-        if (!response.ok) {
-          throw new Error(`reviewStatusFailed:${response.status}`);
+        const [review, summary] = await Promise.all([
+          fetch(apiUrl(`/api/games/${gameId}/reviews/status`), { signal, cache: "no-store" }),
+          fetch(apiUrl(`/api/v1/matches/${gameId}/analysis`), { signal, cache: "no-store" }),
+        ]);
+        if (summary.status === 404) {
+          finished = true;
+          throw new Error("missing");
         }
-        const payload = await response.json();
-        const hasHtml = Boolean(payload?.hasHtml);
-        const hasMarkdown = Boolean(payload?.hasMarkdown);
-        const ready = hasHtml || hasMarkdown || payload?.status === "ready";
-        setStatus({
-          game_id: payload?.game_id || gameId,
-          status: ready ? "ready" : "pending",
-          hasHtml,
-          hasMarkdown,
-          publishAllowed: Boolean(payload?.publishAllowed),
-          grade: payload?.grade ?? null,
-          score: typeof payload?.score === "number" ? payload.score : null,
-          publishedAt: payload?.publishedAt ?? null,
-        });
-        setError("");
-        if (!ready) {
-          timer = setTimeout(() => {
-            setPollCount((count) => count + 1);
-            void probe();
-          }, pollIntervalMs);
+        for (const res of [review, summary]) {
+          if (res.status === 429) delay = Math.max(delay, Number(res.headers.get("Retry-After") || 1) * 1000);
         }
-      } catch (err: any) {
-        if (!cancelled) {
-          setStatus((current) => ({ ...current, status: "error" }));
-          setError(err?.message || "review status probe failed");
-          timer = setTimeout(() => {
-            setPollCount((count) => count + 1);
-            void probe();
-          }, pollIntervalMs);
-        }
+        if (!review.ok) throw new Error("unavailable");
+        const payload: ReviewStatus = await review.json();
+        const next: MatchAnalysis | null = summary.ok ? await summary.json() : null;
+        if (controller.signal.aborted) return;
+        const ready = Boolean(payload.hasHtml || payload.hasMarkdown);
+        const failed = next?.job.status === "failed" || next?.match_status === "failed";
+        setStatus({ ...payload, status: ready ? "ready" : failed ? "error" : "pending" });
+        if (next) setAnalysis(next);
+        if (!next) throw new Error("unavailable");
+        setError(failed ? "failed" : "");
+        errors = 0;
+        finished = failed || (ready && ["completed", "not_scheduled"].includes(next.job.status));
+      } catch {
+        if (controller.signal.aborted) return;
+        setError(finished ? "missing" : "unavailable");
+        delay = Math.max(delay, Math.min(30000, 1000 * 2 ** ++errors));
+        if (errors >= 6) finished = true;
       } finally {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setIsLoading(false);
           setIsChecking(false);
+          if (!finished && ++attempts < 120) {
+            timer = setTimeout(() => {
+              setPollCount(attempts);
+              void probe();
+            }, delay);
+          } else if (!finished) setError("waiting");
         }
       }
     }
-
-    setIsLoading(Boolean(enabled && gameId));
-    setPollCount(0);
     void probe();
     return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
+      controller.abort();
+      clearTimeout(timer);
     };
-  }, [enabled, gameId, pollIntervalMs]);
+  }, [enabled, gameId, pollIntervalMs, revision]);
 
   return {
     status,
+    analysis,
     isLoading,
     isChecking,
     error,
     pollCount,
     isReady: status.status === "ready",
+    refresh: () => setRevision((n) => n + 1),
   };
 }

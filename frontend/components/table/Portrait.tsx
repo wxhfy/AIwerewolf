@@ -1,13 +1,29 @@
 import Image from "next/image";
+import cast from "./cast.json";
 
-// 仅按公开的席位或头像序号选图，身份变化不影响外观。
-export default function Portrait({ seat, className = "face" }: { seat: number; className?: string }) {
+// Game roles are secret. Only a public persona, or the fixed local cast, selects artwork.
+export default function Portrait({
+  seat = 1,
+  persona,
+  className = "face",
+}: {
+  seat?: number;
+  persona?: string;
+  className?: string;
+}) {
   const number = Number.isInteger(seat) && seat >= 1 && seat <= 12 ? seat : 1;
+  const id = persona && Object.hasOwn(cast, persona) ? cast[persona as keyof typeof cast] : undefined;
+  if (persona && !id)
+    return (
+      <span aria-hidden="true" className={className + " initialPortrait"}>
+        {Array.from(persona)[0]}
+      </span>
+    );
   return (
     <Image
       className={className}
       alt=""
-      src={`/moon/portraits/${number}.webp`}
+      src={id ? "/moon/cast/" + id + ".webp" : "/moon/portraits/" + number + ".webp"}
       width={384}
       height={384}
       unoptimized

@@ -77,3 +77,11 @@
     height: 51%;
   }
 }
+
+.previewGuide{margin-top:28px;border-top:1px solid var(--line);padding-top:18px}
+.previewGuide h2{font:600 22px var(--serif);margin-bottom:12px}
+.arenaSetup a.goldBtn{display:inline-flex;align-items:center;justify-content:center}
+.arenaSetup a.lineBtn{margin:18px 0 0 24px;display:inline-block;font:600 16px var(--serif)}
+@media(max-width:760px){.arenaSetup a.lineBtn{margin-left:0}}
+
+.arenaSetup a.lineBtn{border:0;padding:10px 0;border-bottom:1px solid currentColor;line-height:1.4}

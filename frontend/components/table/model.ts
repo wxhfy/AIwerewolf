@@ -1,3 +1,4 @@
+import { getViewer } from "@/lib/viewer";
 export const roles = {
   Villager: ["村民", "没有夜间技能。听发言，记票型，找出说谎的人。", "leaf"],
   Werewolf: ["狼人", "每晚和同伴投票夜袭，白天隐藏身份，争取放逐好人。", "wolf"],
@@ -47,11 +48,13 @@ export type Table = {
 };
 export const api = "/api/v1/tables";
 export const wolf = (role?: Role) => role === "Werewolf" || role === "WhiteWolfKing";
-export type Entry = { id: string; count: number; mode: Mode; date: number; result?: string };
-const historyKey = "moon.tables";
+export type Entry = { id: string; roomId?: string; count: number; mode: Mode; date: number; result?: string };
+function historyKey() {
+  return "moon.tables." + (sessionStorage.getItem("moon.reader") || "offline");
+}
 export function historyList(): Entry[] {
   try {
-    return JSON.parse(localStorage.getItem(historyKey) || "[]");
+    return JSON.parse(localStorage.getItem(historyKey()) || "[]");
   } catch {
     return [];
   }
@@ -59,7 +62,7 @@ export function historyList(): Entry[] {
 export function remember(entry: Entry) {
   const list = historyList().filter((i) => i.id !== entry.id);
   try {
-    localStorage.setItem(historyKey, JSON.stringify([entry, ...list].slice(0, 20)));
+    localStorage.setItem(historyKey(), JSON.stringify([entry, ...list].slice(0, 20)));
   } catch {
     /* 隐私浏览不阻止本次对局 */
   }
@@ -92,6 +95,7 @@ export async function post(path: string, payload: object) {
   return value;
 }
 export async function createTable(board: Board, mode: Mode, role?: Role) {
+  await getViewer();
   const { id } = await post("", { mode, count: board.count, role });
   remember({ id, mode, count: board.count, date: Date.now() });
   return "/table/" + id;

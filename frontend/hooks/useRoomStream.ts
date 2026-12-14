@@ -1,103 +1,222 @@
 "use client";
 
-import { useRef } from "react";
-import { AgentType, GameState, Language, RoomRecord } from "@/types";
-import { t } from "@/lib/i18n";
+import { useEffect, useRef, useState } from "react";
+import { enterRoom } from "@/lib/viewer";
 import { apiUrl } from "@/lib/api";
-import { startAiMatch } from "@/lib/gameApi";
+import { pauseRoom, resumeRoom } from "@/lib/gameApi";
+import { historyList, remember, Table, TableError } from "@/components/table/model";
+import { prepareShell, readSession, saveSession } from "@/components/table/offline";
+import { usePlayback } from "@/components/table/usePlayback";
 
-interface UseRoomStreamOptions {
-  roomId: string;
-  seed: number;
-  speed: number;
-  agentType: AgentType;
-  language: Language;
-  getGameState: () => GameState | null;
-  setRoom: (room: RoomRecord | null) => void;
-  setGameState: (state: GameState | null) => void;
-  setIsPlaying: (playing: boolean) => void;
-  setStatusTitle: (title: string) => void;
-  showPrivate?: boolean;
+type Frame = Table & { id: string; seq: number; event_count: number };
+type Status = { status: string; paused: boolean };
+const projection = "?show_private=true&table=true";
+
+async function read<T>(url: string, signal: AbortSignal, method = "GET"): Promise<T> {
+  const res = await fetch(apiUrl(url), {
+    method,
+    cache: "no-store",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+  });
+  if (!res.ok) throw new TableError(res.status, "无法读取房间");
+  return res.json();
 }
 
-export function useRoomStream({
-  roomId,
-  language,
-  getGameState,
-  setGameState,
-  setIsPlaying,
-  setStatusTitle,
-  showPrivate = false,
-}: UseRoomStreamOptions) {
-  const sourceRef = useRef<EventSource | null>(null);
-  const lastSeqRef = useRef(-1);
-  const matchIdRef = useRef<string | null>(null);
+export function useRoomStream(roomId: string) {
+  const [table, setTable] = useState<Frame>();
+  const [generation, refresh] = useState(0);
+  const [error, setError] = useState("");
+  const [offline, setOffline] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [paused, setPaused] = useState(false);
+  const [changing, setChanging] = useState(false);
+  const initialized = useRef(false);
+  const id = "room." + roomId;
+  const playback = usePlayback(id, table, false);
+  const { seek } = playback;
+  const sync = () => refresh((n) => n + 1);
 
-  function closeStream() {
-    sourceRef.current?.close();
-    sourceRef.current = null;
-  }
+  const loaded = !!table;
+  useEffect(() => {
+    if (loaded) void prepareShell().catch(() => {});
+  }, [loaded, id]);
+  useEffect(() => {
+    const lost = () => setOffline(true);
+    window.addEventListener("online", sync);
+    window.addEventListener("offline", lost);
+    return () => {
+      window.removeEventListener("online", sync);
+      window.removeEventListener("offline", lost);
+      delete document.documentElement.dataset.offlineReady;
+    };
+  }, []);
 
-  function isStreamActive() {
-    return sourceRef.current != null;
-  }
-
-  function applySnapshot(state: GameState) {
-    const incomingSeq = Number(state.seq || state.last_event?.seq || state.event_count || 0);
-    if (matchIdRef.current !== state.id) {
-      matchIdRef.current = state.id;
-      lastSeqRef.current = -1;
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let source: EventSource | undefined;
+    let timer: ReturnType<typeof setTimeout>;
+    let slow: ReturnType<typeof setTimeout>;
+    let cursor = -1;
+    let retries = 0;
+    const path = "/api/rooms/" + encodeURIComponent(roomId);
+    const key = "moon.projection." + id;
+    const stop = () => {
+      source?.close();
+      clearTimeout(timer);
+      clearTimeout(slow);
+    };
+    function failed() {
+      stop();
+      setNotice("");
+      setError("对局已停止，已保留最后收到的记录。");
     }
-    if (incomingSeq <= lastSeqRef.current) return;
-    lastSeqRef.current = incomingSeq;
-    setGameState(state);
-  }
-
-  async function runGame() {
-    closeStream();
-    setIsPlaying(true);
-    setStatusTitle(t("statusStreaming", language));
-    if (getGameState()?.winner) setGameState(null);
-
-    try {
-      const started = await startAiMatch(roomId, showPrivate);
-      matchIdRef.current = started.match_id;
-      lastSeqRef.current = -1;
-      applySnapshot(started.snapshot);
-
-      const params = new URLSearchParams({
-        after_seq: String(Math.max(0, lastSeqRef.current)),
-        moderator: showPrivate ? "true" : "false",
+    function show(frame: Frame, cached = false) {
+      if (signal.aborted || frame.seq <= cursor) return;
+      cursor = frame.seq;
+      if (!initialized.current) {
+        initialized.current = true;
+        const saved = readSession<number>("moon.cursor." + id);
+        const end = frame.events.length;
+        seek(Math.max(1, Math.min(end, saved || (frame.winner ? end : 1))));
+      }
+      if (!cached) {
+        setOffline(false);
+        saveSession(key, frame);
+        const previous = historyList().find((item) => item.id === frame.id);
+        if (!previous || (frame.winner && !previous.result))
+          remember({
+            id: frame.id,
+            roomId,
+            mode: "watch",
+            count: frame.players.length,
+            date: previous?.date || Date.now(),
+            result: frame.winner ? (frame.winner === "wolf" ? "狼队胜" : "好人胜") : undefined,
+          });
+      }
+      setTable(frame);
+    }
+    function waitForTurn() {
+      clearTimeout(slow);
+      slow = setTimeout(() => setNotice("正在等待模型行动，牌局进度已保留。"), 25000);
+    }
+    function subscribe(match: string) {
+      if (signal.aborted) return;
+      const query = new URLSearchParams({
+        after_seq: String(Math.max(0, cursor)),
+        moderator: "true",
+        table: "true",
       });
-      const source = new EventSource(apiUrl(`/api/matches/${started.match_id}/stream?${params.toString()}`));
-      sourceRef.current = source;
-
-      source.addEventListener("snapshot", (event) => {
-        try {
-          applySnapshot(JSON.parse((event as MessageEvent<string>).data) as GameState);
-        } catch {
-          setStatusTitle(t("statusError", language));
-        }
-      });
-
-      source.addEventListener("complete", () => {
-        setIsPlaying(false);
-        setStatusTitle(t("statusLoaded", language));
-        closeStream();
-      });
-
-      source.onerror = () => {
-        if (source.readyState === EventSource.CLOSED) {
-          setIsPlaying(false);
-          setStatusTitle(t("statusError", language));
-        }
+      const stream = new EventSource(apiUrl(`/api/matches/${match}/stream?${query}`));
+      source = stream;
+      const current = () => !signal.aborted && source === stream;
+      stream.onopen = () => {
+        if (!current()) return;
+        setOffline(false);
+        setNotice("");
+        waitForTurn();
       };
+      stream.addEventListener("snapshot", (event) => {
+        if (!current()) return;
+        try {
+          const frame: Frame = JSON.parse(event.data);
+          if (
+            frame.id !== match ||
+            !Number.isSafeInteger(frame.seq) ||
+            frame.seq !== Number(event.lastEventId)
+          )
+            throw Error();
+          show(frame);
+          retries = 0;
+          setNotice("");
+          waitForTurn();
+        } catch {
+          stop();
+          setError("未能读取最新一步，请重新同步。");
+        }
+      });
+      stream.addEventListener("complete", () => {
+        if (!current()) return;
+        stop();
+        setNotice("");
+      });
+      stream.addEventListener("failed", () => {
+        if (current()) failed();
+      });
+      stream.onerror = () => {
+        if (!current()) return;
+        stop();
+        setNotice("正在从上一步续接…");
+        if (++retries > 5) {
+          setNotice("");
+          setError("连接中断，可以回看已收到的内容。");
+          return;
+        }
+        timer = setTimeout(() => subscribe(match), Math.min(15000, 1000 * 2 ** (retries - 1)));
+      };
+    }
+    async function connect() {
+      try {
+        setError("");
+        setNotice("");
+        await enterRoom(roomId);
+        if (signal.aborted) return;
+        const state = await read<Status>(path + "/control-status", signal);
+        if (signal.aborted) return;
+        setPaused(state.paused);
+        const started = ["running", "queued", "paused", "completed", "finished", "failed"].includes(
+          state.status,
+        );
+        const frame = started
+          ? await read<Frame>(path + "/snapshot" + projection, signal)
+          : (await read<{ snapshot: Frame }>(path + "/start" + projection, signal, "POST")).snapshot;
+        if (signal.aborted) return;
+        show(frame);
+        if (state.status === "failed") return failed();
+        if (!frame.winner) subscribe(frame.id);
+      } catch (e) {
+        if (signal.aborted) return;
+        if (e instanceof TableError && [401, 403, 404].includes(e.status)) {
+          saveSession(key);
+          setTable(undefined);
+          setError("当前访客找不到这场对局。请用开局时的浏览器打开，或回村新开一局。");
+          return;
+        }
+        const saved = readSession<Frame>(key);
+        if (saved) show(saved, true);
+        setOffline(true);
+        if (!saved) setError("暂时无法连接房间，请稍后再试。");
+      }
+    }
+    void connect();
+    return () => {
+      controller.abort();
+      stop();
+    };
+  }, [generation, id, roomId, seek]);
+
+  async function toggleRoom() {
+    if (changing || offline) return;
+    setChanging(true);
+    try {
+      const result = await (paused ? resumeRoom : pauseRoom)(roomId);
+      setPaused(result.paused);
+      setNotice("");
+      if (!result.paused) sync();
     } catch {
-      setIsPlaying(false);
-      setStatusTitle(t("statusError", language));
-      closeStream();
+      setError("未能确认房间状态，请重新同步。");
+    } finally {
+      setChanging(false);
     }
   }
 
-  return { runGame, closeStream, isStreamActive };
+  return {
+    ...playback,
+    table,
+    review: !!table?.winner,
+    offline,
+    error,
+    sync,
+    room: { roomId, match: table?.id, eventCount: table?.event_count, paused, changing, toggleRoom, notice },
+  };
 }

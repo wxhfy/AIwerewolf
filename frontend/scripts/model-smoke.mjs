@@ -1,0 +1,123 @@
+// Run only against an isolated local stack with fake Match and Analysis workers.
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+
+const baseURL = process.env.WEB;
+assert(
+    baseURL && new URL(baseURL).hostname === "127.0.0.1" && process.env.EXERCISE === "fake",
+    "Set WEB and EXERCISE=fake for an isolated local exercise stack",
+);
+const browser = await chromium.launch();
+try {
+    const ctx = await browser.newContext({ baseURL, viewport: { width: 1440, height: 900 } });
+    const other = await browser.newContext({ baseURL });
+    const page = await ctx.newPage();
+    const errors = [];
+    const seen = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("request", (r) => {
+        if (r.resourceType() === "eventsource") seen.push(r.url());
+    });
+    const me = async (context) => (await (await context.request.get("/api/v1/me")).json()).user_id;
+    const viewer = await me(ctx);
+    assert(viewer && viewer !== (await me(other)));
+    const click = (name) => page.getByRole("button", { name, exact: true }).click();
+    const health = await ctx.request.get("/api/health");
+    assert.equal((await health.json()).checks.llm_provider, "fake");
+    await page.goto("/arena?lang=zh", { waitUntil: "networkidle" });
+    await page.getByTestId("open-settings-button").click();
+    await page.getByRole("spinbutton").fill("17");
+    await click("保存");
+    await click("7");
+    const created = page.waitForResponse(
+        (r) => r.url().endsWith("/api/rooms") && r.request().method() === "POST",
+    );
+    const prepared = page.waitForResponse((r) => r.url().includes("/prepare?"));
+    await click("开始 AI 对局");
+    const response = await created;
+    assert.equal(response.request().postDataJSON().seed, 17);
+    assert.equal(response.request().postDataJSON().llm_config, undefined, "默认开局应沿用服务端模型");
+    const room = (await response.json()).id;
+    const route = "/api/rooms/" + room;
+    const match = (await (await prepared).json()).id;
+    assert(match);
+    const path = "/room/" + room + "/play?mode=ai";
+    await page.getByRole("dialog").waitFor();
+    assert.equal(await page.getByRole("dialog").locator("img").count(), 7);
+    await click("确认开始");
+    await page.locator(".seat").first().waitFor();
+    assert.equal(await page.locator(".seat").count(), 7);
+    await page.locator(".sceneChange[data-phase=night][open]").waitFor({ timeout: 60000 });
+    await click("跳过动画");
+    await click("暂停");
+    await page.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes");
+    const projection = "moon.projection.room." + room;
+    await page.waitForFunction((k) => JSON.parse(sessionStorage.getItem(k))?.winner, projection, {
+        timeout: 120000,
+    });
+    assert(seen.some((url) => url.includes("/matches/" + match + "/stream")));
+
+    await ctx.setOffline(true);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator(".offlineNotice").waitFor();
+    assert.equal(await page.locator(".seat").count(), 7);
+    const faces = page.locator(".seat img.face");
+    await faces.first().waitFor();
+    assert.equal(await faces.count(), 7);
+    await faces.evaluateAll((images) => Promise.all(images.map((image) => image.decode())));
+    await ctx.setOffline(false);
+    await page.locator(".offlineNotice").waitFor({ state: "hidden" });
+    await page.keyboard.press("Escape");
+    await click("终局");
+    await page.locator(".sceneChange[data-phase=end][open]").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator(".ending").waitFor();
+    assert.equal(await me(ctx), viewer);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator(".ending").waitFor();
+    await page.keyboard.press("Escape");
+    for (const url of [
+        route + "/snapshot",
+        "/api/v1/matches/" + match + "/analysis",
+        "/api/matches/" + match + "/stream",
+        "/api/games/" + match + "/reviews/html",
+        "/api/replay/" + match + ".json",
+    ]) {
+        assert.equal((await other.request.get(url)).status(), 404, url);
+    }
+    const foreign = await other.newPage();
+    await foreign.goto(path);
+    await foreign.getByText(/当前访客找不到/).waitFor();
+    assert.equal(await foreign.locator(".seat").count(), 0);
+    const event = page.waitForEvent("download");
+    await page.getByText("导出对局记录", { exact: true }).click();
+    const file = await event;
+    assert.equal(await file.failure(), null);
+    await click("回看本局");
+    await click("跳过动画");
+    await click("暂停");
+    await click("下一节");
+    await page.locator(".sceneChange[data-phase=day][open]").waitFor();
+    await page.keyboard.press("Escape");
+    await click("终局");
+    await click("跳过动画");
+    await page.getByText("查看复盘", { exact: true }).click();
+    const doc = page.frameLocator("iframe");
+    await doc.locator(".report").waitFor({ timeout: 60000 });
+    assert.equal(await doc.locator(".sb-row").count(), 7);
+    assert.equal(await doc.locator(".pc-name").count(), 7);
+    const audit = await (await ctx.request.get("/api/v1/matches/" + match + "/analysis")).json();
+    assert.equal(audit.job.status, "completed");
+    assert.equal(audit.trace_gaps, 0);
+    assert.equal(audit.decision_count, audit.evaluated_decision_count);
+    assert(audit.decision_count > 0);
+    assert.deepEqual(errors, []);
+    console.log(
+        "PASS",
+        match,
+        "SSE, offline refresh, visitor isolation, export, night/day/end, review",
+        audit.decision_count,
+    );
+} finally {
+    await browser.close();
+}

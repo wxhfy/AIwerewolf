@@ -1,5 +1,7 @@
 "use client";
 
+import Portrait from "@/components/table/Portrait";
+import "@/components/table/moon.css";
 import { useState, useEffect, useCallback } from "react";
 import { Button } from "@/components/ui/Button";
 
@@ -67,7 +69,7 @@ export default function PersonasPage() {
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="moonApp archivePage">
       {/* ── Top bar ── */}
       <header className="flex items-center justify-between border-b border-border/30 bg-cardBackground/60 backdrop-blur-sm px-6 py-4">
         <div>
@@ -132,8 +134,9 @@ function Card({ persona: p, onClick, onDelete }: {
       className="group cursor-pointer rounded-xl border border-border/40 bg-cardBackground/80 backdrop-blur-sm p-4 transition hover:border-primary/30 hover:shadow-[0_4px_20px_rgba(0,0,0,0.25)]"
       onClick={onClick}
     >
-      <div className="flex items-start justify-between">
-        <div className="min-w-0">
+      <div className="flex items-start justify-between gap-2">
+        <Portrait persona={p.name} className="w-16 h-16 object-cover" />
+        <div className="min-w-0 flex-1">
           <h3 className="font-semibold text-textPrimary truncate">{p.name}</h3>
           <div className="mt-0.5 flex items-center gap-2 text-xs text-text-sub/60">
             <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[11px]">{p.mbti}</span>
@@ -182,8 +185,9 @@ function DetailModal({ persona: p, onClose }: { persona: PersonaItem; onClose: (
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 backdrop-blur-sm pt-10 pb-10" onClick={onClose}>
       <div className="mx-4 w-full max-w-lg rounded-2xl border border-border/40 bg-cardBackground p-6 shadow-[0_16px_64px_rgba(0,0,0,0.5)]" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-start justify-between">
+        <div className="flex items-start justify-between gap-2">
           <div>
+            <Portrait persona={p.name} className="w-24 h-24 object-cover mb-4" />
             <h2 className="font-display text-xl font-bold text-primary">{p.name}</h2>
             <p className="mt-1 text-sm text-text-sub/70 leading-relaxed">{p.basic_info || "（无背景描述）"}</p>
           </div>

@@ -1,0 +1,206 @@
+.sceneChange {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  overflow: hidden;
+  isolation: isolate;
+  max-width: none;
+  max-height: none;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  --base: #ede5cf;
+  --text: #142f2b;
+  --light: #a03523;
+  background: var(--base);
+  color: var(--text);
+  animation: curtain var(--duration) ease both;
+}
+.sceneChange::backdrop {
+  background: transparent;
+}
+.sceneChange.dusk {
+  --base: #0b252b;
+  --text: #f9f1d6;
+  --light: #ffdd9d;
+}
+.sceneSky,
+.scenePines,
+.sceneMist,
+.sceneLights {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+.sceneSky {
+  background: url("/moon/sunrise.webp") 68% 46% / cover no-repeat;
+  animation: mountainReveal var(--duration) ease-out both;
+}
+.dusk .sceneSky {
+  background-image: url("/moon/nightfall.webp");
+}
+.sceneMist {
+  inset: 15% -40% 0;
+  background: url("/moon/river-mist.webp") 50% 70% / 100% 65% no-repeat;
+  opacity: 0.48;
+  animation: drift var(--duration) linear both;
+}
+.dusk .sceneMist {
+  opacity: 0.24;
+}
+.scenePines {
+  background: url("/moon/pines.webp") left bottom/cover no-repeat;
+  animation: forestReveal var(--duration) ease-out both;
+}
+.sceneType {
+  position: absolute;
+  left: 12%;
+  top: 43%;
+  transform: translateY(-50%);
+  font-family: var(--serif);
+  text-align: center;
+}
+.sceneType span,
+.sceneType small {
+  font-size: clamp(15px, 1.4vw, 26px);
+  letter-spacing: 0.44em;
+  font-weight: 600;
+}
+.sceneType span {
+  color: var(--light);
+}
+.sceneType strong {
+  display: block;
+  letter-spacing: 0.17em;
+  font: clamp(38px, 6.5vw, 112px) / 1.6 var(--hand);
+  margin: 0.11em -0.17em 0.15em 0;
+  animation: chapterTitle var(--duration) ease-out both;
+}
+.sceneChange[data-phase="end"] strong {
+  font-size: clamp(30px, 4.9vw, 94px);
+}
+.sceneChange button {
+  position: absolute;
+  right: 5%;
+  bottom: 5%;
+  padding: 10px 18px;
+  pointer-events: auto;
+  color: #fff3da;
+  font-size: 14px;
+  letter-spacing: 0.12em;
+  background: #102c2a88;
+  border: 1px solid #fff4ce72;
+}
+.sceneLights i {
+  position: absolute;
+  background: var(--light);
+  width: 4px;
+  height: 8px;
+  border-radius: 100% 0;
+  animation: fall 3s linear infinite;
+}
+.dusk .sceneLights i {
+  height: 4px;
+  border-radius: 50%;
+  box-shadow: 0 0 8px 3px #fddb9066;
+  animation: firefly 3s linear infinite;
+}
+@keyframes firefly {
+  0%,
+  100% {
+    opacity: 0;
+    transform: translateY(60px);
+  }
+  36% {
+    opacity: 1;
+    transform: translate(-18px, 0);
+  }
+  85% {
+    opacity: 0.06;
+    transform: translate(22px, -75px);
+  }
+}
+@keyframes fall {
+  0% {
+    opacity: 0;
+    transform: translate(60px, -56px) rotate(-35deg);
+  }
+  50% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-85px, 54px) rotate(190deg);
+  }
+}
+@keyframes curtain {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  15%,
+  76% {
+    opacity: 1;
+  }
+}
+@keyframes mountainReveal {
+  from {
+    transform: scale(1.09) translateY(2%);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+@keyframes forestReveal {
+  from {
+    transform: translateY(12%) scale(1.15);
+  }
+  to {
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes drift {
+  from {
+    transform: translateX(14%);
+  }
+  to {
+    transform: translateX(-14%);
+  }
+}
+@keyframes chapterTitle {
+  0%,
+  13% {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  38%,
+  80% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  100% {
+    transform: translateY(-8px);
+  }
+}
+@media (max-aspect-ratio: 4/3) {
+  .sceneSky {
+    background-size: auto 78%;
+    background-position: 77% 100%;
+    mask-image: linear-gradient(transparent 24%, black 43%);
+  }
+  .sceneType {
+    left: 0;
+    right: 0;
+    top: 21%;
+  }
+  .scenePines {
+    background-size: auto 60%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sceneChange {
+    display: none;
+  }
+}

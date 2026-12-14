@@ -40,7 +40,7 @@ async function play(width, height, role) {
             await page.reload({ waitUntil: "networkidle" });
             assert.equal(await page.locator(".seat").nth(2).locator("small").innerText(), "疑狼");
             const checked = page.locator(".seat.legal").first();
-            const checkedSeat = await checked.locator(".avatar b").innerText();
+            const checkedSeat = String(Number(await checked.locator(".avatar b").innerText()));
             await checked.click();
             await page.locator(".actionBtns .goldBtn").click();
             await page.locator(".line.check.personal").waitFor();
@@ -78,6 +78,7 @@ async function play(width, height, role) {
             if (await skip.count()) {
                 await skip.click();
             } else if (await panel.locator("#talk").count()) {
+                await page.locator(".sceneChange[open]").waitFor({ state: "hidden" });
                 await panel.locator("#talk").fill("我怀疑 3 号，想听听他的判断。");
                 await panel.locator(".talkForm button").click();
             } else if (await page.locator(".seat.legal").count()) {
@@ -120,7 +121,10 @@ async function play(width, height, role) {
             .evaluateAll((groups) =>
                 groups.map((group) => [
                     parseInt(group.parentElement.querySelector("strong").textContent),
-                    [...group.children].reduce((sum, voter) => sum + (voter.textContent.includes("警长") ? 1.5 : 1), 0),
+                    [...group.children].reduce(
+                        (sum, voter) => sum + (voter.textContent.includes("警长") ? 1.5 : 1),
+                        0,
+                    ),
                 ]),
             );
         await round.getByRole("button", { name: "回看计票" }).click();
@@ -135,7 +139,8 @@ async function play(width, height, role) {
                 ),
             tallies.sort(([a], [b]) => a - b),
         );
-        if (width < 500) assert.equal(await page.locator(".flight").isVisible(), false, "手机网格不应显示圆桌飞票");
+        if (width < 500)
+            assert.equal(await page.locator(".flight").isVisible(), false, "手机网格不应显示圆桌飞票");
         await press("终局");
         await press("回看本局");
         await press("暂停");

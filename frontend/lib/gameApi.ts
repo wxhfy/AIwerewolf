@@ -1,3 +1,4 @@
+import { getViewer } from "@/lib/viewer";
 import { AgentType, GameState, RoomCreateRequest, RoomLlmConfig, RoomRecord } from "@/types";
 import { apiUrl } from "@/lib/api";
 
@@ -12,20 +13,6 @@ interface CreateRoomParams {
   mode: GameMode;
   humanSeat: number;
   llmConfig?: RoomLlmConfig;
-}
-
-interface HumanActionPayload {
-  target_id?: string | null;
-  speech?: string | null;
-  save?: boolean;
-}
-
-export interface StartMatchResponse {
-  match_id: string;
-  room_id: string;
-  status: "queued" | "running" | "completed";
-  seq: number;
-  snapshot: GameState;
 }
 
 async function parseJson<T>(response: Response): Promise<T> {
@@ -45,7 +32,15 @@ async function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit): P
   }
 }
 
-export async function createRoom({ seed, playerCount, agentType, mode, humanSeat, llmConfig }: CreateRoomParams): Promise<RoomRecord> {
+export async function createRoom({
+  seed,
+  playerCount,
+  agentType,
+  mode,
+  humanSeat,
+  llmConfig,
+}: CreateRoomParams): Promise<RoomRecord> {
+  await getViewer();
   const body: RoomCreateRequest = {
     name: "Demo Room",
     seed,
@@ -65,55 +60,11 @@ export async function createRoom({ seed, playerCount, agentType, mode, humanSeat
 }
 
 export async function prepareRoom(roomId: string, showPrivate = false): Promise<GameState> {
-  const response = await fetchWithTimeout(apiUrl(`/api/rooms/${roomId}/prepare?show_private=${showPrivate ? "true" : "false"}`), { method: "POST" });
-  if (!response.ok) throw new Error(`Prepare failed (${response.status})`);
-  return parseJson<GameState>(response);
-}
-
-export async function startRoom(roomId: string, showPrivate = false): Promise<GameState> {
-  const response = await fetchWithTimeout(apiUrl(`/api/rooms/${roomId}/start?show_private=${showPrivate ? "true" : "false"}`), { method: "POST" });
-  if (!response.ok) throw new Error(`Start failed (${response.status})`);
-  return parseJson<GameState>(response);
-}
-
-export async function startAiMatch(roomId: string, showPrivate = false): Promise<StartMatchResponse> {
   const response = await fetchWithTimeout(
-    apiUrl(`/api/rooms/${roomId}/start?show_private=${showPrivate ? "true" : "false"}`),
+    apiUrl(`/api/rooms/${roomId}/prepare?show_private=${showPrivate ? "true" : "false"}`),
     { method: "POST" },
   );
-  if (!response.ok) throw new Error(`Start failed (${response.status})`);
-  return parseJson<StartMatchResponse>(response);
-}
-
-export async function fetchRoom(roomId: string): Promise<RoomRecord | null> {
-  const response = await fetchWithTimeout(apiUrl(`/api/rooms/${roomId}`));
-  if (!response.ok) return null;
-  return parseJson<RoomRecord>(response);
-}
-
-export async function fetchReplayDownload(gameId: string, showPrivate = false): Promise<Record<string, unknown>> {
-  const params = new URLSearchParams({
-    show_private: showPrivate ? "true" : "false",
-    download: "false",
-  });
-  const response = await fetchWithTimeout(apiUrl(`/api/replay/${gameId}.json?${params.toString()}`));
-  if (!response.ok) throw new Error(`Replay export failed (${response.status})`);
-  return parseJson<Record<string, unknown>>(response);
-}
-
-export async function submitHumanAction(roomId: string, data: HumanActionPayload): Promise<GameState> {
-  const url = apiUrl(`/api/rooms/${roomId}/action`);
-  const response = await fetchWithTimeout(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      target_id: data.target_id || null,
-      speech: data.speech || null,
-      save: data.save || false,
-      reasoning: "Human action from UI",
-    }),
-  });
-  if (!response.ok) throw new Error("Action failed");
+  if (!response.ok) throw new Error(`Prepare failed (${response.status})`);
   return parseJson<GameState>(response);
 }
 

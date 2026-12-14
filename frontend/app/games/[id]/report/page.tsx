@@ -1,8 +1,11 @@
 "use client";
 
-import React from "react";
+import Shell from "@/components/table/Shell";
+import "@/components/table/table.css";
+import "./review.css";
+import { AnalysisSummary } from "@/components/review/AnalysisSummary";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import { apiUrl } from "@/lib/api";
 import { useAppContext } from "@/context/AppContext";
 import { useReviewStatus } from "@/hooks/useReviewStatus";
@@ -10,6 +13,7 @@ import { useReviewStatus } from "@/hooks/useReviewStatus";
 export default function GameReportPage() {
   const params = useParams<{ id: string }>();
   const gameId = params.id;
+  const room = useSearchParams().get("room");
   const { language } = useAppContext();
   const t = (zh: string, en: string) => (language === "zh" ? zh : en);
   const reviewStatus = useReviewStatus(gameId);
@@ -20,81 +24,75 @@ export default function GameReportPage() {
   const replayJsonHref = apiUrl(`/api/replay/${gameId}.json?show_private=true`);
 
   return (
-    <main className="min-h-screen px-5 py-6" style={{ background: "var(--color-bg)" }}>
-      <div className="mx-auto max-w-7xl space-y-4">
-        <header className="flex flex-wrap items-center justify-between gap-3">
+    <Shell table model>
+      <main className="wrap reviewReader">
+        <header>
           <div>
-            <p className="text-xs uppercase tracking-wider text-text-sub">Track B</p>
-            <h1 className="font-display text-3xl font-bold text-primary">
-              {t("对局复盘", "Game Review")}
-            </h1>
-            <p className="text-xs text-text-sub mt-1">game_id: {gameId}</p>
+            <h1>{t("对局复盘", "Game Review")}</h1>
+            <small>{t("牌局", "Match")} · {gameId.slice(0, 8)}</small>
           </div>
-          <div className="flex items-center gap-2">
-            <Link
-              href="/"
-              className="rounded-button border px-4 py-2 text-sm text-textPrimary"
-              style={{ borderColor: "var(--color-border)" }}
-            >
-              {t("返回大厅", "Lobby")}
-            </Link>
-            {meta.hasMarkdown && (
-              <a
-                href={mdHref}
-                download={`review-${gameId}.md`}
-                className="rounded-button bg-primary px-4 py-2 text-sm font-semibold text-white"
-              >
-                {t("下载 MD", "Download MD")}
-              </a>
-            )}
-            <a
-              href={replayJsonHref}
-              download={`replay-${gameId}.json`}
-              className="rounded-button border px-4 py-2 text-sm font-semibold text-textPrimary"
-              style={{ borderColor: "var(--color-border)" }}
-            >
-              {t("导出对局 JSON", "Export Replay JSON")}
-            </a>
-          </div>
+          <nav>
+            {room && /^[0-9a-f-]{36}$/i.test(room) && <Link href={"/room/" + room + "/play?mode=ai"}>{t("回到本局", "Back to match")}</Link>}
+            {meta.hasMarkdown && <a href={mdHref} download>{t("下载复盘", "Download review")}</a>}
+            {meta.status === "ready" && <a href={replayJsonHref} download>{t("导出对局记录", "Export match")}</a>}
+          </nav>
         </header>
+        {meta.status === "ready" && meta.grade === "reject" && (
+          <p className="text-sm text-danger" role="status">
+            {t("本局未通过质量检查，复盘仅供参考。", "This match failed quality checks. Use the review for reference only.")}
+          </p>
+        )}
+
+        {reviewStatus.analysis && <AnalysisSummary data={reviewStatus.analysis} zh={language === "zh"} />}
 
         {reviewStatus.error && (
-          <div className="rounded-card border border-danger/40 px-4 py-3 text-sm text-danger">
-            {reviewStatus.error}
+          <div className="reviewNotice">
+            {reviewStatus.error === "failed" ? t("分析已停止，已生成的内容仍可查看。", "Analysis stopped. Saved results remain available.")
+              : reviewStatus.error === "missing" ? t("找不到这局游戏，请检查复盘链接。", "This match was not found.")
+              : reviewStatus.error === "waiting" ? t("后台仍在处理，已暂停自动刷新。", "Processing continues. Automatic refresh paused.")
+              : t("暂时无法取得完整报告。", "Some review data is unavailable.")}
+            <button className="ml-3 underline" onClick={reviewStatus.refresh}>{t("重新读取", "Refresh")}</button>
           </div>
         )}
 
         {reviewStatus.isLoading && (
-          <div className="rounded-card border px-4 py-12 text-center text-sm text-text-sub" style={{ borderColor: "var(--color-border)" }}>
+          <div className="reviewNotice">
             {t("加载复盘报告中...", "Loading review...")}
           </div>
         )}
 
-        {!reviewStatus.isLoading && meta.status !== "ready" && (
-          <div className="rounded-card border px-4 py-12 text-center text-sm text-text-sub" style={{ borderColor: "var(--color-border)" }}>
+        {!reviewStatus.isLoading && !reviewStatus.error && meta.status !== "ready" && (
+          <div className="reviewNotice">
             <div className="mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-2 border-primary/30 border-t-primary" />
             <p className="font-semibold text-textPrimary mb-2">
               {t("复盘报告生成中", "Generating review")}
             </p>
             <p>
               {t(
-                "后端正在生成或发布 Track B 复盘。生成完成后页面会自动切换为可查看状态。",
-                "The backend is generating or publishing the Track B review. This page will switch to the report when it is ready.",
+                "正在整理发言、投票与关键决策，完成后会自动显示报告。",
+                "The backend is preparing the review. This page will switch to the report when it is ready.",
               )}
-            </p>
-            <p className="mt-3 text-[11px] text-text-sub/60">
-              {t("轮询次数", "Polls")}: {reviewStatus.pollCount}
             </p>
           </div>
         )}
 
         {!reviewStatus.isLoading && meta.hasHtml && (
-          <div className="rounded-card overflow-hidden border bg-cardBackground" style={{ borderColor: "var(--color-border)" }}>
+          <div className="reportBody">
             <iframe
               src={htmlSrc}
               title={t("对局复盘 HTML", "Review HTML")}
               className="w-full"
-              style={{ height: "calc(100vh - 220px)", minHeight: "600px", border: "none" }}
+              onLoad={(e) => {
+                const frame = e.currentTarget;
+                // Same-origin report expands with its disclosures. Cross-origin embeds retain a scroll area.
+                const body = frame.contentDocument?.body;
+                if (!body) return;
+                const fit = () => { frame.style.height = Math.ceil(body.getBoundingClientRect().height) + 5 + "px"; };
+                const resize = new ResizeObserver(fit);
+                resize.observe(body);
+                frame.contentWindow?.addEventListener("pagehide", () => resize.disconnect(), {once:true});
+                fit();
+              }}
             />
           </div>
         )}
@@ -103,13 +101,13 @@ export default function GameReportPage() {
           <div className="rounded-card border px-4 py-6 text-sm text-text-sub" style={{ borderColor: "var(--color-border)" }}>
             <p className="mb-3">
               {t(
-                "本局只生成了 Markdown,没有 HTML 渲染。请点击右上角「下载 MD」获取。",
+                "本局只生成了 文字复盘，请点击「下载复盘」查看。",
                 "Only Markdown was generated for this game. Use the Download MD button above.",
               )}
             </p>
           </div>
         )}
-      </div>
-    </main>
+      </main>
+    </Shell>
   );
 }
