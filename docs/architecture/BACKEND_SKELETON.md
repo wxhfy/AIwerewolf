@@ -1,78 +1,29 @@
-# 后端骨架与集成契约
+# 接口与状态变更
 
-状态：AI 对局主链路已实现，更新日期为 2026-09-20。
+## 先识别访问者
 
-## 运行进程
+`GET /api/v1/me` 返回 user_id 和 kind。未配置认证的环境以随机 HttpOnly Cookie 区分访客，服务端按摘要解析身份。启用认证后主体来自认证上下文。浏览器调用需保持相同站点和 Cookie，脚本使用同一个 HTTP 客户端。新的无痕上下文应看不到原有对局。房间、直播、命令、分析和导出都检查归属。旧无主房由可信本机工具生成短期一次性绑定票，普通链接不会自动认领。
 
-| 进程或组件 | 责任 | 状态归属 |
-|---|---|---|
-| API 服务 | 校验请求、管理房间、接收命令、提供查询和 SSE | 不持有内存真相 |
-| Match Worker | 领取任务、运行游戏、调用智能体、持久化进度 | PostgreSQL lease |
-| Agent Runtime | 构造角色上下文、维护记忆、返回合法决策 | 每席位隔离 |
-| Analysis Worker | 执行 Track B/C 和可选复盘 | PostgreSQL 可重试任务 |
-| PostgreSQL | 房间、对局、任务、事件、快照、决策、记忆、发件箱 | 权威持久化状态 |
-| Redis | SSE 唤醒和可选协调 | 非权威状态 |
-| 前端 | 展示投影、提交 REST 命令、消费 SSE | 仅界面状态 |
+## 按顺序检查接口
 
-## 核心接口
+| 入口 | 成功点 | 重试或重连 |
+| --- | --- | --- |
+| POST /api/v1/tables | 保存种子、模式、初始投影，服务端绑定浏览器与主体 | 创建新局与重放动作是两种操作 |
+| POST /api/v1/tables/{id}/moves | 按 revision 校验选项后条件更新 | 同一版本同一操作返回已确认结果。不同操作 409，非法选项 422 |
+| GET /api/v1/tables/{id}/stream | 返回当前访问者的一帧 SSE 投影 | 有限响应，下一次操作后重新读取 |
+| POST /api/rooms | 持久化模型房，确认拥有者 | 只支持 AI 模式，重复创建可能得到多个房间 |
+| POST /api/rooms/{id}/prepare | 确定出场角色，写初始状态和检查点 | 同一房间并发准备返回同一局 |
+| POST /api/rooms/{id}/start | 提交可领取的对局任务 | 同一局重复启动不新增执行任务。返回成功时尚未完局 |
+| GET /api/matches/{id}/stream?table=true | 按序读取持久化快照 | 取 Last-Event-ID 和 after_seq 较大值之后的记录。先读完尾帧再结束 |
+| POST /api/v1/matches/{id}/commands | 校验调用者、指令 ID、期望序号和控制状态 | 重发原请求沿用 command_id，改变内容必须重新决定 |
+| GET /api/v1/matches/{id}/analysis | 返回任务状态、评分覆盖、版本、层级和学习标记 | 分别检查 job.status、trace_gaps、learning_status |
+| GET /api/games/{id}/reviews/status 或 /reviews/html | 前者返回可用性和审核状态，后者展示报告 | 生成延迟时查看任务重试时间。能查看报告不表示学习通过 |
 
-| 接口 | 状态 | 用途 |
-|---|---|---|
-| `GET /api/v1/health/live` | 已实现 | 进程存活检查 |
-| `GET /api/v1/health/ready` | 已实现 | PostgreSQL 和 Redis 状态 |
-| `GET /api/v1/system/capabilities` | 已实现 | 部署能力发现 |
-| `POST /api/rooms` | 已实现 | 创建 AI 房间 |
-| `POST /api/rooms/{room_id}/prepare` | 已实现 | 持久化初始对局 |
-| `POST /api/rooms/{room_id}/start` | 已实现 | 提交 Match Job |
-| `GET /api/v1/matches/{match_id}` | 已实现 | 对局状态和最新公开投影 |
-| `POST /api/v1/matches/{match_id}/commands` | 部分实现 | 暂停、恢复；取消返回 `501` |
-| `GET /api/matches/{match_id}/events` | 已实现 | 有序事件补拉 |
-| `GET /api/matches/{match_id}/stream` | 已实现 | 可恢复 SSE |
-| `GET /api/v1/matches/{match_id}/analysis` | 已实现 | 分析任务状态 |
-| `GET /api/v1/matches/{match_id}/decisions` | 已实现 | 脱敏决策轨迹 |
+## 提交与失败窗口
 
-错误统一使用 `application/problem+json`，包含稳定错误码和 `request_id`。
+1. Match Worker 通过数据库竞争领取，领取轮次递增。对局进程使用当前角色可见信息获取动作，校验后将该步的记录与记忆一起提交。写回时校验持有者、轮次及租约。快照、事件和检查点按批提交后才唤醒读者。
+2. 终局事务同时更新房间、胜负、任务、分析调度和内部 Outbox。分析进程可核对漏调度，在独立领取令牌下执行。临时故障按 retry_at 退避，达到上限后保留失败记录。配置错误需先修复原因。
+3. Kafka Relay 可选。完局和分析事件以对局分区，外部确认后才标为已发布。进程在 ACK 后退出可能造成重复投递。消费者按 event_id 去重。
+4. 快照是按权限投影得到的结果。玩家、旁观者、模型角色、离线审计工具看到的内容不同。不能把主持人原始记录直接当作 Agent 输入或离线公开资源。
 
-## 中间件
-
-| 中间件 | 当前行为 |
-|---|---|
-| 请求上下文 | 接收或生成 `X-Request-ID`，返回耗时头 |
-| 访问日志 | 记录方法、路径、状态、时延和请求编号 |
-| 安全响应头 | 防止内容嗅探、嵌套页面和不必要浏览器权限 |
-| 请求体限制 | 拒绝超过配置上限的请求 |
-| CORS | 只允许配置的来源 |
-| 限流 | Redis 固定窗口，可关闭 |
-| 身份上下文 | 开发模式匿名，生产待接 JWT/OIDC |
-
-## 持久化约束
-
-- PostgreSQL 是唯一多进程真相源。
-- 事件 `(game_id, seq)` 唯一且有序。
-- 命令使用 `command_id` 幂等。
-- 决策保存角色当时可见观察、合法动作、解析动作、模型元数据和校验结果。
-- `actor_memories` 保存角色主观记忆，不保存主持人全局状态。
-- 不要求保存模型隐藏思维链。
-
-## 智能体契约
-
-`DecisionRequest` 只包含角色可见数据、合法动作和动态记忆上下文。`HarnessResult` 返回一个校验后的动作。未来远程传输必须复用同一契约、按 `request_id` 去重，并保持角色隔离。
-
-## 明确未完成
-
-- 协作式取消和 Worker 安全中断。
-- JWT/OIDC 和角色权限。
-- Outbox Publisher 与死信队列。
-- 远程 Agent Harness 传输。
-- Prometheus/OpenTelemetry 完整输出。
-- Alembic 单一迁移机制。
-- 真人玩家命令与断线恢复。
-
-## 本地验证
-
-```bash
-python -m ruff check backend tests
-pytest -q
-python -m backend.run_demo --seed 7
-python scripts/e2e_smoke.py
-```
+[运行与故障手册](operations.md) · [验收矩阵](../../REQUIREMENTS.md) · [CI/CD](../CI_CD.md)

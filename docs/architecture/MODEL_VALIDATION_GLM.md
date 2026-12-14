@@ -1,5 +1,7 @@
 # GLM 官方与托管模型链路验证
 
+> 历史材料，保留当时的设计、计划或验证结果。当前行为与部署边界见[系统架构](README.md)。
+
 > 本文同时记录 SiliconFlow 托管的 `THUDM/GLM-4-9B-0414` 与智谱 BigModel 官方免费模型 `glm-4-flash-250414` 的真实整局验证。智谱官方 Chat Completions 地址为 `https://open.bigmodel.cn/api/paas/v4/chat/completions`。项目配置 API Root `https://open.bigmodel.cn/api/paas/v4`，客户端自动追加 `/chat/completions`。
 
 ## 验证结论

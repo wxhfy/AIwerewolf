@@ -1,144 +1,50 @@
-# AI Werewolf 当前架构
+# 月隐村系统架构
 
-本文档是系统分层、信息流和技术选型的架构速查。完整设计说明见 [`SYSTEM_AND_AGENT_DESIGN.md`](SYSTEM_AND_AGENT_DESIGN.md)，生产路线见 [`PRODUCTION_PLAN.md`](PRODUCTION_PLAN.md)，智能体框架见 [`AGENT_HARNESS_V2.md`](AGENT_HARNESS_V2.md)，角色记忆见 [`COGNITIVE_MEMORY.md`](COGNITIVE_MEMORY.md)，狼人杀策略层见 [`WEREWOLF_STRATEGY.md`](WEREWOLF_STRATEGY.md)，智谱官方与 SiliconFlow 托管 GLM 整局实测见 [`MODEL_VALIDATION_GLM.md`](MODEL_VALIDATION_GLM.md)，其他免费模型历史验证见 [`MODEL_VALIDATION_2026-09-20.md`](MODEL_VALIDATION_2026-09-20.md)。
+游戏有两种推进方式，共用牌桌和规则。快速桌由一次 HTTP 操作推进到下一个选择点，模型桌由独立进程持续推进。两者都由服务端裁定胜负。打开[离线交互图](system-architecture.html)可切换查看快速桌、模型房、复盘学习和故障接管。
 
-## 系统边界
-
-```text
-浏览器展示层
-  -> REST 命令与查询
-  -> SSE 有序状态流
-
-FastAPI 接口层
-  -> 应用服务
-  -> PostgreSQL 房间、任务、命令和查询投影
-
-Match Worker
-  -> 游戏领域引擎
-  -> 角色可见性投影
-  -> Agent Harness 与角色记忆
-  -> LLM Provider
-
-Analysis Worker
-  -> Track B 逐步评分与复盘
-  -> Track C 策略抽取和知识治理
-
-基础设施
-  -> PostgreSQL 持久化真相源
-  -> Redis 通知和可选协调
+```mermaid
+flowchart TD
+  UI[Next.js 牌桌] -->|REST| A[FastAPI 身份和命令]
+  A --> Q[快速桌服务]
+  Q --> R[规则引擎与投影]
+  A -->|准备和开局| PG[(PostgreSQL)]
+  Q -->|版本与已确认记录| PG
+  PG -->|领取任务| M[Match Worker]
+  M -->|请求角色决策| H[Agent Harness]
+  H -->|角色视角| L[模型服务]
+  M --> R
+  M -->|行动与检查点| PG
+  PG -->|快照与事件| A
+  A -->|按游标 SSE| UI
+  A --- D[(Redis 限流与通知)]
+  PG -->|赛后任务| B[Analysis Worker]
+  B -->|评分 报告 建议| PG
+  PG -->|可选 Outbox| K[Relay 与 Kafka]
+  PG -->|首次领取时冻结建议| H
 ```
 
-## 分层职责
+图中建议读取由 Match Worker 首次领取事务完成，经角色适配后进入 Harness。Redis 只作协调。Kafka 只传递外部订阅所需的事实，游戏推进不等待外部消费。生产运行使用 PostgreSQL，本机单进程演示也可选 SQLite。
 
-### 展示层
+## 状态归谁
 
-Next.js 前端只展示后端投影、提交命令和消费 SSE。前端不得推进阶段、修正规则、推断隐藏身份或组织智能体上下文。
+| 数据 | 唯一确认方 | 可恢复的副本与限制 |
+| --- | --- | --- |
+| 访客与房间归属 | API 确认主体，房间记录持有 owner_id | 浏览器保留 HttpOnly Cookie。URL 和显示用短 ID 不能授权 |
+| 动作与胜负 | 规则引擎校验，应用事务落库 | 牌桌只渲染当前视角，暂存的草稿不影响计票 |
+| 对局任务 | 数据库租约、持有者和领取轮次 | Worker 重启后从检查点和已确认决策恢复，过期持有者写回会被拒绝 |
+| 赛后结论 | 评分、报告审核、学习标记分别落库 | 记录存在不保证通过审核，历史学习标记缺失时禁止作为来源 |
+| 对外事件 | Outbox 记录和原始事件 ID | ACK 后标发布，允许重投。消费方持久化去重 |
+| 运行信号 | 各实例指标、业务结构化日志 | Prometheus 和 Loki 提供观察，Grafana 用 match_id 关联，不替代数据库 |
 
-### 应用层
+## 修改入口
 
-FastAPI 和应用服务负责房间与对局生命周期、命令幂等、任务入队、查询、错误协议和 SSE。HTTP 请求不得同步执行整场对局。
+- [前端牌桌](../../frontend/components/table/MatchBoard.tsx)统一布局、席位和回放。[快速桌](../../frontend/components/table/useTable.ts)处理版本和待同步指令，[模型桌](../../frontend/hooks/useRoomStream.ts)处理 SSE。组件可控制播放速度，不能更改游戏状态机。
+- [HTTP](../../backend/interfaces/http)解析请求、身份和视角，[应用层](../../backend/application)负责命令、房间、任务、查询和跨局快照。[引擎](../../backend/engine)与[领域适配](../../backend/domains/werewolf)确定合法动作与可见记录。
+- [持久化实现](../../backend/infrastructure/persistence)按任务、快照、终局、报告和消息拆分。[Worker](../../backend/workers)负责轮询、领取、续租和重试。旧导入路径保留兼容，新增逻辑放到对应的实现模块。
+- [角色决策、评分和学习](track-b-c.md)记录样本选择依据。[接口契约](BACKEND_SKELETON.md)描述写入顺序。[运维手册](operations.md)列出重试条件、容量约束、故障演练及迁移路径。
 
-### 领域层
+## 取舍与边界
 
-游戏领域层负责确定性状态转换、行动合法性、信息可见性、死亡结算和胜负判断。领域层不依赖 FastAPI、Redis 或前端类型。
+快桌保留种子和动作，短局可以重建。升级规则导致历史前缀改变时拒绝继续写入。模型桌外部推理有成本，恢复会重用已确认记录，提交前的外部调用仍可能重复。消息投递与业务提交解耦，参考 [Transactional Outbox](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html) 与[幂等重试](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/)。
 
-### 智能体层
-
-狼人杀适配器把 `PlayerView` 转换成 `DecisionRequest` 和合法 `ActionSpace`。角色记忆服务只消费角色可见信息，构造有限认知上下文。Agent Harness 调用模型并返回校验后的动作，不能直接修改游戏状态。
-
-### 基础设施层
-
-Repository、LLM Client、Redis 通知、数据库持久化和 Worker 属于基础设施适配器。PostgreSQL 保存唯一权威状态；Redis 不保存不可恢复的唯一数据。
-
-## 对局信息流
-
-```text
-1. 前端创建房间并准备对局。
-2. API 持久化初始玩家和 seq=0 快照。
-3. 启动接口写入 match_jobs 后立即返回。
-4. Match Worker 使用数据库 lease 领取任务。
-5. 游戏引擎推进到需要角色决策的位置。
-6. 后端裁剪 PlayerView，记忆服务更新角色主观状态。
-7. Agent Harness 执行一步决策或高影响两步反思，并处理修复和超时降级。
-8. 引擎校验并应用动作；决策在完成后立即持久化，事件、快照、Harness 轨迹和角色记忆按各自事务边界写入。
-9. SSE 从持久化投影读取并按 seq 交付前端。
-10. 对局完成后异步执行 Track B/C。
-```
-
-SSE 是交付通道，不是持久化机制。断线恢复始终从 PostgreSQL 按序列读取。
-
-Agent 决策不再等到整局结束才批量写入。正常路径按决策实时写入 `agent_decisions`，请求 ID 稳定且可幂等重放；数据库短暂失败时才进入引擎补偿缓冲，并在阶段或对局结束时重试。Worker 在阶段边界写入 `match_checkpoints`，租约过期后从最近 checkpoint 恢复，并优先重放已经持久化的决策，避免重复调用模型。
-
-## 事务发件箱
-
-Match Worker 不直接调用 Analysis Worker。对局完成事实、任务状态和 `outbox_events` 在同一事务提交。中继器随后创建可重试分析任务：提交前崩溃不会产生伪完成，提交后崩溃可以幂等重试。
-
-## 进程、线程和协程
-
-- 进程：API、Match Worker、Analysis Worker 分别部署和扩缩容。
-- 线程：单局中仅用于并行等待互不依赖的阻塞模型调用。
-- 协程：用于 HTTP、SSE、Redis 通知等网络等待。
-
-一个 Match Worker 同时拥有一局对局；对局并发通过增加 Worker 副本实现。
-
-## 当前智能体路径
-
-```text
-LocalAgentRuntime
-  -> WerewolfDecisionAdapter
-  -> ActorMemoryService
-  -> AgentHarness
-  -> LLMActionPlanner
-  -> ResolvedAction
-```
-
-当前不使用子智能体。普通决策一步，高影响决策最多两步；发言证据提取、记忆更新与检索全部由确定性服务端逻辑执行。
-
-## 技术选型
-
-| 范围 | 技术 | 决策 |
-|---|---|---|
-| 前端 | Next.js、React、TypeScript | 保留 |
-| 控制 API | Python、FastAPI、Uvicorn | 保留 |
-| 实时状态 | SSE | 已实现 |
-| 对局执行 | 独立 Python Match Worker | 已实现 |
-| 智能体运行时 | Python | 已实现 |
-| 权威数据 | PostgreSQL | 多进程环境必需 |
-| 通知协调 | Redis | 可选增强，不作真相源 |
-| 本地编排 | Docker Compose | 当前主要环境 |
-| 生产编排 | Kubernetes | 后续阶段 |
-| 数据迁移 | Alembic | 待替换启动时建表 |
-| 可观测性 | 结构化日志、OpenTelemetry | 逐步接入 |
-
-当前性能瓶颈主要是模型时延、上下文长度和数据库事务，不是 Python 本身。现阶段不引入 Go；只有独立 SSE 网关、超高吞吐事件分发或 CPU 密集模拟经过压测证明需要时，才拆出单独服务。
-
-## 数据模型基线
-
-```text
-rooms
-games
-match_jobs
-match_checkpoints
-match_commands
-game_events
-game_snapshots
-agent_decisions
-actor_memories
-agent_harness_events
-outbox_events
-track_c_post_game_jobs
-```
-
-每个事件具有唯一 `(game_id, seq)`，每个角色记忆具有唯一 `(game_id, player_id)`。
-
-## 当前限制
-
-- 真人输入、掉线重连和托管尚未开放。
-- 远程智能体传输尚未实现。
-- Outbox 独立发布和死信队列尚未完成。
-- JWT/OIDC、Alembic、Kubernetes 和 3000 QPM 正式压测尚未完成。
-
-
-模型无关 Agent 设计：见 [MODEL_NEUTRAL_AGENT.md](MODEL_NEUTRAL_AGENT.md)。
-
-跨模型兼容性评测：见 MODEL_COMPATIBILITY_EVAL.md。
+同机多进程验证覆盖竞争、失联和重启，未验证跨机主从切换、网络分区和全局配额。平台研究统计、公开人设与批准后的脱敏经验仍是共享资源。面向独立组织交付前须明确隔离策略。

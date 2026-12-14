@@ -1,22 +1,15 @@
-# 文档导航
+# 月隐村文档导航
 
-## 当前文档
+| 想做的事 | 从哪里开始 | 如何确认 |
+| --- | --- | --- |
+| 入座或旁观 | [项目首页](../README.md) · [快速桌](quick-table.md) | 走到第一夜，记下一条线索后刷新 |
+| 理解设计 | [产品说明](prd.md) · [验收矩阵](../REQUIREMENTS.md) | 分别用玩家、观众和另一访客观察同一局 |
+| 本机跑通模型房 | [部署指南](../DEPLOY.md) | 先完成无密钥演练，再选择真实供应商 |
+| 改前后端 | [架构](architecture/README.md) · [交互图](architecture/system-architecture.html) · [接口与状态](architecture/BACKEND_SKELETON.md) | 从页面动作找到对应的确认点和测试 |
+| 检查 Agent | [决策与学习](architecture/track-b-c.md) · [记忆](architecture/COGNITIVE_MEMORY.md) · [Harness](architecture/AGENT_HARNESS_V2.md) | 区分当时可见信息、最终执行动作、报告审批和策略来源 |
+| 故障定位 | [运维手册](architecture/operations.md) | 查对局 ID、队列、租约、重试与投递 |
+| 合并与交付 | [CI/CD](CI_CD.md) · [协作边界](architecture/COLLABORATION.md) · [更新记录](../CHANGELOG.md) | 对应 SHA 的验收、镜像 ID 和部署结果分开查看 |
 
-以下文档描述当前实现。发生冲突时，优先级为：代码与测试 > `architecture/BACKEND_SKELETON.md` > `architecture/README.md` > 根目录 README/需求文档。
+## 研究与历史材料
 
-| 文档 | 用途 |
-|---|---|
-| [`../README.md`](../README.md) | 项目定位、功能和运行方式 |
-| [`architecture/SYSTEM_AND_AGENT_DESIGN.md`](architecture/SYSTEM_AND_AGENT_DESIGN.md) | 整体架构、完整 Pipeline、Agent 设计理念与预期效果 |
-| [`architecture/README.md`](architecture/README.md) | V2 分层边界、技术选型、信息流和三方职责 |
-| [`architecture/BACKEND_SKELETON.md`](architecture/BACKEND_SKELETON.md) | 已实现接口、中间件、数据表和明确未实现项 |
-| [`architecture/PRODUCTION_PLAN.md`](architecture/PRODUCTION_PLAN.md) | 3000 QPM 目标与生产化阶段 |
-| [`architecture/COLLABORATION.md`](architecture/COLLABORATION.md) | 前端、后端平台、Agent 三方协作边界 |
-| [`architecture/AGENT_HARNESS_V2.md`](architecture/AGENT_HARNESS_V2.md) | 非对称信息智能体执行框架 |
-| [`architecture/COGNITIVE_MEMORY.md`](architecture/COGNITIVE_MEMORY.md) | 动态角色记忆与上下文裁剪设计 |
-| [`architecture/MODEL_VALIDATION_GLM.md`](architecture/MODEL_VALIDATION_GLM.md) | 智谱官方与 SiliconFlow 托管 GLM 的真实整局验证 |
-| [`architecture/WEREWOLF_STRATEGY.md`](architecture/WEREWOLF_STRATEGY.md) | 狼人杀发言理解、策略态势和角色目标评分设计 |
-| [`prd.md`](prd.md) | 产品需求、系统目标和验收范围 |
-| [`../DEPLOY.md`](../DEPLOY.md) | 当前部署与本地运行说明 |
-
-架构决策发生冲突时，以 `docs/architecture/README.md` 和代码中的已落地契约为准。
+[模型中立设计](architecture/MODEL_NEUTRAL_AGENT.md)、[策略笔记](architecture/WEREWOLF_STRATEGY.md)、[模型兼容评测](architecture/MODEL_COMPATIBILITY_EVAL.md)记录各自专题。[早期系统设计](architecture/SYSTEM_AND_AGENT_DESIGN.md)、[生产规划](architecture/PRODUCTION_PLAN.md)、[工程基线](architecture/上线工程基线.md)、[模型验收目标](architecture/ENGINEERING_GATES.md)、[2026 年 9 月模型验证](architecture/MODEL_VALIDATION_2026-09-20.md)、[GLM 验证记录](architecture/MODEL_VALIDATION_GLM.md)和[早期 Track B 报告](track_b_vnext_eval_report.md)保留原始背景。涉及当前实现或测试状态，以本版代码、上述操作手册和对应运行记录为准。

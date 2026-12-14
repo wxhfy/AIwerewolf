@@ -1,151 +1,126 @@
-# AI Werewolf 部署指南
+# 部署 AI 狼人杀
 
-## 1. Docker Compose
+从仓库根目录执行。首次联调推荐先跑[无密钥演练](#无密钥演练)，一次验证浏览器入口、模型桌、复盘、消息投递和监控。已有数据库先读[迁移与回滚](docs/architecture/operations.md#迁移与回滚)。
 
-依赖：Docker 24+、Docker Compose 2.20+。
+| 运行方式 | 适合验证 | 数据位置 |
+| --- | --- | --- |
+| 演练栈 | 两个 API、两组 Worker、模拟模型、Kafka、Grafana | 独立 Compose 项目和卷 |
+| 基础栈 | 真实模型、单机联调 | PostgreSQL 和 Redis 默认使用固定名称的卷 |
+| 宿主机开发 | 断点调试与前端热更新 | 复用基础栈的 PostgreSQL 和 Redis |
+| 离线回归 | 规则、测试、单局 CLI | 临时 SQLite |
 
-```bash
-cp .env.example .env
-# 配置 LLM_PROVIDER 和对应的 API Key
-docker compose up -d --build
-```
+需要 Docker Engine 24+、BuildKit 及支持 `!reset` 和 `up --wait` 的新版 Docker Compose，建议 v2.24.4+。下文用 `docker compose`，若只安装了独立版，请改用 `docker-compose`。使用 Python 脚本需 Python 3.12，宿主机运行前端建议 Node.js 22 和 npm 10+。
 
-Compose 默认服务：
+## 无密钥演练
 
-| 服务 | 作用 |
-|---|---|
-| `postgres` | 对局、任务、事件和快照的持久化真相源 |
-| `redis` | SSE 唤醒通知、协调和可选限流 |
-| `backend` | FastAPI REST/SSE 服务 |
-| `match-worker` | 独立消费任务并执行 AI 对局 |
-| `analysis-worker` | 异步执行 Track B/C 分析任务 |
-| `frontend` | Next.js 展示层 |
-| `nginx` | 统一入口和反向代理 |
-
-访问地址：
-
-- 前端：`http://localhost`
-- API：`http://localhost/api`
-- Swagger：`http://localhost/api/docs`
-- SSE：`http://localhost/api/matches/{match_id}/stream`
-
-常用命令：
+在 Bash 或 Zsh 的干净终端执行。若端口已占用，调整以下四个端口并同步修改后面的 URL。函数只在当前终端生效。
 
 ```bash
-make deploy
-make deploy-logs
-make deploy-status
-make deploy-down
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+
+moonlab() {
+  NGINX_PORT=18080 POSTGRES_PORT=15433 REDIS_PORT=16380 GRAFANA_PORT=13002 \
+  BACKEND_IMAGE=aiwerewolf-backend:exercise FRONTEND_IMAGE=aiwerewolf-frontend:exercise \
+  docker compose --env-file /dev/null -p moonexercise \
+    -f docker-compose.yml -f docker-compose.exercise.yml \
+    -f docker-compose.observability.yml "$@"
+}
+
+moonlab config --quiet
+moonlab build backend frontend
+moonlab up -d --wait --wait-timeout 300 --scale backend=2 \
+  --scale match-worker=2 --scale analysis-worker=2 --scale kafka-relay=2
+moonlab ps -a
+.venv/bin/python -m scripts.compose_smoke --port 18080 --grafana-port 13002 --expected-apis 2
 ```
 
-## 2. 本地开发
+- 游戏入口为 [127.0.0.1:18080](http://127.0.0.1:18080)，[月隐村 · 对局与服务](http://127.0.0.1:13002/d/moon-village) 支持按对局 ID 查看事件。手动进入模型房间时请在设置中选择「跟随服务端」，避免浏览器保存的显式模型覆盖演练配置。端口仅绑定回环地址。Grafana 允许匿名只读访问。
+- `--env-file /dev/null` 跳过项目的环境文件，仍会继承 shell 导出的变量。演练覆盖文件固定使用测试环境、内置模拟模型、无外部模型密钥、容器内数据库和 Redis。不要和真实环境混用项目名。演练数据卷为 `moonexercise_exercise_pg`、`moonexercise_exercise_redis`，监控与消息卷也跟随项目名。
+- `migrate` 和 `topic-init` 成功时应为 `Exited (0)`。其余服务看健康状态。脚本检查一次并发开局、SSE 断线续接、终局、评分覆盖和 HTML 报告，再查 Grafana 两个采集目标及两条不同消息的 ACK。可用 `trace_gaps=0`、`collectors=2`、`broker_acks=2` 辅助定位。**脚本会写入新局**，连续执行多次可能触发开局限流。
+- 只需游戏时，从函数中移除 `-f docker-compose.observability.yml`，同时从启动命令移除 `--scale kafka-relay=2`，脚本只传 `--port 18080`。需要国内构建镜像源时可在函数的 `"$@"` 前加 `-f docker-compose.mirror.yml`。从启动到结束保持同一组文件。
+- [故障注入、持久化与跨进程测试](docs/architecture/operations.md#演练与验收)完成后执行 `moonlab down`，保留数据卷。不要加 `-v`。
 
-依赖：Python 3.12+、Node.js 20+、npm 10+。
+## 基础栈与真实模型
 
 ```bash
-python -m venv .venv
-pip install -r requirements.txt
-cp .env.example .env
-docker compose up -d postgres redis
+test -e .env || (umask 077 && cp .env.example .env)
+# 此处先在本机编辑 .env
+docker compose --env-file .env config --quiet
+docker compose --env-file .env build backend frontend
+docker compose --env-file .env up -d --wait --wait-timeout 300
+docker compose --env-file .env ps -a
 ```
 
-在 `.env` 中配置本地服务：
+1. 在 `.env` 设置 `LLM_PROVIDER` 和对应模型、密钥。以硅基流动为例，填写 `siliconflow`、`SILICONFLOW_MODEL`、`SILICONFLOW_API_KEY`。模型权限、免费额度与速率以供应商账户为准。单模型测试请清空额外的 `MODEL_POOL` 配置。保留 `AIWEREWOLF_STRICT_MODE=true`、`ALLOW_FALLBACK=false`。不要把密钥放进前端、Git、日志或截图。避免对真实配置运行不带 `--quiet` 的 `config`。
+2. `POSTGRES_*` 决定新卷首次初始化。修改用户名、密码或数据库名时，同步修改 `COMPOSE_DATABASE_URL`，其中主机为 `postgres:5432`。Redis 使用 `COMPOSE_REDIS_URL`，主机为 `redis:6379`。已有卷不会随环境变量重建账户。基础栈默认使用 `werewolf-pg-data` 和 `werewolf-redis-data`，多套基础栈须另外设置 `PG_VOLUME`、`REDIS_VOLUME` 和端口，仅改项目名可能仍指向同一卷。
+3. 选用原始配置时，可用 `make deploy`、`make deploy-status`、`make deploy-logs`、`make deploy-down`。若基础栈也要启用监控，在所有 Compose 命令的子命令前加 `-f docker-compose.yml -f docker-compose.observability.yml`，Grafana 默认端口 3002。真实环境不要加载 exercise 文件。
 
-```env
-DATABASE_URL=postgresql+psycopg2://werewolf:werewolf_dev_password@127.0.0.1:5433/werewolf
-REDIS_URL=redis://127.0.0.1:6380/0
-```
-
-分别启动四个进程：
+默认入口 [游戏](http://127.0.0.1/) 与 [OpenAPI JSON](http://127.0.0.1/api/openapi.json) 由 Nginx 统一代理。也可访问 `/api/docs` 的 Swagger 页面。若页面找不到根路径的规范文件，直接读取上面的 JSON 或在宿主机开发时访问 FastAPI 的 `/docs`。
 
 ```bash
-# 终端 1：REST/SSE API
-make dev
+curl -fsS http://127.0.0.1/api/v1/health/live
+curl -fsS http://127.0.0.1/api/v1/health/ready
+curl -fsS http://127.0.0.1/api/health
+curl -fsS http://127.0.0.1/api/v1/system/capabilities
+```
 
-# 终端 2：AI 对局执行器
+健康接口只报告服务、数据库、Redis 和配置情况。要确认真实推理，请在模型房间选择「跟随服务端」，完成一局并核对决策、复盘与供应商用量。本地快桌使用本地策略，不消耗模型额度。启用认证后，除健康端点外的 API 需提供有效身份。
+
+本机开发默认关闭认证。生产模式启动检查要求 PostgreSQL、真实模型、严格模式、禁用测试模型、`AUTH_MODE=static_token` 和非空的 `AUTH_TOKENS`。这些检查不能替代完整的身份系统。
+
+## 宿主机开发
+
+沿用上面的 Python 环境和本机 `.env`。先停止同库的容器 API 和 Worker。用 `docker compose up -d --wait postgres redis` 单独启动依赖。默认数据库账户对应以下本机地址，改过端口或凭据时需同步调整。每个后端终端先设置以下变量，使配置在模块导入前可见。
+
+```bash
+source .venv/bin/activate
+export DATABASE_URL=postgresql+psycopg2://werewolf:werewolf_dev_password@127.0.0.1:5433/werewolf
+export REDIS_URL=redis://127.0.0.1:6380/0
+```
+
+分别在四个终端启动以下进程。
+
+```bash
+# API，默认端口 8000
+python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000 --reload
+
+# 模型对局
 python -m backend.workers.match_worker
 
-# 终端 3：异步分析执行器
+# 复盘与学习
 python -m backend.workers.analysis_worker
 
-# 终端 4：前端
-cd frontend
-npm install --legacy-peer-deps
-npm run dev
+# 前端，默认端口 3001
+cd frontend && npm ci --legacy-peer-deps && npm run dev
 ```
 
-后端地址为 `http://localhost:8000`，前端地址为 `http://localhost:3001`。
-SQLite 仅用于测试或单进程临时演示；API 与 Worker 分进程运行时必须使用 PostgreSQL。
+前端默认代理到 `http://127.0.0.1:8000`，自定义地址时在启动 Next.js 前设置 `BACKEND_ORIGIN`。若选择容器热更新，先构建基础栈镜像，再执行 `docker compose --profile dev up -d redis dev-backend dev-match-worker dev-analysis-worker dev-frontend`，显式列出服务可避免普通 Worker 同时消费。结束时用 `docker compose --profile dev down`。
 
-## 3. Agent Harness 运行方式
+## 离线回归
 
-当前 Agent Harness 内嵌于 Match Worker，不暴露独立 HTTP 服务。每次决策的调用边界是：
-
-```text
-Match Worker
-  -> Harness Runtime
-  -> Werewolf Decision Adapter
-  -> Actor Memory Service
-  -> LLM Client
-  -> Decision Validation
-  -> Deterministic Game Engine
-```
-
-这一边界允许未来把 Harness 替换成独立服务，但当前不维护空实现或 `501` 占位接口。
-模型只能接收后端状态机裁剪后的 `PlayerView`，不能直接读取数据库或主持人全局状态。
-角色记忆参数由 `configs/cognitive_memory.yaml` 控制，并持久化在 `actor_memories` 表中。
-
-## 4. 健康检查
-
-Docker Compose 统一入口：
+在仓库根目录执行。以下子 shell 使用独立目录，避免命中开发库。测试数据仅供本地检查。
 
 ```bash
-curl http://localhost/api/v1/health/live
-curl http://localhost/api/v1/health/ready
-curl http://localhost/api/v1/system/capabilities
+(
+  set -e
+  source .venv/bin/activate
+  tempdir=$(mktemp -d)
+  export AIWEREWOLF_SKIP_DOTENV=true DATABASE_URL='' REDIS_URL='' AIWEREWOLF_SQLITE_PATH="$tempdir/game.db"
+  export APP_ENV=test AUTH_MODE=disabled LLM_PROVIDER=fake MODEL_POOL=fake:fake-llm _TEST_ALLOW_FAKE_LLM=true
+  export STRATEGY_EMBEDDING_PROVIDER=hashing STRATEGY_RERANK_PROVIDER=off
+  export AIWEREWOLF_STRICT_MODE=true ALLOW_FALLBACK=false
+  python -m pytest tests -q
+  python -m backend.run_demo --provider fake --seed 7
+  python scripts/e2e_smoke.py
+)
+(cd frontend && npm ci --legacy-peer-deps && npm run lint && npm run build)
 ```
 
-本地直接启动 FastAPI：
+需要本地 Track B 数据集的用例可设置 `RUN_EXTERNAL_DATA_TESTS=true`。如需检查格式，先在虚拟环境安装 Ruff 再运行 `make lint`。涉及服务恢复的变更还应执行 PostgreSQL 演练，SQLite 仅供单进程开发与测试。
 
-```bash
-curl http://localhost:8000/api/v1/health/live
-curl http://localhost:8000/api/v1/health/ready
-curl http://localhost:8000/api/v1/system/capabilities
-```
+## 运行边界
 
-Match Worker 通过日志、任务 heartbeat 和 lease 判断健康状态，不监听 HTTP 端口。
+该部署覆盖单机开发与多进程演练。公网部署还需要可信入口和 TLS、用户认证与授权、密钥管理、可回滚的数据库版本管理、备份恢复验证、跨节点高可用、告警投递及包含 SSE 和模型配额的容量测试。当前部署不能证明公司其他服务的可靠性或 3000 QPM 容量。详见[运维手册](docs/architecture/operations.md)与[生产规划](docs/architecture/PRODUCTION_PLAN.md)。
 
-## 5. 数据库初始化
-
-启动时 SQLAlchemy 会在 advisory lock 保护下完成 bootstrap schema 创建，避免 API 与 Worker
-并发启动时产生 DDL 竞争。正式生产环境仍需迁移到 Alembic，并通过单独的 migration job
-执行升级。
-
-## 6. 验证
-
-```bash
-python -m ruff check backend tests scripts
-pytest -q
-python -m backend.run_demo --seed 7
-python scripts/e2e_smoke.py
-cd frontend && npm run lint && npm run build
-```
-
-依赖本地 Track B 数据集或生成产物的测试默认跳过；需要运行时设置：
-
-```bash
-RUN_EXTERNAL_DATA_TESTS=true pytest -q
-```
-
-## 7. 生产部署边界
-
-当前 Compose 用于开发、联调和单机验收。生产上线前仍需完成：
-
-- JWT/OIDC 与 RBAC。
-- Alembic 单一迁移机制。
-- Outbox Publisher、重试与死信队列。
-- Prometheus/OpenTelemetry 完整接入。
-- Kubernetes/Helm、HPA、PDB 和资源限额。
-- 3000 QPM、SSE 并发与 LLM 配额联合压测。
-
-生产路线见 [`docs/architecture/PRODUCTION_PLAN.md`](docs/architecture/PRODUCTION_PLAN.md)。
+镜像发布、生产环境变量、主机校验和手动部署见 [GitHub CI/CD](docs/CI_CD.md)。日常开发无需配置部署权限。
