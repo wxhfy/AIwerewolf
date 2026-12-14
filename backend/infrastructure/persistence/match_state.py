@@ -12,14 +12,15 @@ from backend.db.models import MatchCheckpoint
 from backend.db.models import MatchJob
 from backend.db.models import Player
 from backend.db.models import Vote
+from backend.db.transactions import write_transaction
 from backend.engine.models import Alignment
 from backend.engine.models import DecisionAudit
 from backend.engine.models import GameState
 from backend.engine.models import Role
 from backend.infrastructure.persistence.common import _WOLF_ROLES
 from backend.infrastructure.persistence.common import _clean
-from backend.infrastructure.persistence.common import _comparable_utc
 from backend.infrastructure.persistence.common import _now
+from backend.infrastructure.persistence.match_lease import MatchLease
 
 
 def _ensure_agent_version(
@@ -136,31 +137,33 @@ def set_game_status(game_id: str, status: str) -> None:
         db.close()
 
 
-def save_event(game_id: str, seq: int, event: GameEvent) -> None:
-    db = SessionLocal()
-    try:
-        existing = db.query(GameEvent).filter(GameEvent.game_id == game_id, GameEvent.seq == seq).first()
-        if existing is not None:
-            return
-        payload = _clean(event.payload) if isinstance(event.payload, dict) else {}
-        db.add(
-            GameEvent(
-                id=event.id,
-                game_id=game_id,
-                seq=seq,
-                ts=float(event.ts or 0.0),
-                day=event.day,
-                phase=event.phase.value if hasattr(event.phase, "value") else str(event.phase),
-                event_type=event.type.value if hasattr(event.type, "value") else str(event.type),
-                actor_id=payload.get("actor_id") or payload.get("player_id") or payload.get("voter_id"),
-                target_id=payload.get("target_id"),
-                visibility=event.visibility,
-                content=payload,
-            )
+def _add_event(db, game_id: str, seq: int, event: dict) -> None:
+    payload = _clean(event.get("payload") or {})
+    target = payload.get("target")
+    db.add(
+        GameEvent(
+            id=event["id"],
+            game_id=game_id,
+            seq=seq,
+            ts=float(event.get("ts") or 0.0),
+            day=event["day"],
+            phase=event["phase"],
+            event_type=event["type"],
+            actor_id=payload.get("actor_id")
+            or payload.get("player_id")
+            or payload.get("voter_id")
+            or payload.get("hunter_id"),
+            target_id=payload.get("target_id") or (target.get("id") if isinstance(target, dict) else None),
+            visibility=event["visibility"],
+            content=payload,
         )
-        db.commit()
-    finally:
-        db.close()
+    )
+
+
+def save_event(game_id: str, seq: int, event) -> None:
+    with SessionLocal.begin() as db:
+        if not db.query(GameEvent.id).filter_by(game_id=game_id, seq=seq).first():
+            _add_event(db, game_id, seq, event.to_dict())
 
 
 def save_decisions_batch(decisions: list[dict]) -> int:
@@ -174,62 +177,62 @@ def save_decisions_batch(decisions: list[dict]) -> int:
     """
     if not decisions:
         return 0
-    db = SessionLocal()
-    try:
-        decision_ids = [str(d.get("id")) for d in decisions if d.get("id")]
-        existing_ids = {row[0] for row in db.query(AgentDecision.id).filter(AgentDecision.id.in_(decision_ids)).all()}
-        request_ids = [str(d.get("request_id")) for d in decisions if d.get("request_id")]
-        existing_request_ids = {
-            (rid, (parsed or {}).get("action_type"))
-            for rid, parsed in db.query(AgentDecision.request_id, AgentDecision.parsed_action).filter(
-                AgentDecision.request_id.in_(request_ids)
+    with SessionLocal.begin() as db:
+        return persist_decisions(db, decisions)
+
+
+def persist_decisions(db, decisions: list[dict]) -> int:
+    decision_ids = [str(d.get("id")) for d in decisions if d.get("id")]
+    existing_ids = {row[0] for row in db.query(AgentDecision.id).filter(AgentDecision.id.in_(decision_ids)).all()}
+    request_ids = [str(d.get("request_id")) for d in decisions if d.get("request_id")]
+    existing_request_ids = {
+        (rid, (parsed or {}).get("action_type"))
+        for rid, parsed in db.query(AgentDecision.request_id, AgentDecision.parsed_action).filter(
+            AgentDecision.request_id.in_(request_ids)
+        )
+    }
+    rows = []
+    for d in decisions:
+        decision_id = str(d.get("id") or "")
+        request_id = str(d.get("request_id") or "")
+        if (decision_id and decision_id in existing_ids) or (
+            request_id and (request_id, (d.get("parsed_action") or {}).get("action_type")) in existing_request_ids
+        ):
+            continue
+        rows.append(
+            AgentDecision(
+                id=decision_id or None,
+                request_id=request_id or None,
+                game_id=d["game_id"],
+                player_id=d["player_id"],
+                day=d.get("day", 0),
+                phase=str(d.get("phase", "")),
+                observation=d.get("observation", {}),
+                legal_actions=d.get("legal_actions", []),
+                prompt_version=str(d.get("prompt_version", "v1") or "v1"),
+                raw_output=str(d.get("raw_output", "") or ""),
+                parsed_action=d.get("parsed_action", {}),
+                is_valid=bool(d.get("is_valid", True)),
+                error_type=d.get("error_type"),
+                latency_ms=d.get("latency_ms"),
+                prompt_tokens=d.get("prompt_tokens"),
+                completion_tokens=d.get("completion_tokens"),
+                candidate_actions=d.get("candidate_actions", []),
+                visible_facts=d.get("visible_facts", []),
+                confidence=d.get("confidence"),
+                prompt_hash=d.get("prompt_hash"),
+                cost_usd=d.get("cost_usd"),
+                model_name=d.get("model_name"),
+                provider=d.get("provider"),
+                decision_metadata={
+                    **(d.get("metadata", {}) if isinstance(d.get("metadata"), dict) else {}),
+                    "fallback": d.get("fallback_used", False),
+                    "fallback_reason": d.get("fallback_reason"),
+                },
             )
-        }
-        rows = []
-        for d in decisions:
-            decision_id = str(d.get("id") or "")
-            request_id = str(d.get("request_id") or "")
-            if (decision_id and decision_id in existing_ids) or (
-                request_id and (request_id, (d.get("parsed_action") or {}).get("action_type")) in existing_request_ids
-            ):
-                continue
-            rows.append(
-                AgentDecision(
-                    id=decision_id or None,
-                    request_id=request_id or None,
-                    game_id=d["game_id"],
-                    player_id=d["player_id"],
-                    day=d.get("day", 0),
-                    phase=str(d.get("phase", "")),
-                    observation=d.get("observation", {}),
-                    legal_actions=d.get("legal_actions", []),
-                    prompt_version=str(d.get("prompt_version", "v1") or "v1"),
-                    raw_output=str(d.get("raw_output", "") or ""),
-                    parsed_action=d.get("parsed_action", {}),
-                    is_valid=bool(d.get("is_valid", True)),
-                    error_type=d.get("error_type"),
-                    latency_ms=d.get("latency_ms"),
-                    prompt_tokens=d.get("prompt_tokens"),
-                    completion_tokens=d.get("completion_tokens"),
-                    candidate_actions=d.get("candidate_actions", []),
-                    visible_facts=d.get("visible_facts", []),
-                    confidence=d.get("confidence"),
-                    prompt_hash=d.get("prompt_hash"),
-                    cost_usd=d.get("cost_usd"),
-                    model_name=d.get("model_name"),
-                    provider=d.get("provider"),
-                    decision_metadata={
-                        **(d.get("metadata", {}) if isinstance(d.get("metadata"), dict) else {}),
-                        "fallback": d.get("fallback_used", False),
-                        "fallback_reason": d.get("fallback_reason"),
-                    },
-                )
-            )
-        db.bulk_save_objects(rows)
-        db.commit()
-        return len(rows)
-    finally:
-        db.close()
+        )
+    db.bulk_save_objects(rows)
+    return len(rows)
 
 
 def save_decision(
@@ -321,6 +324,7 @@ def save_snapshot_and_checkpoint(
     *,
     job_id: str | None,
     worker_id: str | None = None,
+    attempt: int | None = None,
     seq: int,
     day: int,
     phase: str,
@@ -329,21 +333,16 @@ def save_snapshot_and_checkpoint(
     cursor: dict[str, Any] | None = None,
 ) -> None:
     """Persist the read model and recovery cursor under one database commit."""
-    db = SessionLocal()
-    try:
+    with write_transaction(SessionLocal) as db:
         job = None
-        if job_id:
-            job = (
-                db.query(MatchJob).filter(MatchJob.id == job_id, MatchJob.game_id == game_id).with_for_update().first()
-            )
-            if worker_id and (
-                not job
-                or job.worker_id != worker_id
-                or job.status != "running"
-                or not job.lease_expires_at
-                or _comparable_utc(job.lease_expires_at) <= _now()
-            ):
-                raise RuntimeError("Checkpoint lease no longer owned")
+        if job_id and worker_id:
+            job = MatchLease(job_id, worker_id, attempt).lock(db, game_id)
+            if seq < (job.checkpoint_seq or 0):
+                raise RuntimeError("Cannot rewind a live checkpoint")
+            if seq and seq != job.checkpoint_seq:
+                _add_event(db, game_id, seq, truth["events"][-1])
+        elif job_id:
+            job = db.query(MatchJob).filter_by(id=job_id, game_id=game_id).with_for_update().first()
         snapshot = db.query(GameSnapshot).filter(GameSnapshot.game_id == game_id, GameSnapshot.seq == seq).first()
         if snapshot is None:
             snapshot = GameSnapshot(game_id=game_id, seq=seq)
@@ -367,9 +366,6 @@ def save_snapshot_and_checkpoint(
         checkpoint.cursor = _clean(cursor or {})
         if job is not None:
             job.checkpoint_seq = int(seq)
-        db.commit()
-    finally:
-        db.close()
 
 
 def save_match_checkpoint(
@@ -486,7 +482,7 @@ def recovery_decisions(game_id: str) -> dict[str, list[DecisionAudit]]:
         return by_request
 
 
-def _persist_finished_game(db, state: GameState) -> Game | None:
+def _persist_finished_game(db, state: GameState, *, append_only: bool = False) -> Game | None:
     """Write authoritative final facts using the caller's transaction."""
     game = db.query(Game).filter(Game.id == state.id).first()
     if game is None:
@@ -503,62 +499,34 @@ def _persist_finished_game(db, state: GameState) -> Game | None:
             player.is_alive = player_state.alive
             player.death_day = player_state.death_day
             player.death_reason = player_state.death_reason
+            player.agent_type = player_state.agent_type
+            player.model_name = player_state.model_name or player.model_name
 
-    # Idempotent bulk-save of events: clear and re-insert at the terminal boundary.
-    db.query(GameEvent).filter(GameEvent.game_id == state.id).delete()
-    for index, event in enumerate(state.events, start=1):
-        seq = event.seq or index
-        payload = _clean(event.payload) if isinstance(event.payload, dict) else {}
-        phase = event.phase.value if hasattr(event.phase, "value") else str(event.phase)
-        event_type = event.type.value if hasattr(event.type, "value") else str(event.type)
-        db.add(
-            GameEvent(
-                id=event.id,
-                game_id=state.id,
-                seq=seq,
-                ts=float(event.ts or 0.0),
-                day=event.day,
-                phase=phase,
-                event_type=event_type,
-                actor_id=payload.get("actor_id") or payload.get("voter_id") or payload.get("hunter_id"),
-                target_id=payload.get("target_id") or (payload.get("target") or {}).get("id")
-                if isinstance(payload.get("target"), dict)
-                else payload.get("target_id"),
-                visibility=event.visibility,
-                content=payload,
+    if append_only:
+        # The worker has already committed each action together with its trace. Re-inserting
+        # those rows at game end changes audit timestamps and can invalidate downstream links.
+        decisions = {d for (d,) in db.query(AgentDecision.id).filter_by(game_id=state.id)}
+        if decisions != {r.id for r in state.decision_records} or len(decisions) != len(state.decision_records):
+            raise RuntimeError("Decision history diverged before completion")
+        published = list(db.query(GameEvent.seq, GameEvent.id).filter_by(game_id=state.id).order_by(GameEvent.seq))
+        if published != [(e.seq, e.id) for e in state.events[: len(published)]]:
+            raise RuntimeError("Published events diverged before completion")
+        remaining = state.events[len(published) :]
+    else:
+        # Offline imports and simulation callers may provide the entire game in one write.
+        db.query(GameEvent).filter_by(game_id=state.id).delete()
+        db.query(AgentDecision).filter_by(game_id=state.id).delete()
+        remaining = state.events
+        if state.decision_records:
+            persist_decisions(
+                db,
+                [
+                    _clean({**vars(record), "request_id": (record.metadata or {}).get("harness_request_id")})
+                    for record in state.decision_records
+                ],
             )
-        )
-
-    db.query(AgentDecision).filter(AgentDecision.game_id == state.id).delete()
-    for record in state.decision_records:
-        db.add(
-            AgentDecision(
-                id=record.id,
-                request_id=(getattr(record, "metadata", None) or {}).get("harness_request_id"),
-                game_id=state.id,
-                player_id=record.player_id,
-                day=record.day,
-                phase=str(record.phase),
-                observation=_clean(record.observation) if isinstance(record.observation, dict) else {},
-                legal_actions=list(record.legal_actions or []),
-                prompt_version=record.prompt_version or "v1",
-                raw_output=_clean(record.raw_output or ""),
-                parsed_action=_clean(record.parsed_action) if isinstance(record.parsed_action, dict) else {},
-                is_valid=bool(record.is_valid),
-                error_type=record.error_type,
-                latency_ms=record.latency_ms,
-                prompt_tokens=record.prompt_tokens,
-                completion_tokens=record.completion_tokens,
-                candidate_actions=_clean(getattr(record, "candidate_actions", None) or []),
-                visible_facts=_clean(getattr(record, "visible_facts", None) or []),
-                confidence=getattr(record, "confidence", None),
-                prompt_hash=getattr(record, "prompt_hash", None),
-                cost_usd=getattr(record, "cost_usd", None),
-                model_name=getattr(record, "model_name", None),
-                provider=getattr(record, "provider", None),
-                decision_metadata=_clean(getattr(record, "metadata", None) or {}),
-            )
-        )
+    for index, event in enumerate(remaining, start=1):
+        _add_event(db, state.id, event.seq or index, event.to_dict())
 
     db.query(Vote).filter(Vote.game_id == state.id).delete()
     for day, voted in state.vote_history.items():
@@ -566,20 +534,15 @@ def _persist_finished_game(db, state: GameState) -> Game | None:
             db.add(Vote(game_id=state.id, day=int(day), voter_id=voter_id, target_id=target_id))
 
     # Keep the ordered snapshot history and upsert the final authoritative state.
-    try:
-        truth = _clean(state.snapshot(show_private=True))
-        public = _clean(state.snapshot(show_private=False))
-        final_seq = int(truth.get("seq") or len(state.events))
-        snapshot = (
-            db.query(GameSnapshot).filter(GameSnapshot.game_id == state.id, GameSnapshot.seq == final_seq).first()
-        )
-        if snapshot is None:
-            snapshot = GameSnapshot(game_id=state.id, seq=final_seq)
-            db.add(snapshot)
-        snapshot.day = state.day
-        snapshot.phase = state.phase.value
-        snapshot.truth_state = truth
-        snapshot.public_state = public
-    except Exception:
-        pass
+    truth = _clean(state.snapshot(show_private=True))
+    public = _clean(state.snapshot(show_private=False))
+    final_seq = int(truth.get("seq") or len(state.events))
+    snapshot = db.query(GameSnapshot).filter(GameSnapshot.game_id == state.id, GameSnapshot.seq == final_seq).first()
+    if snapshot is None:
+        snapshot = GameSnapshot(game_id=state.id, seq=final_seq)
+        db.add(snapshot)
+    snapshot.day = state.day
+    snapshot.phase = state.phase.value
+    snapshot.truth_state = truth
+    snapshot.public_state = public
     return game

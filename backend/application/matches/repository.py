@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
+from threading import Event
+from threading import Thread
+from time import monotonic
 from typing import Any
 
 from sqlalchemy import or_
+from sqlalchemy.exc import SQLAlchemyError
 
 from backend.application.matches.recall import snapshot_advice
 from backend.core.config import _bool_env
@@ -18,6 +23,7 @@ from backend.db.models import Game
 from backend.db.models import GameRoom
 from backend.db.models import MatchCheckpoint
 from backend.db.models import MatchJob
+from backend.db.transactions import write_transaction
 
 
 def _now() -> datetime:
@@ -37,7 +43,7 @@ class MatchJobRepository:
     """PostgreSQL-backed queue with row locking and worker leases."""
 
     def prepare(self, *, game_id: str, room_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        with SessionLocal.begin() as db:
+        with write_transaction(SessionLocal) as db:
             row = db.query(MatchJob).filter(MatchJob.game_id == game_id).first()
             if row is None:
                 row = MatchJob(game_id=game_id, room_id=room_id, payload=payload, status="prepared")
@@ -58,7 +64,7 @@ class MatchJobRepository:
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         configured_max_attempts = max(1, int(os.getenv("MATCH_MAX_ATTEMPTS", "3")))
-        with SessionLocal.begin() as db:
+        with write_transaction(SessionLocal) as db:
             row = db.query(MatchJob).filter(MatchJob.game_id == game_id).with_for_update().first()
             if row is None:
                 if payload is None:
@@ -108,8 +114,8 @@ class MatchJobRepository:
         game_id: str | None = None,
         lease_seconds: int = 600,
     ) -> ClaimedMatchJob | None:
-        now = _now()
-        with SessionLocal.begin() as db:
+        with write_transaction(SessionLocal) as db:
+            now = _now()
             query = db.query(MatchJob).filter(
                 MatchJob.status == "queued",
                 MatchJob.control_state == "running",
@@ -153,16 +159,17 @@ class MatchJobRepository:
         *,
         lease_seconds: int = 600,
         checkpoint_seq: int | None = None,
+        attempt: int | None = None,
     ) -> str:
-        now = _now()
-        with SessionLocal.begin() as db:
+        with write_transaction(SessionLocal) as db:
             row = (
                 db.query(MatchJob)
                 .filter(MatchJob.id == job_id, MatchJob.worker_id == worker_id, MatchJob.status == "running")
                 .with_for_update()
                 .first()
             )
-            if row is None:
+            now = _now()
+            if row is None or (attempt is not None and row.attempts != attempt):
                 raise RuntimeError(f"Worker {worker_id} no longer owns job {job_id}")
             if row.lease_expires_at is None or row.lease_expires_at.replace(tzinfo=timezone.utc) <= now:
                 raise RuntimeError(f"Worker {worker_id} lease expired for job {job_id}")
@@ -175,15 +182,49 @@ class MatchJobRepository:
             mark_alive()
             return str(row.control_state)
 
-    def fail(self, job_id: str, worker_id: str, error: str, *, retryable: bool = True) -> None:
-        with SessionLocal.begin() as db:
+    @contextmanager
+    def keep_alive(self, job: ClaimedMatchJob, worker_id: str, *, lease_seconds: int, turn_seconds: float):
+        """Renew short leases during a bounded model turn, never indefinitely for a stuck runner."""
+        interval = min(lease_seconds / 3, 30)
+        stop = Event()
+        last_progress = monotonic()
+
+        def progress():
+            nonlocal last_progress
+            last_progress = monotonic()
+
+        def renew():
+            while not stop.wait(interval):
+                idle = monotonic() - last_progress
+                if idle < interval or idle > turn_seconds:
+                    continue
+                try:
+                    self.heartbeat(job.id, worker_id, lease_seconds=lease_seconds, attempt=job.attempts)
+                except SQLAlchemyError:
+                    # Writes still need their own row-lock and lease confirmation.
+                    continue
+                except RuntimeError:
+                    return
+
+        thread = Thread(target=renew, name="match-heartbeat", daemon=True)
+        thread.start()
+        try:
+            yield progress
+        finally:
+            stop.set()
+            thread.join(timeout=1)
+
+    def fail(
+        self, job_id: str, worker_id: str, error: str, *, retryable: bool = True, attempt: int | None = None
+    ) -> None:
+        with write_transaction(SessionLocal) as db:
             row = (
                 db.query(MatchJob)
                 .filter(MatchJob.id == job_id, MatchJob.worker_id == worker_id, MatchJob.status == "running")
                 .with_for_update()
                 .first()
             )
-            if row is None:
+            if row is None or (attempt is not None and row.attempts != attempt):
                 return
             checkpoint = db.query(MatchCheckpoint).filter(MatchCheckpoint.game_id == row.game_id).first()
             recoverable = retryable and checkpoint is not None and int(row.attempts or 0) < int(row.max_attempts or 1)
@@ -209,7 +250,7 @@ class MatchJobRepository:
     def set_control_state(self, game_id: str, state: str) -> dict[str, Any]:
         if state not in {"running", "paused"}:
             raise ValueError(f"Unsupported control state: {state}")
-        with SessionLocal.begin() as db:
+        with write_transaction(SessionLocal) as db:
             row = db.query(MatchJob).filter(MatchJob.game_id == game_id).with_for_update().first()
             if row is None:
                 raise KeyError(game_id)
@@ -243,7 +284,7 @@ class MatchJobRepository:
 
     def fail_expired_leases(self) -> int:
         now = _now()
-        with SessionLocal.begin() as db:
+        with write_transaction(SessionLocal) as db:
             rows = (
                 db.query(MatchJob)
                 .filter(

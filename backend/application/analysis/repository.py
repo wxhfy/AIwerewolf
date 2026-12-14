@@ -13,6 +13,7 @@ from backend.db.models import Game
 from backend.db.models import PublishedReview
 from backend.db.models import StrategyKnowledgeDoc
 from backend.db.models import TrackCPostGameJob
+from backend.db.transactions import write_transaction
 from backend.infrastructure.persistence.reviews import trace_gaps
 
 CURRENT_VERSION = "per-step-v2"
@@ -284,7 +285,7 @@ class AnalysisRepository:
             return self._strategy_to_dict(row) if row else None
 
     def retry(self, game_id: str, *, actor_id: str) -> dict[str, Any] | None:
-        with SessionLocal() as db:
+        with write_transaction(SessionLocal) as db:
             game = db.query(Game).filter(Game.id == game_id).with_for_update().first()
             if game is None or game.status != "finished":
                 return None
@@ -308,7 +309,6 @@ class AnalysisRepository:
                 "learning_status": "pending",
                 "retry_requested_by": actor_id,
             }
-            db.commit()
             return {"match_id": game_id, "status": "pending", "requested_by": actor_id}
 
     @staticmethod

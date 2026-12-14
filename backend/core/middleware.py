@@ -140,7 +140,13 @@ class RedisRateLimitMiddleware(BaseHTTPMiddleware):
                         from backend.infrastructure.messaging.match_notifications import redis_client
 
                         self._client = redis_client(self.redis_url)
-                    return await asyncio.to_thread(self._consume, key)
+                    shared = await asyncio.to_thread(self._consume, key)
+                    if self._bucket == bucket and local_key == key:
+                        # Never forget usage observed on other instances during a Redis restart.
+                        # A late reply must not lower a newer observation or leak into the next window.
+                        self._local[key] = max(self._local[key], shared)
+                        return max(count, shared)
+                    return shared
                 except Exception:
                     self._retry_at = time.monotonic() + 2
             telemetry.degraded.labels("rate_limit").inc()

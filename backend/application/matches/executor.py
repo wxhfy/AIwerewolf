@@ -7,6 +7,7 @@ from typing import Any
 
 from backend.application.agents.runtime import AgentRuntime
 from backend.application.agents.runtime import LocalAgentRuntime
+from backend.application.matches.decisions import MatchDecisionWriter
 from backend.application.matches.repository import ClaimedMatchJob
 from backend.application.matches.repository import MatchJobRepository
 from backend.application.matches.spec import MatchExecutionSpec
@@ -19,6 +20,7 @@ from backend.engine.models import GameState
 from backend.engine.models import Player
 from backend.infrastructure.messaging.match_notifications import match_notifications
 from backend.infrastructure.persistence.completion import complete_match_transaction
+from backend.infrastructure.persistence.match_lease import MatchLease
 from backend.infrastructure.persistence.match_state import checkpoint_decisions
 from backend.infrastructure.persistence.match_state import get_match_checkpoint
 from backend.infrastructure.persistence.match_state import recovery_decisions
@@ -36,7 +38,9 @@ def _sample_personas(count: int, seed: int | None) -> list[dict] | None:
     return sample_personas(count, seed=seed)
 
 
-def persist_snapshot(state: GameState, *, job_id: str | None = None, worker_id: str | None = None) -> None:
+def persist_snapshot(
+    state: GameState, *, job_id: str | None = None, worker_id: str | None = None, attempt: int | None = None
+) -> None:
     moderator = state.snapshot(show_private=True)
     public = state.snapshot(show_private=False)
     seq = int(moderator.get("seq") or 0)
@@ -44,6 +48,7 @@ def persist_snapshot(state: GameState, *, job_id: str | None = None, worker_id: 
         state.id,
         job_id=job_id,
         worker_id=worker_id,
+        attempt=attempt,
         seq=seq,
         day=state.day,
         phase=state.phase.value,
@@ -173,7 +178,7 @@ class MatchExecutor:
     ) -> None:
         self.repository = repository
         self.worker_id = worker_id
-        self.agent_runtime = agent_runtime or LocalAgentRuntime()
+        self.agent_runtime = agent_runtime
         self.lease_seconds = lease_seconds
 
     def execute(self, job: ClaimedMatchJob) -> GameState:
@@ -185,6 +190,8 @@ class MatchExecutor:
         if any(not bool(player.get("is_ai", True)) for player in spec.players):
             raise ValueError("Match Worker currently accepts AI-only matches")
 
+        lease = MatchLease(job.id, self.worker_id, job.attempts)
+        decisions = MatchDecisionWriter(job.game_id, lease)
         checkpoint = get_match_checkpoint(spec.match_id)
         history = recovery_decisions(spec.match_id) if checkpoint else {}
         prefix = (checkpoint or {}).get("truth_state", {}).get("events", [])
@@ -226,21 +233,23 @@ class MatchExecutor:
             game_id=spec.match_id,
             players=spec.build_players(),
             sampled_personas=spec.personas,
-            agent_runtime=self.agent_runtime,
+            agent_runtime=self.agent_runtime or LocalAgentRuntime(stage_result=decisions.stage),
             strategy_bias_by_role=job.payload.get("recall_by_role"),
             strategy_version="advice-v2" if job.payload.get("recall_by_role") else None,
             decision_replayer=decision_replayer,
         )
 
-        if checkpoint:
+        # Preparation already owns the roster. A worker must not delete and recreate it.
+        game.on_game_start = None
+        game.on_decision_persist = decisions.save
+        game.on_event = None  # New events commit with their matching snapshots, not before.
+        if prefix:
             # Snapshots may fall between applying an action and marking a phase complete.
             # Rebuild the call stack from the frozen roster and durable actions. Publish only the suffix.
-            game.on_game_start = None
             game.replay_audits = history.copy()
 
             def verify_event(mid, seq, event):
                 if seq > len(prefix):
-                    save_event(mid, seq, event)
                     return
                 old = prefix[seq - 1]
                 current = event.to_dict()
@@ -253,32 +262,41 @@ class MatchExecutor:
             game.on_event = verify_event
             emit("match.recovering", match_id=job.game_id, job_id=job.id, count=len(prefix))
 
+        winning_snapshot = None
+
         def observe(state: GameState) -> None:
+            nonlocal winning_snapshot
             if len(state.events) <= len(prefix):
                 return
-            # Fence a worker whose lease expired while it was waiting on a
-            # model request before it overwrites the next owner's checkpoint.
-            self.repository.heartbeat(job.id, self.worker_id, lease_seconds=self.lease_seconds)
-            persist_snapshot(state, job_id=job.id, worker_id=self.worker_id)
-            control_state = self.repository.heartbeat(
-                job.id,
-                self.worker_id,
-                lease_seconds=self.lease_seconds,
-                checkpoint_seq=int(state.snapshot(show_private=True).get("seq") or 0),
-            )
-            while control_state == "paused":
-                time.sleep(0.5)
-                control_state = self.repository.heartbeat(
-                    job.id,
-                    self.worker_id,
-                    lease_seconds=self.lease_seconds,
+            if state.winner:
+                # The winner event and final phase must only be visible after the same
+                # commit that enqueues post-game work and the broker notification.
+                if winning_snapshot is None:
+                    winning_snapshot = (state.snapshot(show_private=True), state.snapshot(show_private=False))
+                return
+            persist_snapshot(state, job_id=job.id, worker_id=self.worker_id, attempt=job.attempts)
+            while (
+                self.repository.heartbeat(
+                    job.id, self.worker_id, lease_seconds=self.lease_seconds, attempt=job.attempts
                 )
+                == "paused"
+            ):
+                time.sleep(0.5)
+            progress()
 
         game.observer = observe
-        state = game.play()
+        with self.repository.keep_alive(
+            job,
+            self.worker_id,
+            lease_seconds=self.lease_seconds,
+            turn_seconds=game.decision_runtime.deadline_ms / 1000,
+        ) as progress:
+            state = game.play()
         if history or len(state.events) < len(prefix):
             raise RuntimeError("Recovered match does not cover all persisted actions")
-        complete_match_transaction(state, job_id=job.id, worker_id=self.worker_id)
+        complete_match_transaction(
+            state, job_id=job.id, worker_id=self.worker_id, attempt=job.attempts, winning_snapshot=winning_snapshot
+        )
         emit(
             "match.completed",
             match_id=state.id,

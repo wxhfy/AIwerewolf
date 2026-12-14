@@ -80,7 +80,32 @@ def trace_gaps(game_id: str, session=None) -> int:
         # Historical games without any harness instrumentation are explicitly untraced.
         if not events and not any(decisions):
             return 0
-        return sum(
+        # One accepted two-potion choice maps to two engine actions. The accepted event
+        # is authoritative: duplicate saves or the wrong target must still block learning.
+        paired = (
+            db.query(AgentHarnessEvent.request_id, AgentHarnessEvent.player_id, AgentHarnessEvent.payload)
+            .filter_by(game_id=game_id, event_type="action.accepted")
+            .filter(AgentHarnessEvent.payload["action_type"].as_string() == "witch_save_and_poison")
+            .all()
+        )
+        gaps = 0
+        for request_id, player_id, payload in paired:
+            params = payload.get("parameters") or {}
+            expected = Counter(
+                [
+                    (player_id, "witch_save", params.get("save_target_id")),
+                    (player_id, "witch_poison", params.get("poison_target_id")),
+                ]
+            )
+            actual = Counter(
+                (actor, (action or {}).get("action_type"), (action or {}).get("target_id"))
+                for actor, action in db.query(AgentDecision.player_id, AgentDecision.parsed_action).filter_by(
+                    game_id=game_id, request_id=request_id
+                )
+            )
+            gaps += abs(events.pop(request_id, 0) - 1)
+            gaps += max(2, decisions.pop(request_id, 0)) - sum((expected & actual).values())
+        return gaps + sum(
             max(events[k], decisions[k]) - int(bool(events[k] and decisions[k]))
             for k in events.keys() | decisions.keys()
         )

@@ -1559,8 +1559,7 @@ class WerewolfGame:
                 self.state.current_speaker_id = prior_speaker
         decisions = self.decision_adapter.to_engine_decisions(player, decision_request, result)
         view_record = self.decision_adapter.view_record(view)
-        for decision in decisions:
-            self._record_harness_decision(player, request, view_record, decision)
+        self._record_harness_decisions(player, request, view_record, decisions)
         if many:
             return decisions
         if len(decisions) != 1:
@@ -1631,18 +1630,18 @@ class WerewolfGame:
                 if len(mapped) != 1:
                     raise RuntimeError(f"Batch harness request {request} returned {len(mapped)} engine decisions")
                 decision = mapped[0]
-                self._record_harness_decision(
-                    player,
-                    request,
-                    self.decision_adapter.view_record(view),
-                    decision,
-                )
+                self._record_harness_decisions(player, request, self.decision_adapter.view_record(view), mapped)
             decisions.append(decision)
         return decisions
 
-    def _record_harness_decision(self, player: Player, request: str, view: dict, decision: Decision) -> None:
-        raw = str(decision.metadata.get("raw_text", ""))
-        self._record_decision(player, request, view, decision, raw_output=raw)
+    def _record_harness_decisions(self, player: Player, request: str, view: dict, decisions: list[Decision]) -> None:
+        # The engine may map one accepted choice to multiple effects. A replacement
+        # worker must see either all effects of that request or none of them.
+        audits = [
+            self._decision_audit(player, request, view, decision, raw_output=str(decision.metadata.get("raw_text", "")))
+            for decision in decisions
+        ]
+        self._commit_decisions(player, audits)
 
     def _coerce_human_decisions(
         self, player: Player, pending: PendingInput, payload: dict[str, object]
@@ -2052,6 +2051,35 @@ class WerewolfGame:
         is_valid: bool = True,
         error_type: str | None = None,
     ) -> None:
+        audit = self._decision_audit(
+            player, request, view, decision, raw_output=raw_output, is_valid=is_valid, error_type=error_type
+        )
+        self._commit_decisions(player, [audit])
+
+    def _commit_decisions(self, player: Player, audits: list[DecisionAudit]) -> None:
+        rows = [
+            {**vars(record), "player_name": player.name, "request_id": record.metadata.get("harness_request_id")}
+            for record in audits
+        ]
+        if self.on_decision_persist is None:
+            self._pending_decisions.extend(rows)
+        else:
+            # Stop on a failed write before making the action visible to observers.
+            self.on_decision_persist(rows)
+        with self._shared_lock:
+            self.state.decision_records.extend(audits)
+
+    def _decision_audit(
+        self,
+        player: Player,
+        request: str,
+        view: dict,
+        decision: Decision,
+        *,
+        raw_output: str | None = None,
+        is_valid: bool = True,
+        error_type: str | None = None,
+    ) -> DecisionAudit:
         meta = decision.metadata if isinstance(decision.metadata, dict) else {}
         usage = meta.get("usage") or {}
         prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else None
@@ -2105,17 +2133,18 @@ class WerewolfGame:
                     if target.id != player.id and (allowed is None or target.id in allowed):
                         candidate_actions.append({"target_id": target.id, "target_name": target.name})
 
-        decision_data = {
-            "id": meta.get("persisted_decision_id") or str(uuid4()),
-            "request_id": meta.get("harness_request_id"),
-            "game_id": self.state.id,
-            "player_id": player.id,
-            "player_name": player.name,
-            "day": self.state.day,
-            "phase": self.state.phase.value,
-            "request": request,
-            "observation": view,
-            "parsed_action": {
+        return DecisionAudit(
+            id=meta.get("persisted_decision_id") or str(uuid4()),
+            game_id=self.state.id,
+            player_id=player.id,
+            day=self.state.day,
+            phase=self.state.phase.value,
+            request=request,
+            observation=view,
+            legal_actions=[],
+            prompt_version=player.prompt_version,
+            raw_output=raw_output,
+            parsed_action={
                 "action_type": decision.action_type.value,
                 "target_id": decision.target_id,
                 "speech": decision.speech,
@@ -2125,76 +2154,24 @@ class WerewolfGame:
                 "retrieval_query_summary": decision.metadata.get("retrieval_query_summary"),
                 "retrieval_used": bool(decision.metadata.get("retrieval_used", False)),
             },
-            "raw_output": raw_output,
-            "is_valid": is_valid,
-            "error_type": error_type,
-            "latency_ms": int(latency_ms) if isinstance(latency_ms, (int, float)) else None,
-            "prompt_tokens": int(prompt_tokens) if isinstance(prompt_tokens, (int, float)) else None,
-            "completion_tokens": int(completion_tokens) if isinstance(completion_tokens, (int, float)) else None,
-            "visible_facts": visible_facts,
-            "candidate_actions": candidate_actions,
-            "confidence": meta.get("confidence"),
-            "prompt_hash": prompt_hash,
-            "cost_usd": cost_usd,
-            "model_name": meta.get("model"),
-            "provider": meta.get("provider"),
-            "fallback_used": bool(meta.get("fallback_used") or meta.get("fallback")),
-            "fallback_reason": meta.get("fallback_reason") or meta.get("fallback_error"),
-            "metadata": meta,
-        }
-        # Persist each decision as soon as it is resolved. The pending list is
-        # only a compensation buffer for transient database failures.
-        if self.on_decision_persist is None:
-            self._pending_decisions.append(decision_data)
-        else:
-            try:
-                self.on_decision_persist([decision_data])
-            except Exception:
-                logger.exception("Failed to persist decision immediately; keeping compensation record")
-                self._pending_decisions.append(decision_data)
-
-        with self._shared_lock:
-            self.state.decision_records.append(
-                DecisionAudit(
-                    id=decision_data["id"],
-                    game_id=self.state.id,
-                    player_id=player.id,
-                    day=self.state.day,
-                    phase=self.state.phase.value,
-                    request=request,
-                    observation=view,
-                    legal_actions=[],
-                    prompt_version=player.prompt_version,
-                    raw_output=raw_output,
-                    parsed_action={
-                        "action_type": decision.action_type.value,
-                        "target_id": decision.target_id,
-                        "speech": decision.speech,
-                        "reasoning": decision.reasoning,
-                        "metadata": decision.metadata,
-                        "retrieved_knowledge_ids": list(decision.metadata.get("retrieved_knowledge_ids", [])),
-                        "retrieval_query_summary": decision.metadata.get("retrieval_query_summary"),
-                        "retrieval_used": bool(decision.metadata.get("retrieval_used", False)),
-                    },
-                    is_valid=is_valid,
-                    error_type=error_type,
-                    latency_ms=int(latency_ms) if isinstance(latency_ms, (int, float)) else None,
-                    prompt_tokens=int(prompt_tokens) if isinstance(prompt_tokens, (int, float)) else None,
-                    completion_tokens=int(completion_tokens) if isinstance(completion_tokens, (int, float)) else None,
-                    created_at=self.state.events[-1].ts if self.state.events else 0.0,
-                    # v2 DecisionTrace fields
-                    visible_facts=visible_facts,
-                    candidate_actions=candidate_actions,
-                    confidence=meta.get("confidence"),
-                    prompt_hash=prompt_hash,
-                    cost_usd=cost_usd,
-                    model_name=meta.get("model"),
-                    provider=meta.get("provider"),
-                    fallback_used=bool(meta.get("fallback_used") or meta.get("fallback")),
-                    fallback_reason=meta.get("fallback_reason") or meta.get("fallback_error"),
-                    metadata=decision.metadata if isinstance(decision.metadata, dict) else {},
-                )
-            )
+            is_valid=is_valid,
+            error_type=error_type,
+            latency_ms=int(latency_ms) if isinstance(latency_ms, (int, float)) else None,
+            prompt_tokens=int(prompt_tokens) if isinstance(prompt_tokens, (int, float)) else None,
+            completion_tokens=int(completion_tokens) if isinstance(completion_tokens, (int, float)) else None,
+            created_at=self.state.events[-1].ts if self.state.events else 0.0,
+            # v2 DecisionTrace fields
+            visible_facts=visible_facts,
+            candidate_actions=candidate_actions,
+            confidence=meta.get("confidence"),
+            prompt_hash=prompt_hash,
+            cost_usd=cost_usd,
+            model_name=meta.get("model"),
+            provider=meta.get("provider"),
+            fallback_used=bool(meta.get("fallback_used") or meta.get("fallback")),
+            fallback_reason=meta.get("fallback_reason") or meta.get("fallback_error"),
+            metadata=decision.metadata if isinstance(decision.metadata, dict) else {},
+        )
 
     def _build_pending_input(self, player: Player, request: str) -> PendingInput:
         allowed_targets = set(self.state.pk_targets) if request == "VOTE" and self.state.pk_targets else None

@@ -69,7 +69,8 @@ def api():
         ]
     )
     try:
-        with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=25, trust_env=False) as client:
+        url = f"http://127.0.0.1:{port}"
+        with httpx.Client(base_url=url, timeout=25, trust_env=False) as client:
             for _ in range(150):
                 if process.poll() is not None:
                     raise RuntimeError("Local API exited")
@@ -81,7 +82,7 @@ def api():
                 time.sleep(0.1)
             else:
                 raise TimeoutError("Local API startup")
-            yield client
+            yield url
     finally:
         process.terminate()
         try:
@@ -109,9 +110,9 @@ def crash(mid):
     raise AssertionError("Crash point was not reached")
 
 
-def stream(client, mid, cursor, limit=None):
+def stream(client, url, mid, cursor, limit=None):
     ids = []
-    with client.stream("GET", f"/api/matches/{mid}/stream", headers={"Last-Event-ID": str(cursor)}) as response:
+    with client.stream("GET", f"{url}/api/matches/{mid}/stream", headers={"Last-Event-ID": str(cursor)}) as response:
         response.raise_for_status()
         for line in response.iter_lines():
             if line.startswith("id: "):
@@ -129,6 +130,7 @@ def exercise():
     from backend.db.database import SessionLocal
     from backend.db.database import engine
     from backend.db.database import init_db
+    from backend.db.models import GameEvent
     from backend.db.models import GameSnapshot
     from backend.db.models import MatchCommand
     from backend.db.models import OutboxEvent
@@ -141,15 +143,18 @@ def exercise():
     init_db()
     with ExitStack() as stack:
         stack.callback(engine.dispose)
-        clients = [stack.enter_context(api()), stack.enter_context(api())]
+        urls = [stack.enter_context(api()), stack.enter_context(api())]
+        # One browser can reach either API on the same host through the load balancer.
+        browser = stack.enter_context(httpx.Client(timeout=25, trust_env=False))
         pool = stack.enter_context(ThreadPoolExecutor(8))
 
         def race(path, body=None):
-            return list(pool.map(lambda i: clients[i % 2].post(path, json=body).raise_for_status().json(), range(8)))
+            return list(
+                pool.map(lambda i: browser.post(urls[i % 2] + path, json=body).raise_for_status().json(), range(8))
+            )
 
         room = (
-            clients[0]
-            .post("/api/rooms?name=exercise&seed=23&player_count=9&agent_type=llm")
+            browser.post(urls[0] + "/api/rooms?name=exercise&seed=23&player_count=9&agent_type=llm")
             .raise_for_status()
             .json()["id"]
         )
@@ -167,8 +172,11 @@ def exercise():
         assert child.returncode == 72
         cp = get_match_checkpoint(mid)
         prefix = cp["cursor"]["decision_ids"]
-        first = stream(clients[0], mid, 0, 5)
-        remaining = pool.submit(stream, clients[1], mid, first[-1])
+        with SessionLocal() as db:
+            assert db.query(GameEvent).filter_by(game_id=mid).count() == cp["seq"]
+            assert not db.query(GameEvent).filter_by(game_id=mid, event_type="GAME_END").first()
+        first = stream(browser, urls[0], mid, 0, 5)
+        remaining = pool.submit(stream, browser, urls[1], mid, first[-1])
         repo = MatchJobRepository()
         for _ in range(80):
             claimed = sum(pool.map(lambda _: repo.fail_expired_leases(), range(2)))
@@ -182,8 +190,12 @@ def exercise():
         state = MatchExecutor(repo, worker_id=str(owner)).execute(jobs[owner])
         assert prefix == [d.id for d in state.decision_records[: len(prefix)]]
         seq = first + remaining.result(30)
+        assert seq == list(range(1, len(state.events) + 1))
+        final = get_match_checkpoint(mid)
+        assert final["status"] == "finished" and final["seq"] == seq[-1]
+        assert final["cursor"]["decision_ids"] == [record.id for record in state.decision_records]
         assert sum(pool.map(lambda _: AnalysisWorker().run_once(), range(2))) == 1
-        summary = clients[0].get(f"/api/v1/matches/{mid}/analysis").raise_for_status().json()
+        summary = browser.get(f"{urls[0]}/api/v1/matches/{mid}/analysis").raise_for_status().json()
         assert summary["decision_count"] == summary["evaluated_decision_count"] > 0 and summary["trace_gaps"] == 0
         with SessionLocal() as db:
             assert seq == [

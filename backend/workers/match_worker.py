@@ -55,7 +55,11 @@ class MatchWorker:
                 logger.error("Match %s failed (%s)", job.game_id, type(exc).__name__)
                 emit("match.failed", match_id=job.game_id, attempt=job.attempts)
                 self.repository.fail(
-                    job.id, self.worker_id, type(exc).__name__, retryable=not isinstance(exc, ValueError)
+                    job.id,
+                    self.worker_id,
+                    type(exc).__name__,
+                    retryable=not isinstance(exc, ValueError),
+                    attempt=job.attempts,
                 )
             return True
 

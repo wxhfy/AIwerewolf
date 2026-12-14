@@ -8,16 +8,17 @@ from backend.db.database import SessionLocal
 from backend.db.database import init_db
 from backend.db.models import Game
 from backend.db.models import GameRoom
+from backend.db.models import GameSnapshot
 from backend.db.models import MatchCheckpoint
-from backend.db.models import MatchJob
 from backend.db.models import OutboxEvent
 from backend.db.models import TrackCPostGameJob
+from backend.db.transactions import write_transaction
 from backend.engine.models import GameState
 from backend.infrastructure.messaging import events as broker_events
 from backend.infrastructure.persistence.analysis_jobs import _ensure_track_c_post_game_job_row
 from backend.infrastructure.persistence.common import _clean
-from backend.infrastructure.persistence.common import _comparable_utc
 from backend.infrastructure.persistence.common import _now
+from backend.infrastructure.persistence.match_lease import MatchLease
 from backend.infrastructure.persistence.match_state import _persist_finished_game
 from backend.infrastructure.persistence.reviews import _save_post_game_metrics
 from backend.infrastructure.persistence.reviews import save_published_review
@@ -75,7 +76,14 @@ def save_match_end(state: GameState) -> None:
     save_game_end(state, include_post_game=False)
 
 
-def complete_match_transaction(state: GameState, *, job_id: str, worker_id: str) -> None:
+def complete_match_transaction(
+    state: GameState,
+    *,
+    job_id: str,
+    worker_id: str,
+    attempt: int | None = None,
+    winning_snapshot: tuple[dict, dict] | None = None,
+) -> None:
     """Atomically finish a match and create its durable analysis boundary.
 
     The final game facts, Match Job completion, Track B/C job and outbox event
@@ -83,23 +91,27 @@ def complete_match_transaction(state: GameState, *, job_id: str, worker_id: str)
     recoverable instead of producing a finished match without analysis work.
     """
     init_db()
-    db = SessionLocal()
-    try:
-        job = (
-            db.query(MatchJob)
-            .filter(
-                MatchJob.id == job_id,
-                MatchJob.game_id == state.id,
-                MatchJob.worker_id == worker_id,
-                MatchJob.status == "running",
-            )
-            .with_for_update()
-            .first()
-        )
-        if job is None or job.lease_expires_at is None or _comparable_utc(job.lease_expires_at) <= _now():
-            raise RuntimeError(f"Worker {worker_id} no longer owns match job {job_id}")
-        if _persist_finished_game(db, state) is None:
+    with write_transaction(SessionLocal) as db:
+        job = MatchLease(job_id, worker_id, attempt).lock(db, state.id)
+        if winning_snapshot:
+            truth, public = winning_snapshot
+            if (
+                truth["seq"] < len(state.events)
+                and not db.query(GameSnapshot.id).filter_by(game_id=state.id, seq=truth["seq"]).first()
+            ):
+                db.add(
+                    GameSnapshot(
+                        game_id=state.id,
+                        seq=truth["seq"],
+                        day=truth["day"],
+                        phase=truth["phase"],
+                        truth_state=_clean(truth),
+                        public_state=_clean(public),
+                    )
+                )
+        if _persist_finished_game(db, state, append_only=True) is None:
             raise RuntimeError(f"Game {state.id} does not exist")
+        job.checkpoint_seq = len(state.events)
         job.status = "completed"
         job.control_state = "completed"
         job.finished_at = _now()
@@ -138,10 +150,8 @@ def complete_match_transaction(state: GameState, *, job_id: str, worker_id: str)
                     **dict(checkpoint.cursor or {}),
                     "last_event_seq": checkpoint.seq,
                     "decision_count": len(state.decision_records),
+                    "decision_ids": [r.id for r in state.decision_records],
                 }
-        db.commit()
-    finally:
-        db.close()
 
 
 def dispatch_match_analysis_outbox(*, limit: int = 50) -> int:

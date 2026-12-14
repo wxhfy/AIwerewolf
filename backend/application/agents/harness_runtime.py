@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import random
+from collections.abc import Callable
 from copy import deepcopy
 from typing import Any
 
@@ -11,6 +12,7 @@ from backend.agent_harness.contracts import HarnessResult
 from backend.agent_harness.model import supports_tool_calling
 from backend.agent_memory import ActorMemoryService
 from backend.agent_memory import SqlActorMemoryRepository
+from backend.agent_memory.models import ActorMemoryState
 from backend.application.agents.harness_event_repository import SqlHarnessEventRepository
 from backend.domains.werewolf.capabilities import build_capability_policy
 from backend.domains.werewolf.capabilities import build_skill_registry
@@ -18,6 +20,8 @@ from backend.domains.werewolf.capabilities import build_tool_gateway
 from backend.domains.werewolf.planner import LLMActionPlanner
 from backend.engine.models import Player
 from backend.llm import create_client
+
+StageResult = Callable[[DecisionRequest, HarnessResult, ActorMemoryState], None]
 
 
 class RoutingHarnessRuntime:
@@ -32,6 +36,7 @@ class RoutingHarnessRuntime:
         deadline_ms: int,
         memory: ActorMemoryService,
         event_repository: SqlHarnessEventRepository,
+        stage_result: StageResult | None = None,
     ) -> None:
         self.harnesses = harnesses
         self.profiles = profiles
@@ -39,6 +44,7 @@ class RoutingHarnessRuntime:
         self.deadline_ms = deadline_ms
         self.memory = memory
         self.event_repository = event_repository
+        self.stage_result = stage_result
 
     def run(self, request: DecisionRequest) -> HarnessResult:
         try:
@@ -47,12 +53,18 @@ class RoutingHarnessRuntime:
             raise RuntimeError(f"No harness configured for actor {request.actor.actor_id}") from exc
         prepared = self.memory.prepare(request)
         result = harness.run(prepared)
-        self.event_repository.save(prepared, result.events)
-        self.memory.record_result(prepared, result)
+        if self.stage_result:
+            state = self.memory.record_result(prepared, result, persist=False)
+            self.stage_result(prepared, result, state)
+        else:
+            self.event_repository.save(prepared, result.events)
+            self.memory.record_result(prepared, result)
         return result
 
 
-def build_harness_runtime(players: list[Player], config: dict[str, Any]) -> RoutingHarnessRuntime:
+def build_harness_runtime(
+    players: list[Player], config: dict[str, Any], *, stage_result: StageResult | None = None
+) -> RoutingHarnessRuntime:
     if str(config.get("type", "llm")).strip().lower() not in {"llm", "cognitive"}:
         raise ValueError("Only LLM-backed harness actors are supported")
     role_models = config.get("role_models") or {}
@@ -127,6 +139,7 @@ def build_harness_runtime(players: list[Player], config: dict[str, Any]) -> Rout
         deadline_ms=max(100, deadline_ms),
         memory=ActorMemoryService(SqlActorMemoryRepository()),
         event_repository=SqlHarnessEventRepository(),
+        stage_result=stage_result,
     )
 
 

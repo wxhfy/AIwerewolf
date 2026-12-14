@@ -21,14 +21,18 @@ class SqlActorMemoryRepository:
 
     def save(self, state: ActorMemoryState) -> None:
         with SessionLocal.begin() as db:
-            row = (
-                db.query(ActorMemory)
-                .filter(ActorMemory.game_id == state.episode_id, ActorMemory.player_id == state.actor_id)
-                .first()
-            )
-            if row is None:
-                row = ActorMemory(game_id=state.episode_id, player_id=state.actor_id)
-                db.add(row)
-            row.version = state.version
-            row.last_event_seq = state.last_event_seq
-            row.state = state.to_dict()
+            self.persist(db, state)
+
+    @staticmethod
+    def persist(db, state: ActorMemoryState) -> None:
+        row = (
+            db.query(ActorMemory)
+            .filter(ActorMemory.game_id == state.episode_id, ActorMemory.player_id == state.actor_id)
+            .first()
+        )
+        if row is None:
+            row = ActorMemory(game_id=state.episode_id, player_id=state.actor_id)
+            db.add(row)
+        row.version = state.version
+        row.last_event_seq = state.last_event_seq
+        row.state = state.to_dict()

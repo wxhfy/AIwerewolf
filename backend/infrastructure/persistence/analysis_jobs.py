@@ -13,6 +13,7 @@ from backend.db.database import SessionLocal
 from backend.db.database import init_db
 from backend.db.models import Game
 from backend.db.models import TrackCPostGameJob
+from backend.db.transactions import write_transaction
 from backend.infrastructure.messaging import events as broker_events
 from backend.infrastructure.persistence.common import _comparable_utc
 from backend.infrastructure.persistence.common import _now
@@ -40,20 +41,16 @@ def _ensure_track_c_post_game_job_row(db, game_id: str, *, source: str = "") -> 
 def ensure_track_c_post_game_job(game_id: str, *, source: str = "") -> dict[str, Any]:
     """Create the durable Track C post-game job if it does not exist."""
     init_db()
-    db = SessionLocal()
-    try:
+    with write_transaction(SessionLocal) as db:
         row = _ensure_track_c_post_game_job_row(db, game_id, source=source)
-        db.commit()
+        db.flush()
         return _track_c_job_to_dict(row)
-    finally:
-        db.close()
 
 
 def claim_track_c_post_game_job(game_id: str, *, stale_after_seconds: int = 900) -> dict[str, Any] | None:
     """Claim a pending or stale running Track C job for execution."""
     init_db()
-    db = SessionLocal()
-    try:
+    with write_transaction(SessionLocal) as db:
         query = db.query(TrackCPostGameJob).filter(TrackCPostGameJob.game_id == game_id)
         if db.bind is not None and db.bind.dialect.name == "postgresql":
             query = query.with_for_update()
@@ -73,7 +70,6 @@ def claim_track_c_post_game_job(game_id: str, *, stale_after_seconds: int = 900)
             return None
         if (row.attempts or 0) >= (row.max_attempts or 3):
             _exhausted_analysis(row, now)
-            db.commit()
             return None
 
         row.claim_token = uuid.uuid4().hex
@@ -83,11 +79,7 @@ def claim_track_c_post_game_job(game_id: str, *, stale_after_seconds: int = 900)
         row.locked_at = now
         row.started_at = row.started_at or now
         row.updated_at = now
-        result = {**_track_c_job_to_dict(row), "claim_token": row.claim_token}
-        db.commit()
-        return result
-    finally:
-        db.close()
+        return {**_track_c_job_to_dict(row), "claim_token": row.claim_token}
 
 
 def complete_track_c_post_game_job(
@@ -99,8 +91,7 @@ def complete_track_c_post_game_job(
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     init_db()
-    db = SessionLocal()
-    try:
+    with write_transaction(SessionLocal) as db:
         row = (
             db.query(TrackCPostGameJob)
             .filter_by(game_id=game_id, status="running", claim_token=claim_token)
@@ -120,10 +111,8 @@ def complete_track_c_post_game_job(
         row.updated_at = now
         row.extra_metadata = {**(row.extra_metadata or {}), **(metadata or {})}
         broker_events.enqueue(db, broker_events.ANALYSIS_COMPLETED, game_id)
-        db.commit()
+        db.flush()
         return _track_c_job_to_dict(row)
-    finally:
-        db.close()
 
 
 def fail_track_c_post_game_job(
@@ -135,8 +124,7 @@ def fail_track_c_post_game_job(
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     init_db()
-    db = SessionLocal()
-    try:
+    with write_transaction(SessionLocal) as db:
         row = (
             db.query(TrackCPostGameJob)
             .filter_by(game_id=game_id, status="running", claim_token=claim_token)
@@ -156,10 +144,8 @@ def fail_track_c_post_game_job(
         row.finished_at = now if row.status == "failed" else None
         row.updated_at = now
         row.extra_metadata = {**(row.extra_metadata or {}), **(metadata or {})}
-        db.commit()
+        db.flush()
         return _track_c_job_to_dict(row)
-    finally:
-        db.close()
 
 
 def _exhausted_analysis(row, now):
@@ -186,8 +172,7 @@ def list_recoverable_track_c_post_game_jobs(
 ) -> list[dict[str, Any]]:
     """List pending and stale running Track C jobs after process recovery."""
     init_db()
-    db = SessionLocal()
-    try:
+    with write_transaction(SessionLocal) as db:
         now = _now()
         stale_cutoff = now - timedelta(seconds=max(1, stale_after_seconds))
         stale = and_(
@@ -204,7 +189,7 @@ def list_recoverable_track_c_post_game_jobs(
         for row in exhausted:
             _exhausted_analysis(row, now)
         if exhausted:
-            db.commit()
+            db.flush()
         rows = (
             db.query(TrackCPostGameJob)
             .join(Game, Game.id == TrackCPostGameJob.game_id)
@@ -224,8 +209,6 @@ def list_recoverable_track_c_post_game_jobs(
             .all()
         )
         return [_track_c_job_to_dict(row) for row in rows]
-    finally:
-        db.close()
 
 
 def _track_c_job_to_dict(row: TrackCPostGameJob) -> dict[str, Any]:

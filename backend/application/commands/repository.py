@@ -12,6 +12,7 @@ from backend.db.models import GameSnapshot
 from backend.db.models import MatchCommand
 from backend.db.models import MatchJob
 from backend.db.models import OutboxEvent
+from backend.db.transactions import write_transaction
 
 
 class MatchCommandRepository:
@@ -19,10 +20,8 @@ class MatchCommandRepository:
         kind = request.type.value
         if kind == "cancel":
             raise NotImplementedServiceError("Cancellation is not implemented", code="match_cancel_not_implemented")
-        with SessionLocal.begin() as db:
-            if db.get_bind().dialect.name == "sqlite":
-                db.execute(text("BEGIN IMMEDIATE"))
-            else:
+        with write_transaction(SessionLocal) as db:
+            if db.get_bind().dialect.name == "postgresql":
                 # The same command_id must be serialized even across different matches.
                 db.execute(
                     text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": "command/" + request.command_id}
