@@ -1,3 +1,5 @@
+import { post } from "@/components/table/transport";
+export { TableError } from "./errors";
 import { getViewer } from "@/lib/viewer";
 export const roles = {
   Villager: ["村民", "没有夜间技能。听发言，记票型，找出说谎的人。", "leaf"],
@@ -46,7 +48,6 @@ export type Table = {
   prompt: Prompt | null;
   events: Turn[];
 };
-export const api = "/api/v1/tables";
 export const wolf = (role?: Role) => role === "Werewolf" || role === "WhiteWolfKing";
 export type Entry = { id: string; roomId?: string; count: number; mode: Mode; date: number; result?: string };
 function historyKey() {
@@ -66,35 +67,6 @@ export function remember(entry: Entry) {
   } catch {
     /* 隐私浏览不阻止本次对局 */
   }
-}
-export class TableError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-    public retrySeconds?: number,
-  ) {
-    super(message);
-  }
-}
-export async function post(path: string, payload: object) {
-  const res = await fetch(api + path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(15000),
-  });
-  const value = await res.json().catch(() => ({}));
-  if (res.status === 429) {
-    const after = Number(res.headers.get("Retry-After"));
-    const seconds = Number.isSafeInteger(after) && after > 0 ? after : 3;
-    throw new TableError(res.status, `操作太快，请在 ${seconds} 秒后再试。`, seconds);
-  }
-  if (!res.ok)
-    throw new TableError(
-      res.status,
-      typeof value.detail === "string" ? value.detail : "牌桌暂时无法连接，请重试。",
-    );
-  return value;
 }
 export async function createTable(board: Board, mode: Mode, role?: Role) {
   await getViewer();

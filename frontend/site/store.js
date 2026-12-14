@@ -1,0 +1,116 @@
+import { openDB } from "idb";
+import { TableError } from "../components/table/errors";
+
+export const browserOnly = true;
+const database = openDB("moon-pages-" + location.pathname.replace(/index\.html$/, ""), 1, {
+  upgrade(db) {
+    db.createObjectStore("profile");
+    db.createObjectStore("tables", { keyPath: "id" }).createIndex("created", "created");
+  },
+});
+export async function getViewer() {
+  try {
+    const db = await database;
+    const tx = db.transaction("profile", "readwrite");
+    let user_id = await tx.store.get("guest");
+    if (!user_id) {
+      user_id = crypto.randomUUID();
+      await tx.store.put(user_id, "guest");
+    }
+    await tx.done;
+    sessionStorage.setItem("moon.reader", "pages:" + user_id);
+    return { kind: "guest", user_id };
+  } catch {
+    throw new TableError(503, "无法保存对局，请允许浏览器使用本地存储后重试。");
+  }
+}
+
+const pending = new Map();
+let worker;
+let serial = 0;
+function failed() {
+  worker?.terminate();
+  worker = undefined;
+  document.documentElement.dataset.engine = "failed";
+  for (const { reject } of pending.values()) reject(new TableError(503, "引擎加载失败，请联网后重试。"));
+  pending.clear();
+}
+export function prepare() {
+  if (worker) return;
+  document.documentElement.dataset.engine = "loading";
+  worker = new Worker("./worker.js");
+  worker.onerror = failed;
+  worker.onmessage = ({ data }) => {
+    if (data.ready) {
+      document.documentElement.dataset.engine = "ready";
+      window.dispatchEvent(new Event("moon-ready"));
+      return;
+    }
+    if (!data.id) return failed();
+    const task = pending.get(data.id);
+    if (!task) return;
+    pending.delete(data.id);
+    if (data.error) task.reject(new TableError(422, data.error));
+    else task.resolve(data.result);
+  };
+}
+function simulate(game) {
+  prepare();
+  const id = ++serial;
+  const timeout = setTimeout(failed, 90000);
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    worker.postMessage({ id, game });
+  }).finally(() => clearTimeout(timeout));
+}
+
+function required(record) {
+  if (!record) throw new TableError(404, "当前浏览器找不到这场对局。");
+  return record;
+}
+export async function load(id) {
+  return required(await (await database).get("tables", id)).table;
+}
+function alreadyApplied(record, command) {
+  if (required(record).table.revision === command.revision) return false;
+  const move = record.game.moves[command.revision];
+  if (move && move.option === command.option && move.speech === command.speech) return true;
+  throw new TableError(409, "另一标签页已行动，已为你同步最新进度。");
+}
+export async function post(path, payload) {
+  const db = await database;
+  if (!path) {
+    const { mode, count, role = null } = payload;
+    const id = crypto.randomUUID();
+    const game = {
+      mode,
+      count,
+      role,
+      seed: crypto.getRandomValues(new Uint32Array(1))[0],
+      bot_version: 2,
+      moves: [],
+    };
+    const table = await simulate(game);
+    const tx = db.transaction("tables", "readwrite");
+    const keys = await tx.store.index("created").getAllKeys();
+    for (const key of keys.slice(0, Math.max(0, keys.length - 19))) await tx.store.delete(key);
+    await tx.store.add({ id, created: Date.now(), game, table });
+    await tx.done;
+    return { id };
+  }
+  const id = path.split("/")[1];
+  const record = await db.get("tables", id);
+  if (alreadyApplied(record, payload)) return;
+  const { option, speech } = payload;
+  record.game.moves.push({ option, speech });
+  const next = await simulate(record.game);
+  // A new release may change the engine. Do not overwrite previously observed evidence.
+  if (
+    JSON.stringify(next.events.slice(0, record.table.events.length)) !== JSON.stringify(record.table.events)
+  )
+    throw new TableError(409, "当前规则无法还原旧局，已保留原始记录。请回村新开一局。");
+  // Simulation runs outside IndexedDB. Validate again inside the serialized write.
+  const tx = db.transaction("tables", "readwrite");
+  if (!alreadyApplied(await tx.store.get(id), payload)) await tx.store.put({ ...record, table: next });
+  await tx.done;
+}

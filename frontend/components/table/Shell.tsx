@@ -1,6 +1,7 @@
 "use client";
 
 import { getViewer, Viewer } from "@/lib/viewer";
+import { browserOnly } from "@/components/table/transport";
 import Link from "next/link";
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { Icon, Sigil } from "./Icon";
@@ -61,11 +62,13 @@ function Guide({ model }: { model: boolean }) {
   return (
     <>
       <p className="hint">
-        {model
-          ? "模型房由服务端推进。播放键只控制本地回看，暂停对局才会让后台在行动间歇停下。"
-          : "其他村民由本地程序扮演。试着说「我怀疑 3 号」，听听谁会接话。"}
-        「笔记」里能查到每个人说了什么、谁提到过他、票投给了谁。入座后可给身份未知的村民做标记。
-        终局后，从笔记或票型可以回到当时的牌桌。
+        {model && browserOnly
+          ? "七人选段收录了一场历史对局中的部分决策。可暂停或跳到关键时刻。 "
+          : model
+            ? "模型房由服务端推进。播放键只控制本地回看，暂停对局才会让后台在行动间歇停下。"
+            : "其他村民由本地程序扮演。试着说「我怀疑 3 号」，听听谁会接话。"}
+        {!(model && browserOnly) &&
+          "「笔记」里能查到每个人说了什么、谁提到过他、票投给了谁。入座后可给身份未知的村民做标记。终局后，从笔记或票型可以回到当时的牌桌。"}
       </p>
       <div className="rules">
         <b>夜晚</b> 按身份行动。白天依次竞选警长、发言、投票放逐，警长一票抵 1.5
@@ -201,7 +204,9 @@ export default function Shell({
                   <Icon name="time" size={19} />
                   对局簿
                 </button>
-                <Link href="/arena">模型房</Link>
+                <Link href={browserOnly ? "/demo/replay" : "/arena"}>
+                  {browserOnly ? "七人选段" : "模型房"}
+                </Link>
               </>
             )}
             <button

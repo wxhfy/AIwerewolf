@@ -1,26 +1,11 @@
+import { browserOnly, load, post } from "@/components/table/transport";
 import { getViewer } from "@/lib/viewer";
 import { usePlayback } from "./usePlayback";
 import { useCallback, useEffect, useState, useRef } from "react";
-import { api, Entry, historyList, post, remember, Table, TableError } from "./model";
+import { Entry, historyList, remember, Table, TableError } from "./model";
 import { prepareShell, readSession, saveSession } from "./offline";
 type Move = { revision: number; option: string; speech: string };
 import { chime } from "./Shell";
-
-// 每次命令只确认版本，事件与可操作选项以同一份服务端快照为准。
-async function load(id: string): Promise<Table> {
-  const res = await fetch(api + "/" + id + "/stream", {
-    cache: "no-store",
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!res.ok)
-    throw new TableError(
-      res.status,
-      res.status === 404 ? "当前浏览器找不到这场对局。" : "暂时无法同步牌桌，请重试。",
-    );
-  const data = (await res.text()).split("\n").find((line) => line.startsWith("data: "));
-  if (!data) throw new Error("未收到牌桌数据，请重试。");
-  return JSON.parse(data.slice(6));
-}
 
 export function useTable(id: string) {
   const [table, setTable] = useState<Table>();
@@ -134,8 +119,9 @@ export function useTable(id: string) {
         if (saved?.events?.length) show(saved);
         setPending(!!command);
         setRunning(false);
-        setOffline(true);
-        if (!saved) setError("暂时无法同步。请保持当前页面，连接恢复后再试。");
+        setOffline(!browserOnly);
+        if (browserOnly) setError(e instanceof Error ? e.message : "存档暂时不可用，请重试。");
+        else if (!saved) setError("暂时无法同步。请保持当前页面，连接恢复后再试。");
         else if (command && !readSession(moveKey)) setError("浏览器存储空间不足，请保持当前页面。");
       } finally {
         lock.current = false;
@@ -158,12 +144,13 @@ export function useTable(id: string) {
   }, [retryAt, sync]);
   const loaded = !!table;
   useEffect(() => {
-    if (loaded) void prepareShell().catch(() => {});
+    if (loaded && !browserOnly) void prepareShell().catch(() => {});
   }, [loaded, id]);
   useEffect(() => {
     const onOnline = () => void sync();
     const onOffline = () => setOffline(true);
     onOnline();
+    if (browserOnly) return;
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
     return () => {
@@ -173,7 +160,7 @@ export function useTable(id: string) {
     };
   }, [sync]);
   useEffect(() => {
-    if (!offline || busy || retryAt || error || !navigator.onLine) return;
+    if (browserOnly || !offline || busy || retryAt || error || !navigator.onLine) return;
     const timer = setTimeout(() => void sync(), 8000);
     return () => clearTimeout(timer);
   }, [offline, sync, busy, error, retryAt]);

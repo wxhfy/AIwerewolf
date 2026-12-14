@@ -16,13 +16,13 @@ async function play(width, height, role) {
     page.on("response", (r) => {
         if (r.status() >= 400 && r.url().includes("/api/")) errors.push(r.status());
     });
-    page.setDefaultTimeout(10000);
+    page.setDefaultTimeout(Number(process.env.WEB_TIMEOUT_MS) || 10000);
     const button = (name) => page.getByRole("button", { name, exact: true });
     const press = (name) => button(name).click();
     const assertFit = async () =>
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "页面溢出");
     try {
-        await page.goto("/", { waitUntil: "networkidle" });
+        await page.goto(baseURL, { waitUntil: "networkidle" });
         await assertFit();
         if (role) {
             await press("入座");

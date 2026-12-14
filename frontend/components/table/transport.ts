@@ -1,0 +1,42 @@
+import type { Table } from "./model";
+import { TableError } from "./errors";
+
+export const browserOnly = false;
+const api = "/api/v1/tables";
+
+export async function post(path: string, payload: object) {
+  const res = await fetch(api + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(15000),
+  });
+  const value = await res.json().catch(() => ({}));
+  if (res.status === 429) {
+    const after = Number(res.headers.get("Retry-After"));
+    const seconds = Number.isSafeInteger(after) && after > 0 ? after : 3;
+    throw new TableError(res.status, `操作太快，请在 ${seconds} 秒后再试。`, seconds);
+  }
+  if (!res.ok)
+    throw new TableError(
+      res.status,
+      typeof value.detail === "string" ? value.detail : "牌桌暂时无法连接，请重试。",
+    );
+  return value;
+}
+
+// 每次命令只确认版本，事件与可操作选项以同一份服务端快照为准。
+export async function load(id: string): Promise<Table> {
+  const res = await fetch(api + "/" + id + "/stream", {
+    cache: "no-store",
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok)
+    throw new TableError(
+      res.status,
+      res.status === 404 ? "当前浏览器找不到这场对局。" : "暂时无法同步牌桌，请重试。",
+    );
+  const data = (await res.text()).split("\n").find((line) => line.startsWith("data: "));
+  if (!data) throw new Error("未收到牌桌数据，请重试。");
+  return JSON.parse(data.slice(6));
+}

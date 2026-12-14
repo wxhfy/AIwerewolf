@@ -1,9 +1,10 @@
 "use client";
+import { browserOnly } from "@/components/table/transport";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import Shell, { chime, Modal } from "@/components/table/Shell";
 import { Icon, Sigil } from "@/components/table/Icon";
-import { Board, boards, createTable, Mode, Role, roles } from "@/components/table/model";
+import { Board, boards, createTable, Mode, Role, roles, TableError } from "@/components/table/model";
 
 export default function LobbyPage() {
   const router = useRouter();
@@ -18,8 +19,8 @@ export default function LobbyPage() {
     chime(330);
     try {
       router.push(await createTable(board, mode, mode === "play" ? role : undefined));
-    } catch {
-      setError("连接牌桌失败，请检查服务后重试。");
+    } catch (e) {
+      setError(e instanceof TableError ? e.message : "连接牌桌失败，请检查服务后重试。");
       setBusy(false);
     }
   }
@@ -76,6 +77,14 @@ export default function LobbyPage() {
               {busy && !picking ? "开局中" : "旁观"}
             </button>
           </div>
+          {browserOnly && (
+            <p className="siteNote">
+              <span>单机版 · 存档留在本浏览器</span>
+              <a href="https://github.com/wxhfy/AIwerewolf" target="_blank" rel="noreferrer">
+                项目主页 ↗
+              </a>
+            </p>
+          )}
           {error && !picking && (
             <p className="error" role="alert">
               {error}

@@ -1,0 +1,44 @@
+html {
+  font-size: 18px;
+  background: #f1e8cf;
+}
+.siteNote {
+  margin: 18px auto 0;
+  color: #485544;
+  font: 14px/1.65 var(--serif);
+  text-shadow: 0 1px 5px #fff7e6;
+}
+.siteNote a {
+  margin-left: 16px;
+  border-bottom: 1px solid #53624f66;
+}
+.siteNote a:hover {
+  color: var(--red);
+}
+.siteNote::after {
+  display: block;
+  font-size: 13px;
+  min-height: 1.65em;
+  content: "";
+}
+[data-engine="loading"] .siteNote::after {
+  content: "正在准备牌桌，首次加载约 20 MB…";
+}
+[data-engine="failed"] .siteNote::after {
+  content: "加载中断，重新入座即可重试";
+  color: var(--red);
+}
+[data-engine="ready"][data-offline-ready="yes"] .siteNote::after {
+  content: "已可离线游玩";
+}
+@media (max-width: 370px) {
+  .siteNote {
+    font-size: 13px;
+  }
+  .siteNote a {
+    margin-left: 8px;
+  }
+  .topRow nav {
+    gap: 10px;
+  }
+}
