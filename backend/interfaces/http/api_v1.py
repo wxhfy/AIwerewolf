@@ -56,6 +56,7 @@ def capabilities() -> dict:
             "analysis_worker": True,
             "agent_runtime": "local_harness",
             "human_matches": False,
+            "quick_tables": {"modes": ["play", "watch"], "human_seats": 1, "agent": "local"},
         },
         "persistence": {
             "games": "games" in tables,

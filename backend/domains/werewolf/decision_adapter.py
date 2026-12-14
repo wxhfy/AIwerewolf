@@ -176,6 +176,7 @@ class WerewolfDecisionAdapter:
                 "reason",
                 "kind",
                 "is_wolf",
+                "revealed_camp",
             )
             if key in payload
         }

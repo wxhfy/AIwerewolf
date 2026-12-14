@@ -858,3 +858,17 @@ class Persona(Base):
     source = Column(String, default="wolfcha")  # provenance tag
     created_at = Column(DateTime, default=_utcnow)
     updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class TableSession(Base):
+    """快速局的输入日志与同事务确认的席位投影。"""
+
+    __tablename__ = "table_sessions"
+
+    id = Column(String, primary_key=True, default=_uuid)
+    owner = Column(String, nullable=False)
+    setup = Column(JSON, nullable=False)
+    revision = Column(Integer, nullable=False, default=0)
+    moves = Column(JSON, nullable=False)
+    projection = Column(JSON, nullable=False)
+    created_at = Column(DateTime, default=_utcnow)

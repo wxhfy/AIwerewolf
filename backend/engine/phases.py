@@ -38,7 +38,7 @@ class CompositePhase:
             step.run(game)
             if game.state.winner is not None or getattr(game, "interrupt_phase_cycle", False):
                 break
-            if idx < len(self.steps) - 1:
+            if idx < len(self.steps) - 1 and game.pace_phases:
                 _time.sleep(max(0.08, micro_delay))
 
 

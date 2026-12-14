@@ -292,14 +292,14 @@ def extract_features(opportunity: dict[str, Any]) -> ModelFeatures:
     if outcome_feat:
         feats.target_died = 1 if outcome_feat.get("target_died_same_phase") else 0
         reason = outcome_feat.get("target_died_reason", "") or ""
-        for r, field in [
+        for r, feature_name in [
             ("hunter", "target_died_reason_hunter"),
             ("vote", "target_died_reason_vote"),
             ("wolf", "target_died_reason_wolf"),
             ("witch", "target_died_reason_witch"),
         ]:
             if r in reason:
-                setattr(feats, field, 1)
+                setattr(feats, feature_name, 1)
 
     # Action features
     metadata = chosen.get("metadata", {}) if isinstance(chosen, dict) else {}

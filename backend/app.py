@@ -29,6 +29,7 @@ from backend.infrastructure.messaging.match_notifications import match_notificat
 from backend.interfaces.http.analysis_api import router as analysis_api_router
 from backend.interfaces.http.api_v1 import router as api_v1_router
 from backend.interfaces.http.match_stream import router as match_stream_router
+from backend.interfaces.http.tables import router as tables_router
 from backend.protocols import RoomCreateRequest
 from backend.protocols import RoomManager
 
@@ -79,6 +80,7 @@ install_exception_handlers(app)
 app.include_router(api_v1_router)
 app.include_router(analysis_api_router)
 app.include_router(match_stream_router)
+app.include_router(tables_router)
 
 _rooms = RoomManager()
 _match_jobs = MatchJobRepository()

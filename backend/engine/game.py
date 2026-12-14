@@ -155,6 +155,9 @@ class WerewolfGame:
     Visibility. This keeps rule changes and Agent swaps localized.
     """
 
+    pace_phases = True
+    reveal_exile = False
+
     def __init__(
         self,
         *,
@@ -1740,6 +1743,7 @@ class WerewolfGame:
                 "player_id": player.id,
                 "player_name": player.name,
                 "reason": reason,
+                **({"revealed_camp": player.alignment.value} if self.reveal_exile and reason == "vote" else {}),
             },
         )
 
@@ -1964,6 +1968,8 @@ class WerewolfGame:
             except GamePaused:
                 raise
             except Exception:
+                if not player.is_ai:
+                    raise
                 logger.exception(f"Handler failed for {player.name} (seat={player.seat}) in phase {phase.value}")
                 if self._requires_strict_llm_decision(player):
                     raise
