@@ -16,7 +16,7 @@
 
 ### 先玩一局
 
-使用 Python 3.12 和 Node.js 22。在仓库根目录启动单进程 API，开发环境默认使用 SQLite。
+建议使用 Python 3.12 和 Node.js 22.13 以上的 22.x 版本。在仓库根目录启动单进程 API，开发环境默认使用 SQLite。
 
 ```bash
 python3.12 -m venv .venv
@@ -28,7 +28,7 @@ AIWEREWOLF_SKIP_DOTENV=true DATABASE_URL='' .venv/bin/python -m uvicorn backend.
 
 ```bash
 cd frontend
-npm ci
+npm ci --legacy-peer-deps
 npm run dev -- --hostname 127.0.0.1
 ```
 
