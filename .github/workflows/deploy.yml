@@ -4,9 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       image_tag:
-        description: "GHCR image tag, normally sha-<commit> or latest"
+        description: "GHCR tag sha- followed by the full 40-character commit"
         required: true
-        default: latest
         type: string
 
 concurrency:
@@ -24,10 +23,20 @@ env:
 jobs:
   deploy:
     name: Deploy via SSH
+    timeout-minutes: 12
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require a version on main
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          [[ "$IMAGE_TAG" =~ ^sha-[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "${IMAGE_TAG#sha-}" HEAD
       - name: Validate deployment contract
         env:
           DEPLOY_HOST: ${{secrets.DEPLOY_HOST}}
@@ -40,13 +49,15 @@ jobs:
           test -n "$DEPLOY_PATH"
       - name: Configure SSH
         env:
+          DEPLOY_KNOWN_HOSTS: ${{secrets.DEPLOY_KNOWN_HOSTS}}
           DEPLOY_SSH_KEY: ${{secrets.DEPLOY_SSH_KEY}}
         run: |
           install -m 700 -d ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -H "${{secrets.DEPLOY_HOST}}" >> ~/.ssh/known_hosts
-      - name: Deploy immutable image tag
+          test -n "$DEPLOY_KNOWN_HOSTS"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: Deploy the selected revision
         env:
           DEPLOY_HOST: ${{secrets.DEPLOY_HOST}}
           DEPLOY_USER: ${{secrets.DEPLOY_USER}}
@@ -54,6 +65,8 @@ jobs:
           GHCR_TOKEN: ${{secrets.GITHUB_TOKEN}}
         run: |
           set -euo pipefail
-          ssh "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "DEPLOY_PATH='${DEPLOY_PATH}' IMAGE_OWNER='${IMAGE_OWNER}' IMAGE_TAG='${IMAGE_TAG}' GHCR_TOKEN='${GHCR_TOKEN}' bash -s" \
-            < scripts/deploy_remote.sh
+          {
+            printf 'export DEPLOY_PATH=%q IMAGE_OWNER=%q IMAGE_TAG=%q GHCR_TOKEN=%q\n' \
+              "$DEPLOY_PATH" "$IMAGE_OWNER" "$IMAGE_TAG" "$GHCR_TOKEN"
+            cat scripts/deploy_remote.sh
+          } | ssh -o StrictHostKeyChecking=yes -o BatchMode=yes "${DEPLOY_USER}@${DEPLOY_HOST}" 'bash -s'

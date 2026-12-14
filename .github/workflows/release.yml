@@ -1,83 +1,54 @@
 name: Release Images
 
 on:
-  push:
-    branches: [main]
-    tags: ['v*.*.*']
-  workflow_dispatch:
-
-concurrency:
-  group: release-images-${{github.ref}}
-  cancel-in-progress: false
+  workflow_call:
+    inputs:
+      images:
+        required: true
+        type: string
 
 permissions:
   contents: read
   packages: write
 
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAMESPACE: ${{github.repository_owner}}
-
 jobs:
   publish:
-    name: Publish production images
+    name: Publish tested images to GHCR
+    if: github.event_name == 'push'
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+      - uses: actions/download-artifact@v5
         with:
-          registry: ${{env.REGISTRY}}
-          username: ${{github.actor}}
-          password: ${{secrets.GITHUB_TOKEN}}
-      - name: Extract backend metadata
-        id: backend
-        uses: docker/metadata-action@v5
-        with:
-          images: |
-            ${{env.REGISTRY}}/${{env.IMAGE_NAMESPACE}}/aiwerewolf-backend
-          tags: |
-            type=sha,format=long
-            type=ref,event=branch
-            type=ref,event=tag
-            type=raw,value=latest,enable=${{github.ref == 'refs/heads/main'}}
-      - name: Extract frontend metadata
-        id: frontend
-        uses: docker/metadata-action@v5
-        with:
-          images: |
-            ${{env.REGISTRY}}/${{env.IMAGE_NAMESPACE}}/aiwerewolf-frontend
-          tags: |
-            type=sha,format=long
-            type=ref,event=branch
-            type=ref,event=tag
-            type=raw,value=latest,enable=${{github.ref == 'refs/heads/main'}}
-      - uses: docker/setup-buildx-action@v3
-      - name: Build and push backend
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          push: true
-          tags: ${{steps.backend.outputs.tags}}
-          labels: ${{steps.backend.outputs.labels}}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: Build and push frontend
-        uses: docker/build-push-action@v6
-        with:
-          context: ./frontend
-          file: ./frontend/Dockerfile
-          push: true
-          tags: ${{steps.frontend.outputs.tags}}
-          labels: ${{steps.frontend.outputs.labels}}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: Write deployment summary
+          artifact-ids: ${{ inputs.images }}
+          merge-multiple: true
+      - name: Check both image IDs and revisions before publishing
         run: |
-          {
-            echo '### Published images'
-            echo ''
-            echo '- ghcr.io/${{github.repository_owner}}/aiwerewolf-backend:sha-${{github.sha}}'
-            echo '- ghcr.io/${{github.repository_owner}}/aiwerewolf-frontend:sha-${{github.sha}}'
-          } >> "$GITHUB_STEP_SUMMARY"
+          docker load < images.tar.gz
+          docker image inspect --format '{{.Id}}' aiwerewolf/backend:ci aiwerewolf/frontend:ci | diff -u image-ids -
+          for service in backend frontend; do
+            revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "aiwerewolf/$service:ci")
+            test "$revision" = "$GITHUB_SHA"
+          done
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish by commit and optional version
+        run: |
+          set -euo pipefail
+          tags=("sha-$GITHUB_SHA")
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]
+            tags+=("$GITHUB_REF_NAME")
+          fi
+          echo '### Published images' >> "$GITHUB_STEP_SUMMARY"
+          for service in backend frontend; do
+            image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/aiwerewolf-$service"
+            for tag in "${tags[@]}"; do
+              docker tag "aiwerewolf/$service:ci" "$image:$tag"
+              docker push "$image:$tag"
+              printf -- '- %s\n' "$image:$tag" >> "$GITHUB_STEP_SUMMARY"
+            done
+          done

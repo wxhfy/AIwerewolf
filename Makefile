@@ -70,7 +70,7 @@ deploy-status:
 
 install:
 	$(PYTHON) -m pip install -r requirements.txt
-	cd frontend && npm install --legacy-peer-deps
+	cd frontend && npm ci --legacy-peer-deps
 
 dev:
 	$(PYTHON) -m uvicorn backend.app:app --host 0.0.0.0 --port $(PORT) --reload
@@ -86,7 +86,7 @@ demo:
 
 test:
 	@if [ -d tests ]; then \
-		AIWEREWOLF_SKIP_DOTENV=true DATABASE_URL= _TEST_ALLOW_FAKE_LLM=true LLM_PROVIDER=fake AIWEREWOLF_STRICT_MODE=true ALLOW_FALLBACK=false $(PYTHON) -m pytest tests/ -q; \
+		env -u AIWEREWOLF_SQLITE_PATH AIWEREWOLF_SKIP_DOTENV=true DATABASE_URL= _TEST_ALLOW_FAKE_LLM=true LLM_PROVIDER=fake AIWEREWOLF_STRICT_MODE=true ALLOW_FALLBACK=false $(PYTHON) -m pytest tests/ -q; \
 	else \
 		$(PYTHON) -m py_compile backend/app.py backend/run_demo.py backend/eval/post_game.py; \
 	fi
@@ -100,12 +100,12 @@ test-visibility:
 	fi
 
 lint:
-	$(PYTHON) -m ruff check backend/ tests/ configs/ scripts/e2e_smoke.py scripts/verify_visibility_strict.py
-	$(PYTHON) -m ruff format --check backend/ tests/ configs/ scripts/e2e_smoke.py scripts/verify_visibility_strict.py
+	$(PYTHON) -m ruff check backend/ tests/ configs/ scripts/
+	$(PYTHON) -m ruff format --check backend/ tests/ configs/ scripts/
 
 format:
-	$(PYTHON) -m ruff check --fix backend/ tests/ configs/ scripts/e2e_smoke.py scripts/verify_visibility_strict.py
-	$(PYTHON) -m ruff format backend/ tests/ configs/ scripts/e2e_smoke.py scripts/verify_visibility_strict.py
+	$(PYTHON) -m ruff check --fix backend/ tests/ configs/ scripts/
+	$(PYTHON) -m ruff format backend/ tests/ configs/ scripts/
 
 # ------------------------------------------------------------------
 # 🗄  Database

@@ -3,12 +3,17 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{github.workflow}}-${{github.ref}}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   _TEST_ALLOW_FAKE_LLM: "true"
@@ -27,8 +32,15 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements.txt
-      - run: python -m pip install --upgrade pip ruff
+      - run: python -m pip install --upgrade pip ruff==0.17.7
       - run: ruff check backend/ tests/ configs/ scripts/
+      - run: ruff format --check backend/ tests/ configs/ scripts/
+      - run: bash -n scripts/deploy_remote.sh
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache: false
+      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.9 -shellcheck=""
 
   test:
     name: Backend tests
@@ -46,10 +58,17 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m pip check
       - run: >-
-          python -m pytest tests/ -q --timeout=120
+          python -m pytest tests/ -q --timeout=180 --junitxml=results.xml
           --ignore=tests/test_b_full_acceptance.py
           --ignore=tests/test_c_acceptance_verification.py
           --ignore=tests/test_track_b_badcase_regression.py
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-junit
+          path: results.xml
+          retention-days: 7
 
   recovery:
     name: PostgreSQL recovery and concurrent commands
@@ -97,13 +116,25 @@ jobs:
       - run: npm run build
 
   compose:
-    name: Compose contract
+    name: Container and browser integration
+    outputs:
+      images: ${{ steps.bundle.outputs.artifact-id }}
+    timeout-minutes: 25
+    env:
+      NGINX_PORT: "18080"
+      POSTGRES_PORT: "15433"
+      REDIS_PORT: "16380"
+      BACKEND_IMAGE: aiwerewolf/backend:ci
+      FRONTEND_IMAGE: aiwerewolf/frontend:ci
+      COMPOSE_PROJECT_NAME: wolfci
+      COMPOSE_FILE: docker-compose.yml:docker-compose.exercise.yml
     needs: [test, frontend, recovery]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Validate compose file
         run: |
+          docker compose -f docker-compose.yml config --quiet
           docker compose config --quiet
           docker compose -f docker-compose.yml -f docker-compose.exercise.yml -f docker-compose.observability.yml config --quiet
       - uses: docker/setup-buildx-action@v3
@@ -112,16 +143,76 @@ jobs:
         with:
           context: .
           file: ./Dockerfile
-          push: false
+          load: true
           tags: aiwerewolf/backend:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
       - name: Validate frontend image build
         uses: docker/build-push-action@v6
         with:
           context: ./frontend
           file: ./frontend/Dockerfile
-          push: false
+          load: true
           tags: aiwerewolf/frontend:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+      - name: Start isolated exercise
+        run: docker compose up -d --no-build --wait --wait-timeout 240 --scale backend=2 --scale match-worker=2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install httpx==0.28.1
+      - run: python -m scripts.compose_smoke --port "$NGINX_PORT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Play, disconnect, rejoin and review as two visitors
+        working-directory: frontend
+        env:
+          WEB: http://127.0.0.1:18080
+          EXERCISE: fake
+        run: |
+          npm ci --legacy-peer-deps
+          npx playwright install --with-deps chromium
+          node scripts/quick-smoke.mjs
+          node scripts/offline-smoke.mjs
+          node scripts/model-smoke.mjs
+      - name: Save the two tested images
+        if: github.event_name == 'push'
+        run: |
+          docker image inspect --format '{{.Id}}' "$BACKEND_IMAGE" "$FRONTEND_IMAGE" > image-ids
+          docker save "$BACKEND_IMAGE" "$FRONTEND_IMAGE" | gzip -1 > images.tar.gz
+      - uses: actions/upload-artifact@v4
+        id: bundle
+        if: github.event_name == 'push'
+        with:
+          name: tested-images-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            images.tar.gz
+            image-ids
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+      - if: failure()
+        run: docker compose ps --all
+      - if: always()
+        run: docker compose down --remove-orphans
+
+  publish:
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: compose
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/release.yml
+    with:
+      images: ${{ needs.compose.outputs.images }}

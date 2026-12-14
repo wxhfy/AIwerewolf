@@ -5,6 +5,9 @@ on:
   schedule:
     - cron: '30 18 * * *'
 
+permissions:
+  contents: read
+
 concurrency:
   group: acceptance-${{github.ref}}
   cancel-in-progress: false
@@ -33,4 +36,12 @@ jobs:
           python -m pytest tests/test_b_full_acceptance.py
           tests/test_c_acceptance_verification.py
           tests/test_track_b_badcase_regression.py
-          -q --timeout=600
+          tests/test_decision_evidence.py tests/test_audit_decisions.py
+          tests/test_track_c_recall.py tests/test_review_display.py
+          -q -rs --timeout=600 --junitxml=acceptance.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evaluation-junit
+          path: acceptance.xml
+          retention-days: 14
