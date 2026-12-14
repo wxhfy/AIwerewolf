@@ -1,5 +1,6 @@
 """快速桌只推进到下一次主动选择或新一夜。重放已确认指令，不跨请求保留游戏对象。"""
 
+from dataclasses import replace
 from random import Random
 
 from backend.agent_harness.contracts import ActionOption
@@ -35,7 +36,8 @@ class QuickTable(WerewolfGame):
     pace_phases = False
     reveal_exile = True
 
-    def __init__(self, seed: int, count: int, mode: str, role: str | None, moves: list[dict]):
+    def __init__(self, seed: int, count: int, mode: str, role: str | None, moves: list[dict], bot_version: int = 2):
+        self.bot_version = bot_version
         roles = list(get_role_configuration(count))
         self.human = 1 if mode == "play" else None
         if role and (not self.human or role not in roles):
@@ -111,6 +113,16 @@ class QuickTable(WerewolfGame):
         )
         options = [o for o in decision.action_space.options if o.action_type != "witch_save_and_poison"]
         if player.is_ai:
+            if self.bot_version == 1:
+                decision = replace(decision, domain_metadata={**decision.domain_metadata, "bot_version": 1})
+            # 通用决策历史会过滤系统消息。快速桌只补充当事人已看见的公开翻牌。
+            for event in view.public_events:
+                if event["type"] == "SYSTEM_MESSAGE" and event["payload"].get("notice") == "idiot":
+                    decision = replace(
+                        decision,
+                        domain_metadata={**decision.domain_metadata, "revealed_idiot": event["payload"]["player_id"]},
+                    )
+                    break
             chosen, speech = choose_move(decision, options, self.entropy)
         else:
             chosen, speech = self._select(request, options)

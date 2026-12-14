@@ -2,15 +2,15 @@
 
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Journal, Marks, Mark } from "@/components/table/Journal";
 import { Flight, Identity } from "@/components/table/Effects";
 import { Icon } from "@/components/table/Icon";
 import Portrait from "@/components/table/Portrait";
 import Shell from "@/components/table/Shell";
 import { TurnActions } from "@/components/table/TurnActions";
-import { Option, roles, Turn, wolf } from "@/components/table/model";
-import { describe, phaseText, position } from "@/components/table/narration";
+import { Option, roles, wolf } from "@/components/table/model";
+import { ballotRounds, describe, phaseText, position, total } from "@/components/table/narration";
 import { useTable } from "@/components/table/useTable";
 import "./table.css";
 
@@ -21,6 +21,7 @@ export default function TablePage() {
 
 function Match({ id }: { id: string }) {
   const play = useTable(id);
+  const stage = useRef<HTMLDivElement>(null);
   const key = "moon.notes." + id;
   const [marks, setMarks] = useState<Marks>(() => {
     if (typeof window === "undefined") return {};
@@ -71,6 +72,13 @@ function Match({ id }: { id: string }) {
   const writing = !!human && !play.review && !finished;
   const chosen = selection?.revision === revision ? selection.option : undefined;
   const visible = events.slice(0, cursor);
+  const rounds = ballotRounds(visible);
+  const currentVotes = event.kind === "vote" ? rounds.at(-1)?.targets : undefined;
+  const chapters =
+    play.review || finished
+      ? events.filter((e) => e.kind === "night" || e.kind === "day" || e.kind === "end")
+      : [];
+  const nextChapter = chapters.find((e) => e.seq > cursor);
   const dead = new Set(visible.filter((e) => e.kind === "death").map((e) => e.target));
   const sheriff = visible.filter((e) => e.kind === "badge").at(-1)?.target;
   const night = visible.filter((e) => e.kind === "night" || e.kind === "day").at(-1)?.kind === "night";
@@ -80,10 +88,22 @@ function Match({ id }: { id: string }) {
   const targetOptions = prompt?.options.filter((o) => o.target && o.type !== "witch_save") || [];
   const phaseName = phaseText[phase] || (night ? "夜间行动" : "白天推理");
   const result = winner === "wolf" ? "狼人阵营获胜" : "好人阵营获胜";
-  const summary = (e: Turn) => describe(e, players);
+  const overnight =
+    event.kind === "day"
+      ? visible.filter((e) => e.kind === "death" && e.day === event.day).map((e) => e.target + " 号")
+      : [];
+  const summary = overnight.length
+    ? "天亮了，昨夜" + overnight.join("、") + "出局。"
+    : describe(event, players);
   const paused = !running || !!prompt || finished;
+  function revisit(seq: number) {
+    setRunning(false);
+    seek(seq);
+    stage.current?.scrollIntoView({ block: "nearest" });
+  }
   function fast() {
-    if (atTip) step();
+    if (nextChapter) seek(nextChapter.seq);
+    else if (atTip) step();
     else seek(events.length);
   }
   return (
@@ -118,23 +138,21 @@ function Match({ id }: { id: string }) {
         {(play.review || finished) && (
           <div className="chapters" aria-label="回看对局">
             <span>回看</span>
-            {events
-              .filter((e) => e.kind === "night" || e.kind === "day" || e.kind === "end")
-              .map((e) => (
-                <button
-                  key={e.seq}
-                  onClick={() => {
-                    seek(e.seq);
-                    setRunning(e.kind !== "end");
-                  }}
-                >
-                  {e.kind === "end" ? "终局" : e.day + (e.kind === "night" ? " 夜" : " 天")}
-                </button>
-              ))}
+            {chapters.map((e) => (
+              <button
+                key={e.seq}
+                onClick={() => {
+                  seek(e.seq);
+                  setRunning(e.kind !== "end");
+                }}
+              >
+                {e.kind === "end" ? "终局" : e.day + (e.kind === "night" ? " 夜" : " 天")}
+              </button>
+            ))}
           </div>
         )}
         <div className="playGrid">
-          <div className="stage">
+          <div className="stage" ref={stage}>
             <div className="felt">
               <div className="tableRing" aria-hidden="true" />
               <Flight event={event} key={"line" + event.seq} count={players.length} />
@@ -143,6 +161,7 @@ function Match({ id }: { id: string }) {
                   const { x, y } = position(p.seat, players.length);
                   const option = targetOptions.find((o) => o.target === p.seat);
                   const gone = dead.has(p.seat);
+                  const votes = currentVotes?.get(p.seat);
                   const role = p.known || finished ? p.role : undefined;
                   const check = visible.find((e) => e.kind === "check" && e.target === p.seat);
                   const label = role
@@ -168,9 +187,15 @@ function Match({ id }: { id: string }) {
                         event.target === p.seat ? "receiving" : "",
                       ].join(" ")}
                       style={{ left: x + "%", top: y + "%" }}
-                      aria-label={
-                        p.seat + "号 " + p.name + (role ? " " + roles[role][0] : "") + (gone ? " 已出局" : "")
-                      }
+                      aria-label={[
+                        p.seat + "号",
+                        p.name,
+                        label,
+                        gone && "已出局",
+                        votes && total(votes) + "票",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
                       disabled={!option || busy}
                       onClick={() =>
                         select({ revision, option: chosen?.id === option?.id ? undefined : option })
@@ -182,6 +207,11 @@ function Match({ id }: { id: string }) {
                         {sheriff === p.seat && (
                           <span className="badge" aria-label="警长">
                             <Icon name="crown" size={18} />
+                          </span>
+                        )}
+                        {votes && (
+                          <span className="seatVotes" key={votes.length}>
+                            {total(votes)} 票
                           </span>
                         )}
                         {gone && <span className="deadTag">出局</span>}
@@ -226,7 +256,7 @@ function Match({ id }: { id: string }) {
                             : "夜间行动"
                           : "法官播报"}
                 </div>
-                <p aria-live="polite">{summary(event)}</p>
+                <p aria-live="polite">{summary}</p>
               </div>
             </div>
             <div className="commandPanel">
@@ -295,11 +325,13 @@ function Match({ id }: { id: string }) {
                     <Icon name="fast" size={18} />
                     {busy
                       ? "同步中"
-                      : atTip
-                        ? "下一夜"
-                        : table.prompt?.kind === "CONTINUE" || winner
-                          ? "本轮末尾"
-                          : "到我行动"}
+                      : nextChapter
+                        ? "下一节"
+                        : atTip
+                          ? "下一夜"
+                          : table.prompt?.kind === "CONTINUE" || winner
+                            ? "本轮末尾"
+                            : "到我行动"}
                   </button>
                 </div>
               )}
@@ -307,6 +339,8 @@ function Match({ id }: { id: string }) {
           </div>
           <Journal
             marks={marks}
+            rounds={rounds}
+            revisit={play.review || finished ? revisit : undefined}
             mark={writing ? mark : undefined}
             visible={visible}
             players={players}

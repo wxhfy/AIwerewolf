@@ -89,3 +89,22 @@ export function position(seat: number, count: number) {
   const angle = ((seat - 1) * Math.PI * 2) / count;
   return { x: 50 - 41 * Math.sin(angle), y: 50 + 37 * Math.cos(angle) };
 }
+
+// 计票只读已经播到的部分。警选、放逐和加赛各记一轮。
+export function ballotRounds(visible: Turn[]) {
+  const rounds: { title: string; last: number; targets: Map<number, Turn[]> }[] = [];
+  for (const e of visible) {
+    if (e.kind !== "vote" || !e.target) continue;
+    const title = "第 " + e.day + " 天　" + e.text;
+    let round = rounds.at(-1);
+    if (!round || round.title !== title) {
+      round = { title, last: e.seq, targets: new Map() };
+      rounds.push(round);
+    }
+    round.last = e.seq;
+    round.targets.set(e.target, [...(round.targets.get(e.target) || []), e]);
+  }
+  return rounds;
+}
+
+export const total = (votes: Turn[]) => votes.reduce((sum, e) => sum + (e.weight ?? 1), 0);

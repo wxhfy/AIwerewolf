@@ -7,6 +7,12 @@ from random import Random
 from backend.agent_harness.contracts import ActionOption
 from backend.agent_harness.contracts import DecisionRequest
 
+# 只认句首或分句开头的直接表态，避免把“不投 3 号”“聊聊投 4 号的事”算作指控。
+_STANCE = re.compile(
+    r"(?:^|[，。！？；、,.!?;])\s*(?:这轮|今天)?(?:我(?:的|来|先|更|还是|也|会把)?|先)?"
+    r"(怀疑|质疑|查杀|票给|投|出|归票|想出|票先压在)\s*(\d{1,2})\s*号"
+)
+
 
 def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Random) -> tuple[ActionOption, str]:
     info = request.information_state
@@ -26,6 +32,9 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
     suspects = set()
     evidence = Counter()
     recent = []
+    promised = None
+    legacy = request.domain_metadata.get("bot_version") == 1
+    revealed = None if legacy else request.domain_metadata.get("revealed_idiot")
     for event in info.visible_history:
         data = event["payload"]
         if data.get("kind") == "seer_result":
@@ -43,20 +52,46 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
             continue
         text = data["speech"]
         speaker = data["actor_id"]
-        if "我是预言家" in text or "我跳预言家" in text:
+        if legacy:
+            if "我是预言家" in text or "我跳预言家" in text:
+                claims.add(speaker)
+                for seat in re.findall(r"验了(\d+)号，是好人", text):
+                    cleared.add(by_seat.get(int(seat)))
+                for seat in re.findall(r"查杀(\d+)号", text):
+                    suspects.add(by_seat.get(int(seat)))
+            for number in re.findall(r"(?:怀疑|查杀|票给|投|出|归票|质疑)\s*(\d{1,2})\s*号", text):
+                accused = by_seat.get(int(number))
+                if accused in seats and speaker != accused:
+                    pressure[accused] += 1.0 if event["day"] == day else 0.3
+                    if "查杀" in text:
+                        pressure[accused] += 1.6
+                    if speaker != me["id"] and event["day"] == day:
+                        recent.append((speaker, accused))
+            continue
+        claims_seer = "我是预言家" in text or "我跳预言家" in text
+        if claims_seer:
             claims.add(speaker)
-            for seat in re.findall(r"验了(\d+)号，是好人", text):
+            for seat in re.findall(r"验了\s*(\d{1,2})\s*号[，,]\s*是好人", text):
                 cleared.add(by_seat.get(int(seat)))
-            for seat in re.findall(r"查杀(\d+)号", text):
-                suspects.add(by_seat.get(int(seat)))
-        for number in re.findall(r"(?:怀疑|查杀|票给|投|出|归票|质疑)\s*(\d{1,2})\s*号", text):
+        for verb, number in _STANCE.findall(text):
             accused = by_seat.get(int(number))
-            if accused in seats and speaker != accused:
-                pressure[accused] += 1.0 if event["day"] == day else 0.3
-                if "查杀" in text:
-                    pressure[accused] += 1.6
-                if speaker != me["id"] and event["day"] == day:
-                    recent.append((speaker, accused))
+            if accused not in seats or speaker == accused:
+                continue
+            pressure[accused] += 1.0 if event["day"] == day else 0.3
+            if verb == "查杀":
+                pressure[accused] += 1.6
+                if claims_seer:
+                    suspects.add(accused)
+            if event["day"] != day:
+                continue
+            if speaker != me["id"]:
+                recent.append((speaker, accused))
+            elif verb not in {"怀疑", "质疑", "查杀"} and event["phase"] in {
+                "DAY_SPEECH",
+                "DAY_SHERIFF_CLOSING",
+                "DAY_PK_SPEECH",
+            }:
+                promised = accused
     scores = {pid: rng.random() * 2.5 + min(pressure[pid], 3) * rng.uniform(0.25, 1.25) for pid in others}
     for pid in others:
         if not pack:
@@ -73,21 +108,30 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
             scores[pid] += 0.8
         if pid in claims and me["role"] == "Seer":
             scores[pid] += 10
+    # 翻牌是公开事实。狼人仍可将已明牌的好人作为夜袭目标。
+    if revealed in scores and (not pack or kind == "VOTE" or options[0].action_type == "talk"):
+        scores[revealed] = float("-inf")
     target = max(others, key=scores.get) if others else me["id"]
     if options[0].action_type == "talk":
         return options[0], _speak(request, rng, target, seats, checks, votes, claims, pack, suspects, recent)
     targets = [o for o in options if o.parameters.get("target_id")]
     if not targets:
         return options[0], ""
+    if kind == "VOTE" and promised and promised != revealed:
+        # 兑现本轮最后一次明确报票。加赛只允许在新的合法候选人里选。
+        for option in targets:
+            if option.parameters["target_id"] == promised:
+                return option, ""
     if kind == "WITCH":
         save = next((o for o in options if o.action_type == "witch_save"), None)
         if save and (day == 1 or save.parameters["target_id"] == me["id"] or rng.random() < 0.7):
             return save, ""
-        poison = [o for o in targets if o.action_type == "witch_poison"]
+        poison = [o for o in targets if o.action_type == "witch_poison" and o.parameters["target_id"] != revealed]
         if day < 2 or not poison or rng.random() > 0.5:
             return options[0], ""
         targets = poison
     elif kind == "DIVINE":
+        targets = [o for o in targets if o.parameters["target_id"] != revealed] or targets
         targets = [o for o in targets if o.parameters["target_id"] not in checks] or targets
     elif kind == "WOLF_TEAM_VOTE":
         if rng.random() < 0.55:
@@ -96,8 +140,17 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
     elif kind == "BOOM":
         if rng.random() > (0.65 if pressure[me["id"]] else 0.13):
             return options[-1], ""
+        if legacy:
+            return max(targets, key=lambda o: scores.get(o.parameters["target_id"], 0)), ""
+        opponents = [o for o in targets if o.parameters["target_id"] not in pack]
+        if not opponents:
+            return options[-1], ""
+        targets = [o for o in opponents if o.parameters["target_id"] in claims] or opponents
     elif kind in {"GUARD", "TRANSFER_BADGE", "BADGE_ELECTION"}:
-        trusted = [o for o in targets if o.parameters["target_id"] in (pack or claims)]
+        confirmed = {pid for pid, is_wolf in checks.items() if not is_wolf and not legacy}
+        if revealed:
+            confirmed.add(revealed)
+        trusted = [o for o in targets if o.parameters["target_id"] in (pack or confirmed or claims)]
         return rng.choice(trusted or targets), ""
     return max(targets, key=lambda o: scores.get(o.parameters["target_id"], 0)), ""
 
@@ -168,7 +221,9 @@ def _speak(request, rng, target, seats, checks, votes, claims, pack, suspects, r
         )
     if kind == "BADGE_SPEECH":
         if pack and not (pack & claims) and rng.random() < 0.55:
-            return f"我跳预言家，昨晚验到{n}号是狼。警徽给我，明晚再验一个。"
+            if request.domain_metadata.get("bot_version") == 1:
+                return f"我跳预言家，昨晚验到{n}号是狼。警徽给我，明晚再验一个。"
+            return f"我跳预言家，查杀{n}号。警徽给我，明晚再验一个。"
         return fresh(
             [
                 f"我上警是想先定个方向。{n}号，要是有人对跳，你信谁？",

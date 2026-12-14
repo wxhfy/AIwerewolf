@@ -651,7 +651,7 @@
   .gameInfo > span {
     display: none;
   }
-  .flight {
+  .moonApp .flight {
     display: none;
   }
   .receiving .avatar {
@@ -854,5 +854,50 @@
   .commandPanel {
     padding-block: 10px;
     min-height: 74px;
+  }
+}
+
+.seatVotes {
+  position: absolute;
+  top: -11px;
+  left: -10px;
+  background: var(--red);
+  border: 1px solid #f4e8c9;
+  color: #fff5da;
+  font: 600 13px/1.5 var(--serif);
+  padding: 0 6px;
+  white-space: nowrap;
+  border-radius: 3px;
+  z-index: 2;
+  box-shadow: 0 2px 4px #321f1533;
+  animation: notice 0.22s ease-out;
+}
+.line mark {
+  color: var(--red);
+  font-weight: 600;
+  background: linear-gradient(transparent 65%, #c47d3540 65%);
+}
+.ballots h3 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.revisit {
+  font: 14px/2 sans-serif;
+  color: var(--tone);
+  border-bottom: 1px dashed currentColor;
+}
+.line .revisit {
+  display: block;
+  margin-left: auto;
+}
+.revisit:hover {
+  color: var(--red);
+}
+@media (max-width: 720px) {
+  .seatVotes {
+    font-size: 11px;
+    left: -12px;
+    padding: 0 4px;
   }
 }

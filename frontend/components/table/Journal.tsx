@@ -1,23 +1,27 @@
 import { useEffect, useRef, useState } from "react";
 import { Player, Turn } from "./model";
-import { describe, phaseText } from "./narration";
+import { ballotRounds, describe, phaseText, total } from "./narration";
 
-function Ballots({ events, players }: { events: Turn[]; players: Player[] }) {
-  const rounds = new Map<string, Map<number, Turn[]>>();
-  for (const e of events) {
-    if (e.kind !== "vote" || !e.target) continue;
-    const key = "第 " + e.day + " 天　" + e.text;
-    if (!rounds.has(key)) rounds.set(key, new Map());
-    const targets = rounds.get(key)!;
-    targets.set(e.target, [...(targets.get(e.target) || []), e]);
-  }
-  if (!rounds.size) return <p className="hint">还没有人投票。</p>;
-  const total = (votes: Turn[]) => votes.reduce((sum, e) => sum + (e.weight || 1), 0);
+type BallotProps = {
+  rounds: ReturnType<typeof ballotRounds>;
+  players: Player[];
+  revisit?: (seq: number) => void;
+};
+
+function Ballots({ rounds, players, revisit }: BallotProps) {
+  if (!rounds.length) return <p className="hint">还没有人投票。</p>;
   return (
     <>
-      {Array.from(rounds).map(([title, targets]) => (
+      {rounds.map(({ title, targets, last }) => (
         <section className="ballots" key={title}>
-          <h3>{title}</h3>
+          <h3>
+            {title}
+            {revisit && (
+              <button className="revisit" onClick={() => revisit(last)}>
+                回看计票
+              </button>
+            )}
+          </h3>
           {Array.from(targets)
             .sort((a, b) => total(b[1]) - total(a[1]))
             .map(([seat, votes]) => (
@@ -41,6 +45,13 @@ function Ballots({ events, players }: { events: Turn[]; players: Player[] }) {
   );
 }
 
+// 将整个座号当作一个词，不能把 12 号算成 2 号。单纯提及不等于指控。
+const seatNumber = /([0-9０-９]+\s*号)/u;
+
+function namesSeat(part: string, seat: number) {
+  return part.endsWith("号") && parseInt(part.normalize("NFKC")) === seat;
+}
+
 type Tab = "记事" | "票型" | "笔记";
 export type Mark = "疑狼" | "偏好人";
 export type Marks = Partial<Record<number, Mark>>;
@@ -48,17 +59,18 @@ export type Marks = Partial<Record<number, Mark>>;
 export function Journal({
   marks,
   mark,
+  rounds,
+  revisit,
   visible,
   players,
   human,
   finished,
   paused,
   prompt,
-}: {
+}: BallotProps & {
   marks: Marks;
   mark?: (seat: number, value: Mark) => void;
   visible: Turn[];
-  players: Player[];
   human: number | null;
   finished: boolean;
   paused: boolean;
@@ -67,12 +79,24 @@ export function Journal({
   const [tab, filter] = useState<Tab>("记事");
   const [seat, choose] = useState(human === 1 ? 2 : 1);
   const notebook = tab === "笔记";
-  const lines = notebook ? visible.filter((e) => e.actor === seat || e.target === seat) : visible;
+  const canMark =
+    mark &&
+    !players[seat - 1].known &&
+    !visible.some((e) => e.target === seat && (e.kind === "check" || e.kind === "reveal"));
+  const lines = notebook
+    ? visible.filter(
+        (e) =>
+          e.actor === seat ||
+          e.target === seat ||
+          (e.kind === "speech" && e.text.split(seatNumber).some((part) => namesSeat(part, seat))),
+      )
+    : visible;
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const cursor = visible.at(-1)?.seq;
   useEffect(() => {
     if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [lines.length, tab, seat]);
+  }, [lines.length, tab, seat, cursor]);
   const toggle = (votes: Tab) => {
     follow.current = true;
     filter(votes);
@@ -103,18 +127,13 @@ export function Journal({
               </option>
             ))}
           </select>
-          {mark &&
-            !players[seat - 1].known &&
+          {canMark &&
             (["疑狼", "偏好人"] as const).map((value) => (
               <button key={value} aria-pressed={marks[seat] === value} onClick={() => mark(seat, value)}>
                 {value}
               </button>
             ))}
-          <small>
-            {mark && !players[seat - 1].known
-              ? "仅自己可见，再点一次取消标记。"
-              : "按时间查阅该席位的行动和得票。"}
-          </small>
+          <small>{canMark ? "标记仅自己可见，再点一次取消。" : "按时间查阅发言、他人点名和票型。"}</small>
         </div>
       )}
       <div
@@ -126,7 +145,7 @@ export function Journal({
         }}
       >
         {tab === "票型" ? (
-          <Ballots events={visible} players={players} />
+          <Ballots rounds={rounds} players={players} revisit={revisit} />
         ) : !lines.length ? (
           <p className="hint">此人还没有留下记录。</p>
         ) : (
@@ -141,7 +160,13 @@ export function Journal({
                       {phaseText[e.phase]}
                     </small>
                   </b>
-                  <p>{e.text}</p>
+                  <p>
+                    {notebook
+                      ? e.text
+                          .split(seatNumber)
+                          .map((part, i) => (namesSeat(part, seat) ? <mark key={i}>{part}</mark> : part))
+                      : e.text}
+                  </p>
                 </>
               ) : (
                 <>
@@ -151,9 +176,19 @@ export function Journal({
                       {e.weight === 1.5 ? " · 警长 1.5 票" : ""}
                     </small>
                   )}
+                  {notebook && e.kind !== "vote" && (
+                    <small>
+                      第 {e.day} {e.phase.startsWith("NIGHT") ? "夜" : "天"}
+                    </small>
+                  )}
                   {e.private && human && <small>仅自己可见</small>}
                   {describe(e, players)}
                 </>
+              )}
+              {notebook && revisit && (
+                <button className="revisit" onClick={() => revisit(e.seq)}>
+                  回到此处
+                </button>
               )}
             </div>
           ))

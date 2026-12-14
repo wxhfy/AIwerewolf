@@ -39,9 +39,15 @@ async function play(width, height, role) {
             assert.equal(await page.locator(".seat").nth(2).locator("small").innerText(), "疑狼");
             await page.reload({ waitUntil: "networkidle" });
             assert.equal(await page.locator(".seat").nth(2).locator("small").innerText(), "疑狼");
-            await page.locator(".seat.legal").first().click();
+            const checked = page.locator(".seat.legal").first();
+            const checkedSeat = await checked.locator(".avatar b").innerText();
+            await checked.click();
             await page.locator(".actionBtns .goldBtn").click();
             await page.locator(".line.check.personal").waitFor();
+            await press("笔记");
+            await page.getByLabel("查阅座位").selectOption(checkedSeat);
+            assert.equal(await button("疑狼").count(), 0, "查验结果明确后不再提示猜测阵营");
+            await press("记事");
         } else {
             await page.getByRole("button", { name: /12 人/ }).click();
             await press("旁观");
@@ -83,14 +89,61 @@ async function play(width, height, role) {
             await page.waitForTimeout(60);
         }
         await button("回看本局").waitFor();
+        // 从这盘的公开发言取一条真实的点名记录，不能把 12 号算作 2 号。
+        await press("记事");
+        const clue = await page.locator(".line.speech").evaluateAll((rows) => {
+            for (const row of rows) {
+                const text = row.querySelector("p").textContent;
+                const speaker = parseInt(row.querySelector("b").textContent);
+                const target = parseInt(text.match(/\d+\s*号/)?.[0]);
+                if (target && speaker !== target) return { target, text };
+            }
+        });
+        assert(clue, "应有点名发言");
         await press("笔记");
+        await page.getByLabel("查阅座位").selectOption(String(clue.target));
+        const mention = page.locator(".line.speech").filter({ hasText: clue.text }).first();
+        assert(await mention.count(), "该席的笔记应收录其他人提到自己的发言");
+        assert.equal(parseInt(await mention.locator("mark").first().textContent()), clue.target);
+        await mention.getByRole("button", { name: "回到此处" }).click();
+        assert.equal(await page.locator(".announcement p").textContent(), clue.text);
+        assert(await button("播放").count(), "回看线索后应停在证据发生时");
+        await press("终局");
         await page.getByLabel("查阅座位").selectOption("1");
         assert.equal(await button("疑狼").count(), 0);
         await press("票型");
-        await page.locator(".ballots").first().waitFor();
+        const weighted = page.locator(".ballots").filter({ hasText: "警长）" });
+        const round = (await weighted.count()) ? weighted.first() : page.locator(".ballots").first();
+        await round.waitFor();
+        const tallies = await round
+            .locator(".voters")
+            .evaluateAll((groups) =>
+                groups.map((group) => [
+                    parseInt(group.parentElement.querySelector("strong").textContent),
+                    [...group.children].reduce((sum, voter) => sum + (voter.textContent.includes("警长") ? 1.5 : 1), 0),
+                ]),
+            );
+        await round.getByRole("button", { name: "回看计票" }).click();
+        assert.deepEqual(
+            await page
+                .locator(".seat .seatVotes")
+                .evaluateAll((chips) =>
+                    chips.map((chip) => [
+                        parseInt(chip.parentElement.querySelector("b").textContent),
+                        parseFloat(chip.textContent),
+                    ]),
+                ),
+            tallies.sort(([a], [b]) => a - b),
+        );
+        if (width < 500) assert.equal(await page.locator(".flight").isVisible(), false, "手机网格不应显示圆桌飞票");
+        await press("终局");
         await press("回看本局");
         await press("暂停");
         if (role) assert.equal(await page.locator(".seat small:empty").count(), 8);
+        assert.equal(await page.locator(".seatVotes").count(), 0);
+        assert.equal(await page.locator(".ballots").count(), 0);
+        await press("下一节");
+        assert.match(await page.locator(".phaseChip").innerText(), /第 1 天/);
         await press("终局");
         await page.getByRole("link", { name: "回村" }).click();
         await press("对局簿");

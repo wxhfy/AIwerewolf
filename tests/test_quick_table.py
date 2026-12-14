@@ -144,3 +144,106 @@ def test_journal_survives_localized_system_messages():
         if event.type == EventType.SYSTEM_MESSAGE:
             event.payload["message"] = "系统提示"
     assert game._timeline() == table["events"]
+
+
+def test_local_votes_honor_final_call_and_respect_runoff_targets():
+    from backend.application.matches.quick import QuickTable
+    from backend.engine.models import EventType
+    from backend.engine.models import Phase
+    from backend.engine.models import Role
+
+    game = QuickTable(5, 9, "watch", None, [])
+    voter = next(p for p in game.state.players if p.role == Role.VILLAGER)
+    others = [p for p in game.state.players if p.id != voter.id]
+    game.state.day = 1
+    game.state.phase = Phase.DAY_SPEECH
+    game._log(EventType.CHAT_MESSAGE, "public", {"actor_id": voter.id, "speech": f"我先投{others[0].seat}号。"})
+    game.state.phase = Phase.DAY_SHERIFF_CLOSING
+    game._log(EventType.CHAT_MESSAGE, "public", {"actor_id": voter.id, "speech": f"我来归票{others[1].seat}号。"})
+    game.state.phase = Phase.DAY_VOTE
+    assert {game._ask(voter, "VOTE").target_id for _ in range(10)} == {others[1].id}
+    game.state.pk_targets = [others[2].id, others[3].id]
+    assert game._ask(voter, "VOTE").target_id in game.state.pk_targets
+
+
+def test_negated_vote_and_past_vote_are_not_new_accusations():
+    from backend.application.matches.quick import QuickTable
+    from backend.engine.models import EventType
+    from backend.engine.models import Phase
+    from backend.engine.models import Role
+
+    def choices(speech):
+        game = QuickTable(12, 9, "watch", None, [])
+        game.state.day = 2
+        game.state.phase = Phase.DAY_SPEECH
+        game._log(EventType.CHAT_MESSAGE, "public", {"actor_id": "1", "speech": speech})
+        game.state.phase = Phase.DAY_VOTE
+        voter = next(p for p in game.state.players if p.role == Role.VILLAGER and p.id not in {"1", "3"})
+        return [game._ask(voter, "VOTE").target_id for _ in range(15)]
+
+    neutral = choices("我再听听。")
+    assert choices("我不投 3 号。想听 5 号聊聊投4号的事。") == neutral
+    assert choices("我怀疑 3 号。") != neutral
+    assert choices("我是预言家，没有查杀3号。") == choices("我是预言家。")
+    assert choices("我是预言家，查杀 3 号。") == choices("我是预言家，查杀3号。")
+
+
+def test_village_uses_only_public_idiot_reveal():
+    from backend.application.matches.quick import QuickTable
+    from backend.engine.models import EventType
+    from backend.engine.models import Phase
+    from backend.engine.models import Role
+
+    game = QuickTable(9, 12, "watch", None, [])
+    idiot = next(p for p in game.state.players if p.role == Role.IDIOT)
+    seer = next(p for p in game.state.players if p.role == Role.SEER)
+    game.state.day = 1
+    game.state.phase = Phase.DAY_SPEECH
+    game._log(EventType.CHAT_MESSAGE, "public", {"actor_id": idiot.id, "speech": "我是预言家。"})
+    game.state.phase = Phase.NIGHT_SEER_ACTION
+    assert game._ask(seer, "DIVINE").target_id == idiot.id
+    game.state.phase = Phase.DAY_RESOLVE
+    game._log(EventType.SYSTEM_MESSAGE, "public", {"notice": "idiot", "player_id": idiot.id})
+    game.state.day = 2
+    game.state.phase = Phase.NIGHT_SEER_ACTION
+    assert game._ask(seer, "DIVINE").target_id != idiot.id
+
+
+def test_white_wolf_prioritizes_enemy_claim_over_pack_claim():
+    from backend.application.matches.quick import QuickTable
+    from backend.engine.models import Alignment
+    from backend.engine.models import EventType
+    from backend.engine.models import Phase
+    from backend.engine.models import Role
+
+    game = QuickTable(19, 12, "watch", None, [])
+    king = next(p for p in game.state.players if p.role == Role.WHITE_WOLF_KING)
+    ally = next(p for p in game.state.players if p.role == Role.WEREWOLF)
+    rival = next(p for p in game.state.players if p.alignment == Alignment.VILLAGE)
+    game.state.day = 1
+    game.state.phase = Phase.DAY_SPEECH
+    for speaker in (ally, rival):
+        game._log(
+            EventType.CHAT_MESSAGE, "public", {"actor_id": speaker.id, "speech": f"我是预言家，查杀{king.seat}号。"}
+        )
+    targets = [game._ask(king, "BOOM").target_id for _ in range(20)]
+    assert {t for t in targets if t} == {rival.id}
+    assert None in targets
+
+
+def test_previous_table_replays_pre_upgrade_actions():
+    import hashlib
+
+    from backend.application.matches.table_service import _run
+
+    setup = {"seed": 0, "count": 9, "mode": "watch", "role": None}
+    moves = []
+    for _ in range(10):
+        table = _run(setup, moves)
+        if table["winner"]:
+            break
+        moves.append({"option": table["prompt"]["options"][0]["id"]})
+    # Frozen event digest from the first release, before bot strategy versioning.
+    assert hashlib.sha256(json.dumps(table["events"], sort_keys=True).encode()).hexdigest() == (
+        "e8ba545381a965fdd5a2b9c6db0003351eb964c18c69f119589c1a5afcf9e0ec"
+    )

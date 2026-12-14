@@ -11,13 +11,13 @@ from backend.db.models import TableSession
 
 def _run(setup: dict, moves: list) -> dict:
     try:
-        return QuickTable(**setup, moves=moves).play_turn()
+        return QuickTable(**{"bot_version": 1, **setup}, moves=moves).play_turn()
     except IllegalMove as exc:
         raise ServiceError(422, "invalid_move", str(exc)) from exc
 
 
 def create(owner: str, setup: dict) -> str:
-    setup = {**setup, "seed": secrets.randbits(60)}
+    setup = {**setup, "bot_version": 2, "seed": secrets.randbits(60)}
     projection = _run(setup, [])
     with SessionLocal.begin() as db:
         table = TableSession(owner=owner, setup=setup, moves=[], projection=projection)

@@ -92,9 +92,12 @@ export function useTable(id: string) {
   }, [atTip, busy, cursor, send, table]);
   useEffect(() => {
     if (!running || help || dealing || !event || busy || finished || error || prompt) return;
-    const ms =
-      event.kind === "speech" ? Math.max(2200, event.text.length * 105) : event.kind === "vote" ? 560 : 1450;
-    const timer = setTimeout(step, ms / speed);
+    // 快放也要让飞票动画落到目标。查验、出局等关键信息多留一点时间。
+    let ms = Math.max(450, 1450 / speed);
+    if (event.kind === "speech") ms = Math.max(1000, 2200 / speed, (event.text.length * 105) / speed);
+    if (event.kind === "vote") ms = Math.max(400, 720 / speed);
+    if (["check", "death", "reveal", "badge"].includes(event.kind)) ms = Math.max(850, 2200 / speed);
+    const timer = setTimeout(step, ms);
     return () => clearTimeout(timer);
   }, [running, help, dealing, event, busy, finished, error, prompt, step, speed]);
   function accept() {
