@@ -1062,7 +1062,11 @@ class ReplayBundleBuilder:
                     "persona_id": (state.player(record.player_id).persona or {}).get("name"),
                     "model_name": state.player(record.player_id).model_name,
                     "parsed_success": bool(record.is_valid),
-                    "fallback_used": bool((record.parsed_action or {}).get("source") == "fallback"),
+                    "fallback_used": bool(
+                        (record.parsed_action or {}).get("source") == "fallback"
+                        or (record.metadata or {}).get("fallback_used")
+                        or (record.metadata or {}).get("fallback")
+                    ),
                     "error_type": record.error_type,
                 }
                 for record in state.decision_records
@@ -1932,63 +1936,6 @@ def _build_leaderboard_snapshot(review_report: dict[str, Any]) -> dict[str, Any]
     return {key: value.to_dict() for key, value in result.items()}
 
 
-def _record_knowledge_usage(state: GameState, review_report: dict[str, Any]) -> list[dict[str, Any]]:
-    """Track C §20 feedback loop. For each AgentDecision that retrieved
-    knowledge docs (recorded via retrieved_knowledge_ids), look up whether
-    that player got tagged in a BadCase on the same day; mark the knowledge
-    helpful if not, otherwise mark it as failure. This is what eventually
-    lets DreamJob deprecate consistently-unhelpful docs."""
-    bad_case_player_days: set[tuple[str, int]] = set()
-    for case in review_report.get("bad_cases", []):
-        player_name = case.get("player_name") or ""
-        day = case.get("day")
-        if player_name and day is not None:
-            bad_case_player_days.add((player_name, int(day)))
-    feedback: list[dict[str, Any]] = []
-    try:
-        from backend.db.persist import record_knowledge_usage
-    except Exception:
-        record_knowledge_usage = None  # type: ignore
-    player_name_by_id = {p.id: p.name for p in state.players}
-    for record in state.decision_records:
-        parsed = record.parsed_action or {}
-        doc_ids = list(parsed.get("retrieved_knowledge_ids") or [])
-        if not doc_ids:
-            continue
-        player_name = player_name_by_id.get(record.player_id, "")
-        helpful = (player_name, int(record.day)) not in bad_case_player_days
-        for doc_id in doc_ids:
-            feedback.append(
-                {
-                    "doc_id": doc_id,
-                    "player_id": record.player_id,
-                    "day": record.day,
-                    "phase": record.phase,
-                    "helpful": helpful,
-                }
-            )
-            if record_knowledge_usage is not None:
-                try:
-                    record_knowledge_usage(
-                        {
-                            "game_id": state.id,
-                            "decision_id": record.id,
-                            "player_id": record.player_id,
-                            "knowledge_doc_id": doc_id,
-                            "retrieved": True,
-                            "used": True,
-                            "decision_outcome": "good" if helpful else "bad",
-                            "helpful": helpful,
-                            "metadata": {"day": record.day, "phase": record.phase},
-                        }
-                    )
-                except Exception:
-                    # Persistence is best-effort; an in-memory store still
-                    # has the truth in the feedback list above.
-                    pass
-    return feedback
-
-
 def _compute_per_step_scores(
     state: GameState,
     replay_bundle: ReplayBundle,
@@ -2058,7 +2005,7 @@ def _compute_per_step_scores(
                 "phase": decision.get("phase", ""),
                 "target_id": pa.get("target_id", ""),
                 "action_type": pa.get("action_type", ""),
-                "raw_text": str(pa.get("reasoning", "") or ""),
+                "raw_text": str(pa.get("speech") or pa.get("reasoning") or ""),
             }
         )
 
@@ -2090,166 +2037,6 @@ def _compute_per_step_scores(
         }
         for s in scores
     ]
-
-
-def _extract_and_store_knowledge(
-    state: GameState,
-    per_step_scores: list[dict[str, Any]],
-    decisions: list[dict[str, Any]],
-) -> int:
-    """Extract Track C knowledge from Track B enriched per-step scores.
-
-    Converts Track B's per-step score dicts into ScoredStep objects, groups by
-    player into PlayerReviewReports, calls KnowledgeAbstractor, and persists
-    lessons to PostgreSQL.
-
-    Returns number of lessons stored (0 if skipped or failed).
-    """
-    try:
-        from collections import defaultdict
-
-        import psycopg2
-
-        from backend.db.database import DEFAULT_DB_URL
-        from backend.eval.knowledge_abstractor import KnowledgeAbstractor
-        from backend.eval.knowledge_abstractor import store_lessons_to_db
-        from backend.eval.per_step_scorer import PlayerReviewReport
-        from backend.eval.per_step_scorer import ScoredStep
-
-        if not DEFAULT_DB_URL.startswith(("postgres://", "postgresql://")):
-            return 0
-
-        # 1. Check if Track B already extracted knowledge for this game
-        conn = psycopg2.connect(DEFAULT_DB_URL)
-        c = conn.cursor()
-        import json as _track_c_json
-
-        c.execute(
-            "SELECT COUNT(*) FROM strategy_knowledge_docs WHERE source_report_ids @> %s::jsonb",
-            (_track_c_json.dumps([state.id]),),
-        )
-        existing = c.fetchone()[0]
-        c.close()
-        conn.close()
-        if existing > 0:
-            import logging
-
-            logging.getLogger(__name__).info(
-                f"Knowledge already extracted for game {state.id} ({existing} lessons), skipping"
-            )
-            return existing
-
-        # 2. Build lookup: decision_id → decision dict (for raw_text, player_id)
-        decision_lookup: dict[str, dict] = {}
-        for dec in decisions:
-            did = dec.get("decision_id", "")
-            if did:
-                decision_lookup[did] = dec
-
-        # 3. Build ScoredStep objects from per_step_scores + decision lookup
-        by_player: dict[str, list[ScoredStep]] = defaultdict(list)
-        players = {p.id: p for p in state.players}
-
-        for ps in per_step_scores:
-            did = ps.get("decision_id", "")
-            dec = decision_lookup.get(did, {})
-            pid = dec.get("player_id", "")
-            if not pid:
-                continue
-            phase = str(ps.get("phase", ""))
-            step_type = _phase_to_step_type(phase)
-            role = str(ps.get("role", ""))
-            score = float(ps.get("overall_score", 0.5))
-            correctness = float(ps.get("correctness", 0.5))
-
-            # Get action_summary from decision's selected_action
-            selected = dec.get("selected_action") or {}
-            raw_text = str(selected.get("reasoning") or dec.get("public_reason") or "")[:200]
-            action_summary = raw_text[:200] if raw_text else f"{role} {step_type} on D{ps.get('day', 0)}"
-
-            evidence = ps.get("evidence") or []
-            lesson_abstract = str(evidence[0]) if evidence else ""
-
-            # Infer mistake_type
-            mistake_type = ""
-            if score <= 0.30:
-                if correctness < 0.2 and "VOTE" in phase:
-                    mistake_type = "wrong_vote"
-                elif correctness < 0.3 and ("SPEECH" in phase or "TALK" in phase) and len(raw_text) < 30:
-                    mistake_type = "empty_speech"
-                elif correctness < 0.3 and "NIGHT" in phase:
-                    mistake_type = "bad_target"
-                elif correctness < 0.3:
-                    mistake_type = "bad_decision"
-
-            by_player[pid].append(
-                ScoredStep(
-                    step_id=did,
-                    step_type=step_type,
-                    day=int(ps.get("day", 0)),
-                    phase=phase,
-                    role=role,
-                    step_score=score,
-                    scoring_tier=str(ps.get("scoring_tier", "deterministic")),
-                    action_summary=action_summary,
-                    is_highlight=(score >= 0.75),
-                    is_mistake=(score <= 0.30),
-                    mistake_type=mistake_type,
-                    lesson_abstract=lesson_abstract,
-                    lesson_tags=[role, step_type],
-                    evidence_event_ids=[did],
-                )
-            )
-
-        # 4. Build PlayerReviewReports
-        reviews: list[PlayerReviewReport] = []
-        for pid, steps in by_player.items():
-            player = players.get(pid)
-            persona = (player.persona or {}) if player else {}
-            reviews.append(
-                PlayerReviewReport(
-                    game_id=state.id,
-                    player_id=pid,
-                    role=steps[0].role if steps else "",
-                    persona_style=str(persona.get("style_label", "") or ""),
-                    persona_mbti=str(persona.get("mbti", "") or ""),
-                    scored_steps=steps,
-                )
-            )
-
-        # 5. Run KnowledgeAbstractor
-        abstractor = KnowledgeAbstractor()
-        by_role_lessons = abstractor.abstract_from_game(reviews)
-        all_lessons = []
-        for lessons in by_role_lessons.values():
-            all_lessons.extend(lessons)
-
-        if not all_lessons:
-            return 0
-
-        # 6. Store lessons
-        stored = store_lessons_to_db(all_lessons)
-        import logging
-
-        logging.getLogger(__name__).info(f"Track B→C: {stored} knowledge lessons extracted for game {state.id}")
-        return stored
-
-    except Exception as e:
-        import logging
-
-        logging.getLogger(__name__).warning(
-            f"Knowledge extraction from Track B scores failed (non-fatal): {e}", exc_info=True
-        )
-        return 0
-
-
-def _phase_to_step_type(phase: str) -> str:
-    """Map phase string to step_type: speech | vote | night_action."""
-    if "SPEECH" in phase or "TALK" in phase or "LAST_WORDS" in phase:
-        return "speech"
-    if "VOTE" in phase or "BADGE" in phase:
-        return "vote"
-    return "night_action"
 
 
 def _compute_llm_game_scores(
@@ -2316,7 +2103,7 @@ def _compute_llm_game_scores(
                     "phase": decision.get("phase", ""),
                     "action_type": pa.get("action_type", ""),
                     "target_id": pa.get("target_id", ""),
-                    "raw_text": str(pa.get("reasoning", "") or ""),
+                    "raw_text": str(pa.get("speech") or pa.get("reasoning") or ""),
                 }
             )
 
@@ -2384,14 +2171,9 @@ def generate_published_review_document(
         if validation.publish_allowed
         else ("needs_revision" if validation.grade == "needs_revision" else "rejected")
     )
+    # Building an artifact is read-only. A retrieved tip is not proof of use or improved play.
+    # The analysis service alone writes Track C lessons after the validation decision.
     knowledge_feedback: list[dict[str, Any]] = []
-    if validation.publish_allowed:
-        # Track C §20: close the knowledge-usage feedback loop. For every
-        # AgentDecision that retrieved a knowledge doc, mark the doc helpful
-        # iff the player wasn't tagged in a BadCase on that day; otherwise
-        # mark it as failure. This is the data plane that lets DreamJob
-        # demote unhelpful knowledge over time.
-        knowledge_feedback = _record_knowledge_usage(state, review_report)
     leaderboard_snapshot = _build_leaderboard_snapshot(review_report)
     # B Track: per-step decision scoring (three-tier cascade when llm_client provided)
     per_step_scores = _compute_per_step_scores(
@@ -2402,11 +2184,6 @@ def generate_published_review_document(
         cascade=cascade,
     )
     review_report.setdefault("metadata", {})["per_step_scores"] = per_step_scores
-
-    # Track C: Extract knowledge from Track B enriched per-step scores
-    # (Critical fix C6: B→C data handoff was broken — Track B computed scores
-    # but never fed them to KnowledgeAbstractor).
-    _extract_and_store_knowledge(state, per_step_scores, replay_bundle.decisions or [])
 
     # C Track: LLM Judge Panel game-level scoring (optional, heavy)
     if cascade and llm_client is not None:

@@ -10,10 +10,14 @@ import logging
 import re
 from typing import Any
 
+from backend.domains.werewolf.lessons import advice_for
+
 logger = logging.getLogger(__name__)
 
 
-def run_post_game_scoring(game_state: Any, game_id: str, *, return_details: bool = False) -> int | dict[str, int]:
+def run_post_game_scoring(
+    game_state: Any, game_id: str, *, return_details: bool = False, allow_learning: bool = False
+) -> int | dict[str, int]:
     """Score all decisions and extract knowledge after game end.
 
     Has access to ground truth (true roles/alignments from game_state)
@@ -27,7 +31,6 @@ def run_post_game_scoring(game_state: Any, game_id: str, *, return_details: bool
         from backend.application.analysis.repository import AnalysisRepository
         from backend.db.database import SessionLocal
         from backend.db.models import AgentDecision
-        from backend.db.models import StrategyKnowledgeDoc
         from backend.eval.knowledge_abstractor import KnowledgeAbstractor
         from backend.eval.knowledge_abstractor import store_lessons_to_db
         from backend.eval.per_step_scorer import PerStepScorer
@@ -52,13 +55,6 @@ def run_post_game_scoring(game_state: Any, game_id: str, *, return_details: bool
             .order_by(AgentDecision.day, AgentDecision.created_at)
             .all()
         )
-        existing_docs = db.query(StrategyKnowledgeDoc).filter(StrategyKnowledgeDoc.source_game_id == game_id).count()
-        if existing_docs == 0:
-            existing_docs = sum(
-                1
-                for doc in db.query(StrategyKnowledgeDoc.source_report_ids).all()
-                if game_id in (doc.source_report_ids or [])
-            )
     finally:
         db.close()
 
@@ -76,12 +72,14 @@ def run_post_game_scoring(game_state: Any, game_id: str, *, return_details: bool
                 "id": str(row.id or ""),
                 "player_id": player_id,
                 "player_name": _player_name(state_dict, player_id),
+                "observation": row.observation or {},
                 "player_role": _player_role(state_dict, player_id),
                 "day": int(row.day or 0),
                 "phase": str(row.phase or ""),
                 "target_id": str(pa.get("target_id", "") or ""),
                 "action_type": str(pa.get("action_type", "") or ""),
-                "raw_text": str(row.raw_output or pa.get("speech", "") or ""),
+                # Grade the action visible in the game, never a discarded draft or JSON wrapper.
+                "raw_text": str(pa.get("speech") or pa.get("reasoning") or ""),
                 "vote_weight": float(pa.get("vote_weight", 1.0) or 1.0),
             }
         )
@@ -95,8 +93,8 @@ def run_post_game_scoring(game_state: Any, game_id: str, *, return_details: bool
     light_llm = False
     heavy_llm = False
     try:
-        llm_client = create_client()
-        if getattr(llm_client, "available", True):
+        llm_client = create_client() if allow_learning else None
+        if llm_client is not None and getattr(llm_client, "available", True):
             light_llm = True
             heavy_llm = True
             logger.info(
@@ -126,30 +124,36 @@ def run_post_game_scoring(game_state: Any, game_id: str, *, return_details: bool
     # retries, but every decision score remains queryable and versioned.
     evaluator_model = None
     if llm_client is not None:
-        evaluator_model = str(
-            getattr(llm_client, "model", None)
-            or getattr(llm_client, "model_name", None)
-            or getattr(llm_client, "provider", None)
-            or ""
-        ) or None
+        evaluator_model = (
+            str(
+                getattr(llm_client, "model", None)
+                or getattr(llm_client, "model_name", None)
+                or getattr(llm_client, "provider", None)
+                or ""
+            )
+            or None
+        )
     decisions_scored = AnalysisRepository().save_decision_scores(
         game_id,
         scores,
-        evaluator_version="per-step-v1",
         evaluator_model=evaluator_model,
     )
 
-    if existing_docs > 0:
-        logger.info("Game %s already has %s strategy documents; Track C extraction skipped", game_id, existing_docs)
+    if not allow_learning:
+        logger.info("Track C skipped after review rejection: %s", game_id)
         if return_details:
             return {"decisions_scored": decisions_scored, "lessons_stored": 0, "promoted_count": 0}
         return 0
 
     # 7. Build ScoredStep objects per player
     by_player: dict[str, list[ScoredStep]] = defaultdict(list)
+    by_id = {item["id"]: item for item in decision_dicts}
     for s in scores:
-        d = next((x for x in decision_dicts if x["id"] == s.decision_id), {})
+        d = by_id[s.decision_id]
         step_type = _phase_to_step_type(s.phase)
+        advice = advice_for(s.phase, s.role, d["action_type"])
+        if not advice or s.scoring_tier == "deterministic_generic":
+            continue
         by_player[s.player_id].append(
             ScoredStep(
                 step_id=s.decision_id,
@@ -159,13 +163,13 @@ def run_post_game_scoring(game_state: Any, game_id: str, *, return_details: bool
                 role=s.role,
                 step_score=s.overall_score,
                 scoring_tier=s.scoring_tier,
-                action_summary=str(d.get("raw_text", ""))[:200],
+                action_summary=advice,
                 is_highlight=s.overall_score >= 0.75,
                 is_mistake=s.overall_score <= 0.30,
                 mistake_type=_infer_mistake_type(s, d),
-                lesson_abstract=s.evidence[0] if s.evidence else "",
-                lesson_tags=[s.role, step_type],
-                evidence_event_ids=[s.decision_id],
+                lesson_abstract=advice,
+                lesson_tags=[s.role, step_type, "advice-v2"],
+                evidence_event_ids=[],
             )
         )
 
@@ -197,16 +201,8 @@ def run_post_game_scoring(game_state: Any, game_id: str, *, return_details: bool
     stored = store_lessons_to_db(all_lessons)
     logger.info(f"Post-game knowledge: {stored} lessons stored for game {game_id}")
 
-    # 10. Promote candidates → active (quality + cluster + prune)
-    promoted = 0
-    if stored > 0:
-        try:
-            from backend.eval.knowledge_abstractor import promote_after_store
-
-            promoted = promote_after_store(source_game_id=game_id)
-            logger.info(f"Post-game promotion: {promoted} candidates promoted to active")
-        except Exception:
-            logger.debug("Promotion skipped (non-critical)", exc_info=True)
+    # Promote only curated advice supported by this match. Global maintenance is an explicit operation.
+    promoted = AnalysisRepository().promote_advice(game_id)
 
     if return_details:
         return {
@@ -333,6 +329,7 @@ def build_speech_acts_from_decisions(decision_dicts: list[dict]) -> list[dict]:
 
         speech_acts.append(
             {
+                "decision_id": d.get("id"),
                 "player_id": player_id,
                 "day": day,
                 "phase": phase,

@@ -1,14 +1,13 @@
 """Three-Tier Per-Step Decision Scoring — cascade architecture.
 
-Tier 1 (DETERMINISTIC): Hard-rule scoring for all decisions. Free, instant, 100% reliable.
+Tier 1 (DETERMINISTIC): Domain rubrics for every decision.
 Tier 2 (LIGHT LLM):    Single-judge LLM for ambiguous decisions (correctness ∈ [0.3,0.7]).
-Tier 3 (HEAVY LLM):    3-judge panel for high-impact + high-disagreement decisions.
-
-~85% decisions resolve at Tier 1, ~12% at Tier 2, ~3% at Tier 3.
+Tier 3 (HEAVY LLM):    Panel for high-impact ambiguous decisions, requiring two valid votes.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from dataclasses import field
 from typing import Any
@@ -93,7 +92,17 @@ class PerStepScorer:
         t_align = _align(state, tid)
         t_role = _role(state, tid)
         day = decision.get("day", 0)
-        correct = 0.95 if t_align == "wolf" else (0.15 if t_role in _KEY_VILLAGE else 0.35)
+        actor_align = _align(state, decision.get("player_id"))
+        election = decision.get("phase") == "DAY_BADGE_ELECTION"
+        # Faction outcome is only one signal. A tactical bus/bluff may still be reasonable.
+        if actor_align not in {"village", "wolf"} or t_align not in {"village", "wolf"}:
+            correct = 0.50
+        elif election:
+            correct = 0.80 if t_align == actor_align else 0.35
+        elif actor_align == "wolf":
+            correct = 0.90 if t_align == "village" else 0.35
+        else:
+            correct = 0.95 if t_align == "wolf" else (0.15 if t_role in _KEY_VILLAGE else 0.35)
         overall = round(
             0.50 * correct
             + 0.25 * _reasoning(decision.get("raw_text", ""))
@@ -115,15 +124,25 @@ class PerStepScorer:
             impact=_vote_weight(decision) * 0.6,
             overall_score=overall,
             needs_light_llm=(0.20 < correct < 0.80),
-            evidence=[f"Target={t_role}({t_align})"] + (["Good vote!"] if t_align == "wolf" else []),
-            alternative=_alt_vote(state, tid),
+            evidence=[f"{'Election' if election else 'Exile'}: {actor_align} → {t_role} ({t_align})"],
             scoring_tier="deterministic",
         )
 
     def score_talk(self, decision: dict, speech_acts: list[dict], state: dict) -> DecisionScore:
         pid = decision.get("player_id", "")
         day = decision.get("day", 0)
-        act = next((a for a in speech_acts if a.get("player_id") == pid and a.get("day") == day), None)
+        act = next((a for a in speech_acts if a.get("decision_id") and a["decision_id"] == decision.get("id")), None)
+        if act is None:
+            # Compatibility with older traces lacking decision IDs. Never guess between two speeches.
+            matches = [
+                a
+                for a in speech_acts
+                if not a.get("decision_id")
+                and a.get("player_id") == pid
+                and a.get("day") == day
+                and a.get("phase", decision.get("phase")) == decision.get("phase")
+            ]
+            act = matches[0] if len(matches) == 1 else None
         if act is None:
             return DecisionScore(
                 decision_id=decision.get("id", ""),
@@ -250,7 +269,9 @@ class PerStepScorer:
                     f"LLM: reasonability={result.reasonability:.1f} depth={result.reasoning_depth:.1f}"
                 )
         except Exception:
-            pass
+            score.metadata["light_llm_unavailable"] = True
+        if score.light_llm_score is None:
+            score.metadata["light_llm_unavailable"] = True
         return score
 
     # ---- Tier 3: Heavy LLM Scoring (high-impact only) ----
@@ -274,7 +295,9 @@ class PerStepScorer:
                 score.scoring_tier = "heavy_llm"
                 score.metadata["judge_agreement"] = getattr(result, "judge_agreement", None)
         except Exception:
-            pass
+            score.metadata["heavy_llm_unavailable"] = True
+        if score.heavy_llm_score is None:
+            score.metadata["heavy_llm_unavailable"] = True
         return score
 
     # ---- Full Cascade Orchestration ----
@@ -305,7 +328,12 @@ class PerStepScorer:
             phase = str(d.get("phase", ""))
             if "VOTE" in phase or "BADGE_ELECTION" in phase:
                 s = self.score_vote(d, state)
-            elif "SPEECH" in phase or "TALK" in phase or "LAST_WORDS" in phase:
+            elif (
+                d.get("action_type") in {"talk", "speech"}
+                or "SPEECH" in phase
+                or "TALK" in phase
+                or "LAST_WORDS" in phase
+            ):
                 s = self.score_talk(d, speech_acts, state)
             elif "NIGHT" in phase or "HUNTER" in phase:
                 s = self.score_night(d, state)
@@ -315,18 +343,16 @@ class PerStepScorer:
 
         # Tier 2: Light LLM for ambiguous decisions
         if light_llm and self._llm:
-            for s in scores:
+            for s, d in zip(scores, decisions, strict=True):
                 if s.needs_light_llm:
-                    d = next((x for x in decisions if x.get("id") == s.decision_id), {})
-                    self.score_with_light_llm(s, d, {"visible_info": _visible_context(state, s)})
+                    self.score_with_light_llm(s, d, {"visible_info": _visible_context(d)})
 
         # Tier 3: Heavy LLM for high-impact + low-confidence + ambiguous
         if heavy_llm and self._llm:
-            for s in scores:
+            for s, d in zip(scores, decisions, strict=True):
                 if s.needs_light_llm and s.impact > 0.5:
                     s.needs_heavy_llm = True
-                    d = next((x for x in decisions if x.get("id") == s.decision_id), {})
-                    self.score_with_heavy_llm(s, d, state)
+                    self.score_with_heavy_llm(s, d, {"visible_info": _visible_context(d)})
 
         # Propagate LLM scores to overall_score so downstream consumers
         # (KnowledgeAbstractor, track_b) use the higher-quality estimate.
@@ -386,15 +412,6 @@ def _vote_weight(d):
     return float(d.get("vote_weight", 1.0))
 
 
-def _alt_vote(s, tid):
-    if _align(s, tid) == "wolf":
-        return ""
-    for p in s.get("players", []):
-        if p.get("alignment") == "wolf" and p.get("alive", True):
-            return f"Better: {p.get('name', '?')}({p.get('role', '?')})"
-    return ""
-
-
 def _talk_evidence(act):
     ev = []
     if act.get("suspected_players"):
@@ -409,10 +426,10 @@ def _talk_evidence(act):
 def _night_correct(at, trole, talign):
     if at == "attack":
         if trole in _KEY_VILLAGE:
-            return 0.90, [f"Killed key role {trole}"]
+            return 0.90, [f"Targeted key role {trole}"]
         return (0.60, ["Attacked villager"]) if talign == "village" else (0.10, [f"Attacked wolf {trole}"])
     if at == "divine":
-        return (0.95, [f"Found wolf {trole}"]) if talign == "wolf" else (0.50, ["Checked known good"])
+        return (0.95, [f"Found wolf {trole}"]) if talign == "wolf" else (0.50, ["Checked a villager"])
     if at in ("guard", "guard_protect"):
         return (0.85, [f"Protected {trole}"]) if trole in _KEY_VILLAGE else (0.50, ["Guarded non-key"])
     if at == "witch_save":
@@ -438,8 +455,37 @@ def _night_impact(trole, talign):
     return 0.85 if trole in _KEY_VILLAGE else (0.70 if talign == "wolf" else 0.40)
 
 
-def _visible_context(state, score):
-    # NOTE: score.role is the TRUE role (ground truth).  This is intentional —
-    # the per-step scorer runs post-game with full knowledge of all roles.
-    # For mid-game evaluation, the caller should not pass true roles here.
-    return f"Day {score.day}, Phase {score.phase}, Role {score.role}"
+def _visible_context(decision: dict) -> str:
+    """Never serialize a moderator snapshot, role roster or future events into a step prompt."""
+    view = decision.get("observation") or {}
+    player = decision.get("player_id")
+    if not player or view.get("player_id") != player:
+        return "没有可核对的当时视角"
+    recent = []
+    for event in (view.get("public_events") or [])[-8:]:
+        if event.get("visibility", "public") != "public":
+            continue
+        payload = event.get("payload") or {}
+        recent.append(
+            {
+                "type": event.get("type"),
+                **{
+                    k: str(payload[k])[:120]
+                    for k in ("actor_id", "speech", "voter_id", "target_id", "notice")
+                    if k in payload
+                },
+            }
+        )
+    private = []
+    for event in (view.get("private_events") or [])[-4:]:
+        if player not in (event.get("visible_to") or []):
+            continue
+        payload = event.get("payload") or {}
+        private.append({k: str(payload[k])[:60] for k in ("kind", "target_id", "is_wolf") if k in payload})
+    context = {
+        "存活座位": [p.get("seat") for p in view.get("players", []) if p.get("alive")],
+        "可选目标": [p.get("id") for p in view.get("legal_targets", []) if isinstance(p, dict)],
+        "公开记录": recent,
+        "本人结果": private,
+    }
+    return json.dumps(context, ensure_ascii=False)[:2400]

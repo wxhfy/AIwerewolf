@@ -28,6 +28,10 @@ class Settings:
     redis_url: str
     auth_mode: str
     auth_tokens: str
+    rate_limit_start_requests: int = 0
+    rate_limit_write_requests: int = 0
+    max_live_streams: int = 128
+    metrics_enabled: bool = False
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -40,6 +44,10 @@ class Settings:
             max_request_body_bytes=max(1024, int(os.getenv("MAX_REQUEST_BODY_BYTES", str(2 * 1024 * 1024)))),
             rate_limit_requests=max(0, int(os.getenv("RATE_LIMIT_REQUESTS", "0"))),
             rate_limit_window_seconds=max(1, int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))),
+            rate_limit_start_requests=max(0, int(os.getenv("RATE_LIMIT_START_REQUESTS", "0"))),
+            rate_limit_write_requests=max(0, int(os.getenv("RATE_LIMIT_WRITE_REQUESTS", "0"))),
+            max_live_streams=max(1, int(os.getenv("MAX_LIVE_STREAMS", "128"))),
+            metrics_enabled=_bool_env("METRICS_ENABLED", False),
             redis_url=os.getenv("REDIS_URL", "").strip(),
             auth_mode=os.getenv("AUTH_MODE", "disabled").strip().lower(),
             auth_tokens=os.getenv("AUTH_TOKENS", "").strip(),

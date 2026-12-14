@@ -322,9 +322,9 @@ class LLMJudgePanel:
                 action_type=decision.get("action_type", "?"),
                 day=decision.get("day", 0),
                 phase=decision.get("phase", ""),
-                reasonability=parsed.get("T1_score", 5.0),
-                reasoning_depth=parsed.get("T2_score", 5.0),
-                overall=(parsed.get("T1_score", 5.0) + parsed.get("T2_score", 5.0)) / 2,
+                reasonability=parsed["T1_score"],
+                reasoning_depth=parsed["T2_score"],
+                overall=(parsed["T1_score"] + parsed["T2_score"]) / 2,
                 evidence=parsed.get("evidence", []),
             )
         return None
@@ -351,11 +351,9 @@ class LLMJudgePanel:
             raw = self._call_llm(system, prompt, max_tokens=500)
             parsed = self._parse_step_output(raw)
             if parsed:
-                scores.append((parsed.get("T1_score", 5.0) + parsed.get("T2_score", 5.0)) / 2)
-            else:
-                scores.append(5.0)
+                scores.append((parsed["T1_score"] + parsed["T2_score"]) / 2)
 
-        if not scores:
+        if len(scores) < 2:
             return None
 
         # Trimmed mean: drop min and max when 3 scores
@@ -442,8 +440,13 @@ class LLMJudgePanel:
             m = re.search(r"\{.*\}", raw, re.DOTALL)
             if not m:
                 return None
-            return json.loads(m.group())
-        except json.JSONDecodeError:
+            result = json.loads(m.group())
+            for field in ("T1_score", "T2_score"):
+                value = result.get(field)
+                if type(value) not in (int, float) or not 0 <= value <= 10:
+                    return None
+            return result
+        except (TypeError, ValueError):
             return None
 
 

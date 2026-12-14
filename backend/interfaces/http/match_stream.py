@@ -11,6 +11,7 @@ from fastapi import Query
 from fastapi import Request
 from fastapi.responses import StreamingResponse
 
+from backend.core import telemetry
 from backend.infrastructure.messaging.match_notifications import match_notifications
 from backend.infrastructure.persistence.match_feed import MatchFeedRepository
 
@@ -44,7 +45,7 @@ async def stream_match(
     moderator: bool = Query(default=False),
     last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
 ) -> StreamingResponse:
-    if repository.match_status(match_id) is None:
+    if await asyncio.to_thread(repository.match_status, match_id) is None:
         raise HTTPException(status_code=404, detail="Match not found")
 
     try:
@@ -85,8 +86,16 @@ async def stream_match(
                     yield f"event: failed\ndata: {payload}\n\n"
                     return
 
+                if snapshots:
+                    # Drain the durable backlog before waiting for a notification.
+                    continue
                 if subscription is not None:
-                    await subscription.wait(timeout=15)
+                    try:
+                        await subscription.wait(timeout=2)
+                    except Exception:
+                        telemetry.degraded.labels("stream").inc()
+                        await subscription.close()
+                        subscription = None
                 else:
                     await asyncio.sleep(1)
 

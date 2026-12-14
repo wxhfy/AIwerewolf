@@ -19,6 +19,7 @@ except Exception:  # pragma: no cover - optional dialect import
 from backend.db import database
 from backend.db import persist
 from backend.db.models import AgentDecision
+from backend.db.models import AgentHarnessEvent
 from backend.db.models import Base
 from backend.db.models import Evaluation
 from backend.db.models import Game
@@ -59,6 +60,7 @@ def _sqlite_sessionmaker():
             Player.__table__,
             GameEvent.__table__,
             AgentDecision.__table__,
+            AgentHarnessEvent.__table__,
             Vote.__table__,
             GameSnapshot.__table__,
             Evaluation.__table__,
@@ -720,12 +722,21 @@ def test_complete_match_transaction_is_atomic_and_emits_outbox(monkeypatch) -> N
             room_id="room-atomic",
             status="running",
             worker_id="worker-atomic",
+            lease_expires_at=datetime.now(timezone.utc) - timedelta(seconds=10),
             payload={},
         )
     )
     session.commit()
     session.close()
 
+    import pytest
+
+    with pytest.raises(RuntimeError, match="no longer owns"):
+        persist.complete_match_transaction(state, job_id="match-job-atomic", worker_id="worker-atomic")
+    with TestingSession.begin() as renewed:
+        assert renewed.query(OutboxEvent).count() == 0
+        assert renewed.get(Game, state.id).status != "finished"
+        renewed.get(MatchJob, "match-job-atomic").lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
     persist.complete_match_transaction(state, job_id="match-job-atomic", worker_id="worker-atomic")
 
     verify = TestingSession()
@@ -789,7 +800,9 @@ def test_track_c_post_game_job_claim_complete_and_recoverable(monkeypatch) -> No
     created = persist.ensure_track_c_post_game_job("job-game-2", source="test")
     claimed = persist.claim_track_c_post_game_job("job-game-2")
     recoverable_running = persist.list_recoverable_track_c_post_game_jobs(limit=10, stale_after_seconds=900)
-    completed = persist.complete_track_c_post_game_job("job-game-2", lessons_stored=4, promoted_count=2)
+    completed = persist.complete_track_c_post_game_job(
+        "job-game-2", claim_token=claimed["claim_token"], lessons_stored=4, promoted_count=2
+    )
     recoverable_completed = persist.list_recoverable_track_c_post_game_jobs(limit=10, stale_after_seconds=900)
     engine.dispose()
 
@@ -882,13 +895,18 @@ def test_analysis_service_runs_pending_post_game_job(monkeypatch) -> None:
 
     calls = []
 
-    def fake_run_post_game_scoring(state, game_id, *, return_details=False):
+    def fake_run_post_game_scoring(state, game_id, *, return_details=False, allow_learning=False):
+        assert allow_learning
         calls.append((state.id, game_id, return_details))
         return {"lessons_stored": 3, "promoted_count": 1}
 
     monkeypatch.setattr(service_module, "run_post_game_scoring", fake_run_post_game_scoring)
     monkeypatch.setattr(service_module, "run_agent_reflections", lambda state: 0)
-    monkeypatch.setattr(service_module, "save_post_game_artifacts", lambda state: None)
+    monkeypatch.setattr(
+        service_module,
+        "save_post_game_artifacts",
+        lambda state: {"status": "approved", "validation_result": {"publish_allowed": True}},
+    )
 
     result = service_module.PostGameAnalysisService().execute("job-game-5")
     verify = TestingSession()
@@ -902,3 +920,21 @@ def test_analysis_service_runs_pending_post_game_job(monkeypatch) -> None:
     assert job.status == "completed"
     assert job.lessons_stored == 3
     assert job.promoted_count == 1
+
+
+def test_duplicate_evidence_is_not_usage_or_a_new_vote() -> None:
+    session = _UpsertSession()
+    doc = _strategy_doc("doc-1", "game-1", "item-1", "event-1")
+    persist._upsert_strategy_knowledge_rows(session, [doc])
+    doc.quality_score = 1.0
+    persist._upsert_strategy_knowledge_rows(session, [doc])
+    assert session.row.usage_count == 0
+    assert session.row.quality_score == 0.8
+    assert session.row.source_report_ids == ["game-1"]
+
+
+def test_no_model_payloads_enter_cross_match_knowledge() -> None:
+    session = _UpsertSession()
+    doc = _strategy_doc("doc-1", "game-1", "item-1", "event-1")
+    doc.recommended_action = '公开信息 {"option_id":"vote:P4-123456789abc","reasoning":"旧局"}'
+    assert persist._upsert_strategy_knowledge_rows(session, [doc]) == []

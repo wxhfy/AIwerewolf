@@ -15,16 +15,15 @@ from fastapi.responses import HTMLResponse
 from fastapi.responses import Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from backend.application.matches.executor import prepare_game
 from backend.application.matches.repository import MatchJobRepository
-from backend.application.matches.spec import MatchExecutionSpec
+from backend.application.matches.setup import prepare_room
 from backend.core.config import settings
 from backend.core.config import validate_production_configuration
 from backend.core.errors import install_exception_handlers
 from backend.core.middleware import install_middleware
 from backend.core.security import actor_from_authorization
+from backend.core.telemetry import emit
 from backend.db.database import init_db
-from backend.engine.models import GameState
 from backend.infrastructure.messaging.match_notifications import match_notifications
 from backend.interfaces.http.analysis_api import router as analysis_api_router
 from backend.interfaces.http.api_v1 import router as api_v1_router
@@ -53,9 +52,11 @@ class ApiAuthenticationMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         try:
             actor = actor_from_authorization(request.headers.get("authorization"))
-            if request.query_params.get("show_private", "false").lower() == "true" or (
-                request.url.path.endswith("/rooms/snapshot")
-            ) or request.query_params.get("moderator", "false").lower() == "true":
+            if (
+                request.query_params.get("show_private", "false").lower() == "true"
+                or (request.url.path.endswith("/rooms/snapshot"))
+                or request.query_params.get("moderator", "false").lower() == "true"
+            ):
                 if "moderator" not in actor.roles:
                     from fastapi.responses import JSONResponse
 
@@ -81,31 +82,13 @@ app.include_router(api_v1_router)
 app.include_router(analysis_api_router)
 app.include_router(match_stream_router)
 app.include_router(tables_router)
+if settings.metrics_enabled:
+    from backend.core.telemetry import metrics_response
+
+    app.get("/metrics", include_in_schema=False)(metrics_response)
 
 _rooms = RoomManager()
 _match_jobs = MatchJobRepository()
-
-
-def _save_game_start(state: GameState) -> None:
-    from backend.db.persist import save_game_start
-
-    save_game_start(state)
-
-
-def _save_snapshot(state: GameState) -> None:
-    from backend.db.persist import save_snapshot
-
-    moderator = state.snapshot(show_private=True)
-    public = state.snapshot(show_private=False)
-    save_snapshot(
-        state.id,
-        int(moderator.get("seq") or 0),
-        state.day,
-        state.phase.value,
-        moderator,
-        public,
-    )
-    match_notifications.publish(state.id, int(moderator.get("seq") or 0))
 
 
 def _initialize_database() -> None:
@@ -126,8 +109,8 @@ def health():
         with engine.connect() as conn:
             conn.exec_driver_sql("SELECT 1")
         result["checks"]["database"] = "ok"
-    except Exception as exc:
-        result["checks"]["database"] = f"error: {exc}"
+    except Exception:
+        result["checks"]["database"] = "error: unavailable"
         result["status"] = "degraded"
 
     # LLM check
@@ -138,7 +121,7 @@ def health():
     if redis_status.startswith("error:"):
         result["status"] = "degraded"
     result["checks"]["strict_mode"] = os.getenv("AIWEREWOLF_STRICT_MODE", "false")
-    result["version"] = "0.1.0"
+    result["version"] = settings.app_version
 
     return result
 
@@ -413,7 +396,8 @@ def game_review_html(game_id: str):
     payload = get_review_html(game_id)
     if payload is None:
         raise HTTPException(status_code=404, detail="HTML review not found")
-    return HTMLResponse(payload)
+    # The frontend embeds this read-only report through its same-origin API proxy.
+    return HTMLResponse(payload, headers={"X-Frame-Options": "SAMEORIGIN"})
 
 
 @app.get("/api/games/{game_id}/reviews.md")
@@ -754,46 +738,9 @@ def prepare_room_game(room_id: str, show_private: bool = False):
     persisted projections through SSE. Repeated calls return the active match.
     """
     try:
-        room = _rooms.get_room(room_id)
+        return prepare_room(room_id, moderator=show_private)
     except KeyError:
         raise HTTPException(status_code=404, detail="Room not found")
-    existing = _rooms.get_active_game(room_id)
-    if existing is not None and existing.state.winner is None:
-        # Either already prepared or already running — return the current
-        # snapshot rather than building a second game with the same seed.
-        snapshot = existing.state.snapshot(show_private=show_private)
-        _rooms.record_snapshot(room_id, snapshot)
-        return snapshot
-    if room.current_game_id:
-        existing_job = _match_jobs.get_by_game_id(room.current_game_id)
-        if existing_job is not None:
-            from backend.infrastructure.persistence.match_feed import MatchFeedRepository
-
-            snapshot = MatchFeedRepository().latest_snapshot(room.current_game_id, moderator=show_private)
-            if snapshot is not None:
-                return snapshot
-    game = prepare_game(
-        seed=room.seed,
-        player_count=room.player_count,
-        rule_pack_id=room.rule_pack_id,
-    )
-    _rooms.set_active_game(room_id, game)
-
-    _save_game_start(game.state)
-    _save_snapshot(game.state)
-    spec = MatchExecutionSpec.from_game(
-        game,
-        room_id=room_id,
-        seed=room.seed,
-        agent_type=room.agent_type,
-        rule_pack_id=room.rule_pack_id,
-        llm_config=room.llm_config,
-    )
-    _match_jobs.prepare(game_id=game.state.id, room_id=room_id, payload=spec.to_dict())
-    _rooms.set_room_status(room_id, "prepared")
-    snapshot = game.state.snapshot(show_private=show_private)
-    _rooms.record_snapshot(room_id, snapshot)
-    return snapshot
 
 
 @app.post("/api/rooms/{room_id}/start")
@@ -802,32 +749,16 @@ def start_or_resume_room_game(room_id: str, show_private: bool = False):
         room = _rooms.get_room(room_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="Room not found")
-    game = _rooms.get_active_game(room_id)
     if room.human_seat is not None:
         raise HTTPException(status_code=501, detail="Human matches are temporarily disabled")
-    if game is None and not room.current_game_id:
-        prepare_room_game(room_id, show_private=True)
-        room = _rooms.get_room(room_id)
-        game = _rooms.get_active_game(room_id)
-    payload = None
-    match_id = room.current_game_id
-    if game is not None:
-        match_id = game.state.id
-        payload = MatchExecutionSpec.from_game(
-            game,
-            room_id=room_id,
-            seed=room.seed,
-            agent_type=room.agent_type,
-            rule_pack_id=room.rule_pack_id,
-            llm_config=room.llm_config,
-        ).to_dict()
+    match_id = room.current_game_id or prepare_room_game(room_id)["id"]
     if not match_id:
         raise HTTPException(status_code=500, detail="Prepared match is unavailable")
     try:
-        job = _match_jobs.enqueue(game_id=match_id, room_id=room_id, payload=payload)
+        job = _match_jobs.enqueue(game_id=match_id, room_id=room_id)
     except KeyError:
         raise HTTPException(status_code=409, detail="Prepared match job is unavailable")
-    _rooms.set_room_status(room_id, job["status"])
+    emit("match.start_requested", match_id=match_id, job_id=job.get("id"), status=job["status"])
     from backend.infrastructure.persistence.match_feed import MatchFeedRepository
 
     snapshot = MatchFeedRepository().latest_snapshot(match_id, moderator=show_private)
@@ -864,8 +795,7 @@ def pause_room_game(room_id: str):
         _match_jobs.set_control_state(room.current_game_id, "paused")
     except (KeyError, RuntimeError) as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    room = _rooms.set_room_status(room_id, "paused")
-    return {"room_id": room_id, "paused": True, "status": room.status}
+    return {"room_id": room_id, "paused": True, "status": "paused"}
 
 
 @app.post("/api/rooms/{room_id}/resume")
@@ -880,8 +810,7 @@ def resume_room_game(room_id: str):
         _match_jobs.set_control_state(room.current_game_id, "running")
     except (KeyError, RuntimeError) as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    room = _rooms.set_room_status(room_id, "running")
-    return {"room_id": room_id, "paused": False, "status": room.status}
+    return {"room_id": room_id, "paused": False, "status": "running"}
 
 
 @app.get("/api/rooms/{room_id}/control-status")

@@ -3,7 +3,9 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy import func
+from sqlalchemy import select
 
+from backend.db.analysis_claim import guard_analysis_write
 from backend.db.database import SessionLocal
 from backend.db.models import AgentDecision
 from backend.db.models import DecisionEvaluation
@@ -11,6 +13,39 @@ from backend.db.models import Game
 from backend.db.models import PublishedReview
 from backend.db.models import StrategyKnowledgeDoc
 from backend.db.models import TrackCPostGameJob
+from backend.db.persist import trace_gaps
+
+CURRENT_VERSION = "per-step-v2"
+
+
+def _latest_scores(db, game_id: str):
+    # Historical scores remain available for audits. A retry must not double the denominator.
+    ranked = (
+        select(
+            DecisionEvaluation.id,
+            func.row_number()
+            .over(
+                partition_by=DecisionEvaluation.decision_id,
+                order_by=(DecisionEvaluation.created_at.desc(), DecisionEvaluation.evaluator_version.desc()),
+            )
+            .label("position"),
+        )
+        .where(DecisionEvaluation.game_id == game_id)
+        .subquery()
+    )
+    return db.query(DecisionEvaluation).filter(
+        DecisionEvaluation.id.in_(select(ranked.c.id).where(ranked.c.position == 1))
+    )
+
+
+def _source_filter(db, game_id: str):
+    # The indexed primary source is not the only source after cross-match deduplication.
+    ids = StrategyKnowledgeDoc.source_report_ids
+    if db.get_bind().dialect.name == "postgresql":
+        return (StrategyKnowledgeDoc.source_game_id == game_id) | ids.contains([game_id])
+    items = func.json_each(ids).table_valued("value")
+    extra_source = select(1).select_from(items).where(items.c.value == game_id).exists()
+    return (StrategyKnowledgeDoc.source_game_id == game_id) | extra_source
 
 
 class AnalysisRepository:
@@ -21,21 +56,19 @@ class AnalysisRepository:
         game_id: str,
         scores: list[Any],
         *,
-        evaluator_version: str = "per-step-v1",
+        evaluator_version: str = CURRENT_VERSION,
         evaluator_model: str | None = None,
     ) -> int:
         with SessionLocal() as db:
+            guard_analysis_write(db)
             persisted = 0
+            existing = {
+                row.decision_id: row
+                for row in db.query(DecisionEvaluation).filter_by(game_id=game_id, evaluator_version=evaluator_version)
+            }
             for score in scores:
                 decision_id = str(score.decision_id)
-                row = (
-                    db.query(DecisionEvaluation)
-                    .filter(
-                        DecisionEvaluation.decision_id == decision_id,
-                        DecisionEvaluation.evaluator_version == evaluator_version,
-                    )
-                    .first()
-                )
+                row = existing.get(decision_id)
                 if row is None:
                     row = DecisionEvaluation(
                         game_id=game_id,
@@ -43,6 +76,7 @@ class AnalysisRepository:
                         evaluator_version=evaluator_version,
                     )
                     db.add(row)
+                    existing[decision_id] = row
                 row.player_id = str(score.player_id)
                 row.day = int(score.day or 0)
                 row.phase = str(score.phase or "")
@@ -58,11 +92,41 @@ class AnalysisRepository:
                 row.alternative = str(score.alternative or "")
                 row.is_highlight = row.overall_score >= 0.75
                 row.is_mistake = row.overall_score <= 0.30
-                row.evaluator_model = evaluator_model
+                row.evaluator_model = evaluator_model if score.scoring_tier in {"light_llm", "heavy_llm"} else None
                 row.extra_metadata = dict(score.metadata or {})
                 persisted += 1
             db.commit()
             return persisted
+
+    def promote_advice(self, game_id: str) -> int:
+        with SessionLocal() as db, db.begin():
+            guard_analysis_write(db)
+            docs = (
+                db.query(StrategyKnowledgeDoc)
+                .filter(
+                    _source_filter(db, game_id),
+                    StrategyKnowledgeDoc.doc_version == "advice-v2",
+                    StrategyKnowledgeDoc.doc_type == "per_step_lesson",
+                    StrategyKnowledgeDoc.status == "candidate",
+                    StrategyKnowledgeDoc.quality_score >= 0.75,
+                    StrategyKnowledgeDoc.experiment_id.is_(None),
+                    StrategyKnowledgeDoc.deidentified.is_(True),
+                    StrategyKnowledgeDoc.contains_current_game_private_info.is_(False),
+                )
+                .order_by(StrategyKnowledgeDoc.id)
+                .with_for_update()
+                .all()
+            )
+            promoted = 0
+            for doc in docs:
+                if (
+                    len(set(doc.source_report_ids or [])) >= 2
+                    and doc.human_verdict not in {"rejected", "revised"}
+                    and not doc.contradiction_count
+                ):
+                    doc.status = "active"
+                    promoted += 1
+            return promoted
 
     def get_summary(self, game_id: str) -> dict[str, Any] | None:
         with SessionLocal() as db:
@@ -70,24 +134,48 @@ class AnalysisRepository:
             if game is None:
                 return None
             job = db.query(TrackCPostGameJob).filter(TrackCPostGameJob.game_id == game_id).first()
-            decision_count = db.query(func.count(AgentDecision.id)).filter(AgentDecision.game_id == game_id).scalar() or 0
-            score_query = db.query(DecisionEvaluation).filter(DecisionEvaluation.game_id == game_id)
-            evaluated_count = score_query.count()
-            average_score = score_query.with_entities(func.avg(DecisionEvaluation.overall_score)).scalar()
-            highlight_count = score_query.filter(DecisionEvaluation.is_highlight.is_(True)).count()
-            mistake_count = score_query.filter(DecisionEvaluation.is_mistake.is_(True)).count()
+            decision_count = (
+                db.query(func.count(AgentDecision.id)).filter(AgentDecision.game_id == game_id).scalar() or 0
+            )
+            score_query = _latest_scores(db, game_id)
+            tiers = dict(
+                score_query.with_entities(DecisionEvaluation.scoring_tier, func.count())
+                .group_by(DecisionEvaluation.scoring_tier)
+                .all()
+            )
+            evaluated_count = sum(tiers.values())
+            average_score, highlight_count, mistake_count = score_query.with_entities(
+                func.avg(DecisionEvaluation.overall_score),
+                func.count().filter(DecisionEvaluation.is_highlight.is_(True)),
+                func.count().filter(DecisionEvaluation.is_mistake.is_(True)),
+            ).one()
             review = db.query(PublishedReview).filter(PublishedReview.game_id == game_id).first()
             strategy_rows = (
                 db.query(StrategyKnowledgeDoc.status, func.count(StrategyKnowledgeDoc.id))
-                .filter(StrategyKnowledgeDoc.source_game_id == game_id)
+                .filter(_source_filter(db, game_id))
                 .group_by(StrategyKnowledgeDoc.status)
                 .all()
+            )
+            learning_status = (job.extra_metadata or {}).get("learning_status") if job else None
+            gaps = trace_gaps(game_id, db) if game.status == "finished" else 0
+            if gaps:
+                learning_status = "blocked"
+            elif review and not review.publish_allowed:
+                learning_status = "blocked" if learning_status == "blocked" else "ineligible"
+            elif not learning_status and job:
+                learning_status = job.status
+            issues = (review.validation_result or {}).get("issues", []) if review else []
+            fallback_count = sum(
+                int(issue.get("location", {}).get("count", 0))
+                for issue in issues
+                if issue.get("issue_type") == "fallback_used"
             )
             job_view = {
                 "status": job.status if job else "not_scheduled",
                 "attempts": int(job.attempts or 0) if job else 0,
                 "max_attempts": int(job.max_attempts or 0) if job else 0,
                 "last_error": str(job.last_error or "") if job else "",
+                "retry_at": job.retry_at.isoformat() + "Z" if job and job.retry_at else None,
                 "started_at": job.started_at.isoformat() if job and job.started_at else None,
                 "finished_at": job.finished_at.isoformat() if job and job.finished_at else None,
             }
@@ -102,6 +190,10 @@ class AnalysisRepository:
                 "highlight_count": int(highlight_count),
                 "mistake_count": int(mistake_count),
                 "review_status": str(review.status) if review else None,
+                "trace_gaps": gaps,
+                "scoring_tiers": tiers,
+                "learning_status": learning_status or "pending",
+                "fallback_count": fallback_count,
                 "strategy_counts": {str(status): int(count) for status, count in strategy_rows},
             }
 
@@ -137,8 +229,7 @@ class AnalysisRepository:
     def list_evaluations(self, game_id: str, *, limit: int, offset: int) -> list[dict[str, Any]]:
         with SessionLocal() as db:
             rows = (
-                db.query(DecisionEvaluation)
-                .filter(DecisionEvaluation.game_id == game_id)
+                _latest_scores(db, game_id)
                 .order_by(DecisionEvaluation.day, DecisionEvaluation.created_at, DecisionEvaluation.id)
                 .offset(offset)
                 .limit(limit)
@@ -194,21 +285,29 @@ class AnalysisRepository:
 
     def retry(self, game_id: str, *, actor_id: str) -> dict[str, Any] | None:
         with SessionLocal() as db:
-            game = db.query(Game).filter(Game.id == game_id).first()
+            game = db.query(Game).filter(Game.id == game_id).with_for_update().first()
             if game is None or game.status != "finished":
                 return None
-            row = db.query(TrackCPostGameJob).filter(TrackCPostGameJob.game_id == game_id).first()
+            row = db.query(TrackCPostGameJob).filter(TrackCPostGameJob.game_id == game_id).with_for_update().first()
             if row is None:
                 row = TrackCPostGameJob(game_id=game_id)
                 db.add(row)
             elif row.status == "running":
                 return {"match_id": game_id, "status": "running", "requested_by": actor_id}
+            elif row.status == "pending":
+                return {"match_id": game_id, "status": "pending", "requested_by": actor_id}
             row.status = "pending"
+            row.retry_at = None
+            row.claim_token = None
             row.attempts = 0
             row.last_error = ""
             row.locked_at = None
             row.finished_at = None
-            row.extra_metadata = {**(row.extra_metadata or {}), "retry_requested_by": actor_id}
+            row.extra_metadata = {
+                **(row.extra_metadata or {}),
+                "learning_status": "pending",
+                "retry_requested_by": actor_id,
+            }
             db.commit()
             return {"match_id": game_id, "status": "pending", "requested_by": actor_id}
 
@@ -223,6 +322,8 @@ class AnalysisRepository:
             "maturity": row.maturity or "raw",
             "situation_pattern": row.situation_pattern or "",
             "recommended_action": row.recommended_action or "",
+            "avoid_action": row.avoid_action,
+            "source_count": len(set(row.source_report_ids or [])),
             "rationale": row.rationale or "",
             "quality_score": float(row.quality_score or 0.0),
             "confidence": float(row.confidence or 0.0),

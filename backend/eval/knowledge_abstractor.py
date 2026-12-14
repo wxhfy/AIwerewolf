@@ -98,8 +98,10 @@ class AbstractedLesson:
         SQLAlchemy JSON columns accept native list/dict values here; keeping
         them native also matches StrategyKnowledgeDocData's dataclass contract.
         """
+        version = "advice-v2" if "advice-v2" in self.tags else "v1"
         return {
-            "doc_id": f"{self.source_game_id}:{self.source_step_id}:{self.source_type}",
+            "doc_version": version,
+            "doc_id": f"{version}:{self.experiment_id}:{self.source_game_id}:{self.source_step_id}:{self.source_type}",
             "doc_type": "per_step_lesson",
             "role": self.target_role,
             "phase": self.phase,
@@ -227,7 +229,9 @@ class KnowledgeAbstractor:
             phase=step.phase,
             situation_pattern=self._infer_situation(step, review),
             trigger_conditions=self._infer_triggers(step),
-            recommended_action=f"面对类似情况时，可参考该{review.role}的做法: {step.action_summary}",
+            recommended_action=step.lesson_abstract
+            if "advice-v2" in step.lesson_tags
+            else f"面对类似情况时，可参考该{review.role}的做法: {step.action_summary}",
             rationale=f"该决策得分为{step.step_score:.0%}，对阵营产生了正面影响。",
             quality_score=step.step_score,
             confidence=0.85,
@@ -260,8 +264,10 @@ class KnowledgeAbstractor:
             phase=step.phase,
             situation_pattern=self._infer_situation(step, review),
             trigger_conditions=self._infer_triggers(step),
-            recommended_action=avoidance_advice.get(step.mistake_type, step.lesson_abstract),
-            avoid_action=step.action_summary,
+            recommended_action=step.lesson_abstract
+            if "advice-v2" in step.lesson_tags
+            else avoidance_advice.get(step.mistake_type, step.lesson_abstract),
+            avoid_action="" if "advice-v2" in step.lesson_tags else step.action_summary,
             rationale=f"该决策得分为{step.step_score:.0%}，属于{step.mistake_type}类型失误。避免类似行为可提升表现。",
             quality_score=0.5 + (1.0 - step.step_score) * 0.5,  # Higher quality for clear mistakes
             confidence=0.90,
@@ -318,7 +324,9 @@ class KnowledgeAbstractor:
             phase=step.phase,
             situation_pattern=self._infer_situation(step, review),
             trigger_conditions=self._infer_triggers(step),
-            recommended_action=(f"在{step.phase}阶段，{review.role}应保持{step.action_summary[:80]}的决策风格"),
+            recommended_action=step.lesson_abstract
+            if "advice-v2" in step.lesson_tags
+            else f"在{step.phase}阶段，{review.role}应保持{step.action_summary[:80]}的决策风格",
             rationale=f"该决策得分为{step.step_score:.0%}，为中等表现。保持并略作优化。",
             quality_score=max(0.50, step.step_score),
             confidence=0.70,
@@ -364,7 +372,7 @@ class KnowledgeAbstractor:
         """Deduplicate lessons with similar content within the same game."""
         seen: Dict[str, AbstractedLesson] = {}
         for lesson in lessons:
-            key = f"{lesson.target_role}:{lesson.source_type}:{lesson.recommended_action[:50]}"
+            key = f"{lesson.target_role}:{lesson.phase}:{lesson.source_type}:{lesson.recommended_action}"
             if key not in seen or lesson.quality_score > seen[key].quality_score:
                 seen[key] = lesson
         return list(seen.values())
@@ -384,7 +392,7 @@ def store_lessons_to_db(
     Routes through _upsert_strategy_knowledge_rows which handles:
     - Cross-game dedup by (role, phase, recommended_action[:100])
     - Quality gates (rejects English-only, empty, raw player records)
-    - Promotion: candidate → active when ≥3 source games confirm
+    - Promotion is a separate lifecycle step, independent of retrieval eligibility
 
     Args:
         lessons: List of AbstractedLesson objects.
@@ -415,6 +423,9 @@ def store_lessons_to_db(
 
     db = SessionLocal()
     try:
+        from backend.db.analysis_claim import guard_analysis_write
+
+        guard_analysis_write(db)
         saved = _upsert_strategy_knowledge_rows(db, docs)
         db.commit()
 

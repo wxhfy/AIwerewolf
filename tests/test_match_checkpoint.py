@@ -186,7 +186,8 @@ def test_execution_failure_requeues_from_checkpoint() -> None:
         row = db.query(MatchJob).filter(MatchJob.id == "execution-recovery-job").one()
         assert row.status == "queued"
         assert row.worker_id is None
-        assert "temporary model failure" in row.last_error
+        assert "temporary model failure" not in row.last_error
+        assert row.retry_at
         assert "checkpoint seq=4" in row.last_error
 
 
@@ -203,3 +204,82 @@ def test_legacy_sqlite_schema_gets_recovery_columns() -> None:
     assert "checkpoint_seq" in job_columns
     assert "request_id" in decision_columns
     assert "ix_decisions_request_id" in {index["name"] for index in inspector.get_indexes("agent_decisions")}
+
+
+def test_recovery_keeps_committed_decisions_but_excludes_future_actions() -> None:
+    from backend.application.matches.executor import persist_snapshot
+    from backend.db.persist import save_decisions_batch
+
+    game = build_game(seed=27, player_count=9)
+    save_game_start(game.state)
+    game.state.day = 1
+    game.state.phase = Phase.NIGHT_WOLF_ACTION
+    game._wolf_phase()
+    committed = [record.id for record in game.state.decision_records]
+    assert len(committed) == 3
+    persist_snapshot(game.state)
+    checkpoint = get_match_checkpoint(game.state.id)
+    # A new decision can be committed after the last checkpoint and before a crash.
+    save_decisions_batch(
+        [
+            {
+                "game_id": game.state.id,
+                "player_id": game.state.players[0].id,
+                "day": 1,
+                "phase": "NIGHT_SEER_ACTION",
+                "request_id": game.state.id + ":4:extra",
+                "parsed_action": {},
+            }
+        ]
+    )
+    new_game = build_game(seed=27, player_count=9, game_id=game.state.id, players=game.state.players)
+    assert restore_game_from_checkpoint(new_game, checkpoint)
+    assert [d.id for d in new_game.state.decision_records] == committed
+    assert new_game.state.phase_cursor["__decision_sequence__"] == len(committed)
+    assert "decision_ids" not in checkpoint["public_state"]
+
+
+def test_worker_exit_after_witch_action_replays_once_and_preserves_ids(monkeypatch):
+    import pytest
+    from fastapi.testclient import TestClient
+
+    from backend.app import app
+    from backend.application.matches import executor
+    from backend.db.models import AgentDecision
+    from backend.db.models import AgentHarnessEvent
+
+    with TestClient(app) as client:
+        room_id = client.post("/api/rooms?seed=9&player_count=7&agent_type=llm").json()["id"]
+        mid = client.post(f"/api/rooms/{room_id}/start").json()["match_id"]
+    repo = MatchJobRepository()
+    first = repo.claim_game(mid, "lost")
+    persist = executor.persist_snapshot
+
+    def interrupt(state, **kwargs):
+        persist(state, **kwargs)
+        if state.decision_records and state.decision_records[-1].phase == "NIGHT_WITCH_ACTION":
+            raise RuntimeError("shutdown")
+
+    with monkeypatch.context() as m:
+        m.setattr(executor, "persist_snapshot", interrupt)
+        with pytest.raises(RuntimeError, match="shutdown"):
+            executor.MatchExecutor(repo, worker_id="lost").execute(first)
+    cp = get_match_checkpoint(mid)
+    repo.fail(first.id, "lost", "shutdown")
+    assert repo.claim_game(mid, "early") is None
+    with SessionLocal.begin() as db:
+        db.get(MatchJob, first.id).retry_at = None
+    retry = repo.claim_game(mid, "next")
+    assert retry.payload == first.payload
+    result = executor.MatchExecutor(repo, worker_id="next").execute(retry)
+    ids = [e["id"] for e in cp["truth_state"]["events"]]
+    assert [e.id for e in result.events[: len(ids)]] == ids
+    assert [r.id for r in result.decision_records[: len(cp["cursor"]["decision_ids"])]] == cp["cursor"]["decision_ids"]
+    with SessionLocal() as db:
+        requests = [
+            r.request_id for r in db.query(AgentDecision).filter_by(game_id=mid, day=1, phase="NIGHT_WITCH_ACTION")
+        ]
+        assert len(set(requests)) == 1
+        actions = {r.request_id for r in db.query(AgentDecision).filter_by(game_id=mid)}
+        runs = {r.request_id for r in db.query(AgentHarnessEvent).filter_by(game_id=mid, event_type="run.completed")}
+        assert actions == runs

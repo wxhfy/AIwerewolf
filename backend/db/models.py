@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime
 from datetime import timezone
 
+from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
 from sqlalchemy import Column
 from sqlalchemy import DateTime
@@ -108,6 +109,7 @@ class MatchJob(Base):
     payload = Column(JSON, default=dict, nullable=False)
     attempts = Column(Integer, default=0, nullable=False)
     max_attempts = Column(Integer, default=1, nullable=False)
+    retry_at = Column(DateTime, nullable=True)
     worker_id = Column(String, nullable=True, index=True)
     lease_expires_at = Column(DateTime, nullable=True, index=True)
     heartbeat_at = Column(DateTime, nullable=True)
@@ -351,7 +353,7 @@ class AgentHarnessEvent(Base):
     seq = Column(Integer, nullable=False)
     event_type = Column(String, nullable=False, index=True)
     step = Column(Integer, nullable=False, default=0)
-    timestamp_ms = Column(Integer, nullable=False)
+    timestamp_ms = Column(BigInteger, nullable=False)
     payload = Column(JSON, default=dict, nullable=False)
     created_at = Column(DateTime, default=_utcnow, nullable=False)
 
@@ -663,6 +665,8 @@ class TrackCPostGameJob(Base):
     status = Column(String, default="pending", index=True)  # pending | running | completed | failed
     attempts = Column(Integer, default=0)
     max_attempts = Column(Integer, default=3)
+    retry_at = Column(DateTime, nullable=True)
+    claim_token = Column(String, nullable=True)
     lessons_stored = Column(Integer, default=0)
     promoted_count = Column(Integer, default=0)
     last_error = Column(Text, default="")

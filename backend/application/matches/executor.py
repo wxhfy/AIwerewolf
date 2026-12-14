@@ -10,10 +10,12 @@ from backend.application.agents.runtime import LocalAgentRuntime
 from backend.application.matches.repository import ClaimedMatchJob
 from backend.application.matches.repository import MatchJobRepository
 from backend.application.matches.spec import MatchExecutionSpec
+from backend.core.telemetry import emit
 from backend.db.database import init_db
+from backend.db.persist import checkpoint_decisions
 from backend.db.persist import complete_match_transaction
-from backend.db.persist import get_agent_decision_by_request_id
 from backend.db.persist import get_match_checkpoint
+from backend.db.persist import recovery_decisions
 from backend.db.persist import save_decisions_batch
 from backend.db.persist import save_event
 from backend.db.persist import save_game_start
@@ -34,13 +36,14 @@ def _sample_personas(count: int, seed: int | None) -> list[dict] | None:
     return sample_personas(count, seed=seed)
 
 
-def persist_snapshot(state: GameState, *, job_id: str | None = None) -> None:
+def persist_snapshot(state: GameState, *, job_id: str | None = None, worker_id: str | None = None) -> None:
     moderator = state.snapshot(show_private=True)
     public = state.snapshot(show_private=False)
     seq = int(moderator.get("seq") or 0)
     save_snapshot_and_checkpoint(
         state.id,
         job_id=job_id,
+        worker_id=worker_id,
         seq=seq,
         day=state.day,
         phase=state.phase.value,
@@ -50,6 +53,7 @@ def persist_snapshot(state: GameState, *, job_id: str | None = None) -> None:
             "last_event_seq": seq,
             "phase": state.phase.value,
             "decision_count": len(state.decision_records),
+            "decision_ids": [record.id for record in state.decision_records],
         },
     )
     match_notifications.publish(state.id, seq)
@@ -66,6 +70,7 @@ def restore_game_from_checkpoint(game: WerewolfGame, checkpoint: dict[str, Any] 
     cursor = dict(checkpoint.get("cursor") or {})
     # The sequence is advanced while constructing a request, before the next
     # observer checkpoint. Reconcile it with the last durably confirmed count.
+    restored.decision_records = checkpoint_decisions(restored.id, cursor)
     restored.phase_cursor["__decision_sequence__"] = int(cursor.get("decision_count") or 0)
     game.state = restored
     return True
@@ -105,6 +110,8 @@ def build_game(
     )
     runtime_config = {"type": agent_type, "seed": seed, **(llm_config or {})}
     runtime_config.setdefault("strategy_bias", strategy_bias or {})
+    if strategy_version:
+        runtime_config.setdefault("strategy_version", strategy_version)
     if strategy_bias_by_role:
         role_models = dict(runtime_config.get("role_models") or {})
         for role, bias in strategy_bias_by_role.items():
@@ -170,32 +177,44 @@ class MatchExecutor:
         self.lease_seconds = lease_seconds
 
     def execute(self, job: ClaimedMatchJob) -> GameState:
+        started = time.perf_counter()
+        emit("match.claimed", match_id=job.game_id, job_id=job.id, attempt=job.attempts)
         spec = MatchExecutionSpec.from_dict(job.payload)
         if spec.match_id != job.game_id:
             raise ValueError(f"Job match_id mismatch: {job.game_id} != {spec.match_id}")
         if any(not bool(player.get("is_ai", True)) for player in spec.players):
             raise ValueError("Match Worker currently accepts AI-only matches")
 
-        def decision_replayer(request_id: str, player: Player, request: str) -> Decision | None:
-            del request
-            persisted = get_agent_decision_by_request_id(request_id)
-            if persisted is None:
+        checkpoint = get_match_checkpoint(spec.match_id)
+        history = recovery_decisions(spec.match_id) if checkpoint else {}
+        prefix = (checkpoint or {}).get("truth_state", {}).get("events", [])
+
+        def decision_replayer(request_id: str, player: Player, request: str) -> list[Decision] | None:
+            records = history.pop(request_id, None)
+            if not records:
+                if len(game.state.events) < len(prefix):
+                    raise RuntimeError("Missing recorded action before checkpoint")
                 return None
-            action = dict(persisted.get("parsed_action") or {})
-            try:
-                action_type = ActionType(str(action.get("action_type")))
-            except ValueError:
-                return None
-            metadata = dict(persisted.get("metadata") or {})
-            metadata.update({"source": "agent_replay", "harness_request_id": request_id})
-            return Decision(
-                actor_id=str(persisted.get("player_id") or player.id),
-                action_type=action_type,
-                target_id=action.get("target_id"),
-                speech=action.get("speech"),
-                reasoning=str(action.get("reasoning") or "[replayed persisted decision]"),
-                metadata=metadata,
-            )
+            replayed = []
+            for record in records:
+                if (
+                    record.player_id != player.id
+                    or record.phase != game.state.phase.value
+                    or record.day != game.state.day
+                ):
+                    raise RuntimeError("Decision does not match checkpoint actor or phase")
+                action = record.parsed_action
+                replayed.append(
+                    Decision(
+                        actor_id=player.id,
+                        action_type=ActionType(action["action_type"]),
+                        target_id=action.get("target_id"),
+                        speech=action.get("speech"),
+                        reasoning=str(action.get("reasoning") or ""),
+                        metadata=dict(record.metadata),
+                    )
+                )
+            return replayed
 
         game = build_game(
             seed=spec.seed,
@@ -208,23 +227,39 @@ class MatchExecutor:
             players=spec.build_players(),
             sampled_personas=spec.personas,
             agent_runtime=self.agent_runtime,
+            strategy_bias_by_role=job.payload.get("recall_by_role"),
+            strategy_version="advice-v2" if job.payload.get("recall_by_role") else None,
             decision_replayer=decision_replayer,
         )
 
-        checkpoint = get_match_checkpoint(spec.match_id)
-        if restore_game_from_checkpoint(game, checkpoint):
-            logger.info(
-                "Match %s restored from checkpoint seq=%s phase=%s",
-                spec.match_id,
-                checkpoint.get("seq") if checkpoint else None,
-                checkpoint.get("phase") if checkpoint else None,
-            )
+        if checkpoint:
+            # Snapshots may fall between applying an action and marking a phase complete.
+            # Rebuild the call stack from the frozen roster and durable actions. Publish only the suffix.
+            game.on_game_start = None
+            game.replay_audits = history.copy()
+
+            def verify_event(mid, seq, event):
+                if seq > len(prefix):
+                    save_event(mid, seq, event)
+                    return
+                old = prefix[seq - 1]
+                current = event.to_dict()
+                for field in ("day", "phase", "type", "visibility", "visible_to", "payload"):
+                    if old.get(field) != current.get(field):
+                        raise RuntimeError(f"Recorded event diverged at sequence {seq} field {field}")
+                event.id = old["id"]
+                event.ts = old["ts"]
+
+            game.on_event = verify_event
+            emit("match.recovering", match_id=job.game_id, job_id=job.id, count=len(prefix))
 
         def observe(state: GameState) -> None:
+            if len(state.events) <= len(prefix):
+                return
             # Fence a worker whose lease expired while it was waiting on a
             # model request before it overwrites the next owner's checkpoint.
             self.repository.heartbeat(job.id, self.worker_id, lease_seconds=self.lease_seconds)
-            persist_snapshot(state, job_id=job.id)
+            persist_snapshot(state, job_id=job.id, worker_id=self.worker_id)
             control_state = self.repository.heartbeat(
                 job.id,
                 self.worker_id,
@@ -241,7 +276,16 @@ class MatchExecutor:
 
         game.observer = observe
         state = game.play()
+        if history or len(state.events) < len(prefix):
+            raise RuntimeError("Recovered match does not cover all persisted actions")
         complete_match_transaction(state, job_id=job.id, worker_id=self.worker_id)
+        emit(
+            "match.completed",
+            match_id=state.id,
+            job_id=job.id,
+            count=len(state.decision_records),
+            elapsed_ms=round((time.perf_counter() - started) * 1000),
+        )
         final_snapshot = state.snapshot(show_private=True)
         match_notifications.publish(state.id, int(final_snapshot.get("seq") or len(state.events)))
         logger.info("Match %s completed with winner=%s", state.id, state.winner.value if state.winner else None)

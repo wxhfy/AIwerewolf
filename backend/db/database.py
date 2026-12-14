@@ -26,6 +26,10 @@ if DATABASE_URL:
     _max_overflow = int(os.getenv("DB_MAX_OVERFLOW", "10"))
     engine = create_engine(
         SQLALCHEMY_DATABASE_URL,
+        connect_args={"options": "-c timezone=UTC", "connect_timeout": 5}
+        if SQLALCHEMY_DATABASE_URL.startswith("postgres")
+        else {},
+        hide_parameters=True,
         pool_pre_ping=True,
         pool_recycle=1800,
         pool_size=_pool_size,
@@ -41,7 +45,7 @@ else:
     )
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH}"
-    engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False})
+    engine = create_engine(SQLALCHEMY_DATABASE_URL, hide_parameters=True, connect_args={"check_same_thread": False})
 
     @event.listens_for(engine, "connect")
     def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
@@ -125,7 +129,8 @@ def _ensure_compatibility_schema(connection: Connection | None = None) -> None:
     inspector = inspect(bind)
     tables = set(inspector.get_table_names())
     additions = {
-        "match_jobs": {"checkpoint_seq": "INTEGER"},
+        "match_jobs": {"checkpoint_seq": "INTEGER", "retry_at": "TIMESTAMP"},
+        "track_c_post_game_jobs": {"retry_at": "TIMESTAMP", "claim_token": "VARCHAR"},
         "agent_decisions": {"request_id": "VARCHAR"},
     }
     owns_transaction = connection is None
@@ -139,6 +144,11 @@ def _ensure_compatibility_schema(connection: Connection | None = None) -> None:
                 if column in existing_columns:
                     continue
                 conn.exec_driver_sql(f'ALTER TABLE "{table}" ADD COLUMN "{column}" {sql_type}')
+        if conn.dialect.name == "postgresql" and "agent_harness_events" in tables:
+            # Older create_all databases used INTEGER, unlike migration 006.
+            types = {c["name"]: str(c["type"]) for c in inspector.get_columns("agent_harness_events")}
+            if types.get("timestamp_ms") == "INTEGER":
+                conn.exec_driver_sql("ALTER TABLE agent_harness_events ALTER COLUMN timestamp_ms TYPE BIGINT")
         if "agent_decisions" in tables:
             conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_decisions_request_id ON agent_decisions (request_id)")
         if "match_checkpoints" in tables:
@@ -159,6 +169,12 @@ def init_db() -> None:
             conn.close()
         except Exception as e:
             raise RuntimeError(f"STRICT MODE: REQUIRE_DB=true but DB unavailable: {e}")
+    if os.getenv("AUTO_MIGRATE", "true").lower() in {"false", "0", "no"}:
+        with engine.connect() as connection:
+            connection.exec_driver_sql("SELECT retry_at, claim_token FROM track_c_post_game_jobs LIMIT 0")
+            connection.exec_driver_sql("SELECT retry_at FROM match_jobs LIMIT 0")
+        _db_initialized = True
+        return
     from backend.db.models import Base
 
     if engine.dialect.name == "postgresql":

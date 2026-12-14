@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from dataclasses import asdict
 from datetime import datetime
 from datetime import timedelta
@@ -14,9 +15,13 @@ from sqlalchemy import and_
 from sqlalchemy import func as sa_func
 from sqlalchemy import or_
 
+from backend.core.retry import failure_code
+from backend.core.retry import retry_delay
+from backend.db.analysis_claim import guard_analysis_write
 from backend.db.database import SessionLocal
 from backend.db.database import init_db
 from backend.db.models import AgentDecision
+from backend.db.models import AgentHarnessEvent
 from backend.db.models import AgentVersion
 from backend.db.models import Evaluation
 from backend.db.models import EvolutionRound
@@ -60,6 +65,7 @@ from backend.eval.evolution import build_bc_acceptance_audit
 from backend.eval.review import LeaderboardAggregator
 from backend.eval.track_b import generate_published_review_document
 from backend.eval.track_b import reconstruct_review_report
+from backend.infrastructure.messaging import events as broker_events
 
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
@@ -146,46 +152,46 @@ def _coerce_role(role: str) -> Role:
 
 
 def save_game_start(state: GameState, model_name: str = "", prompt_version: str = "v1") -> Game:
-    db = SessionLocal()
-    try:
-        game = db.query(Game).filter(Game.id == state.id).first()
-        if game is None:
-            game = Game(
-                id=state.id,
-                status="running",
-                current_day=state.day,
-                current_phase=state.phase.value,
-                seed=str(getattr(state, "seed", "")),
-                started_at=_now(),
+    with SessionLocal() as db, db.begin():
+        return persist_game_start(db, state, model_name, prompt_version)
+
+
+def persist_game_start(db, state: GameState, model_name: str = "", prompt_version: str = "v1") -> Game:
+    game = db.query(Game).filter(Game.id == state.id).first()
+    if game is None:
+        game = Game(
+            id=state.id,
+            status="running",
+            current_day=state.day,
+            current_phase=state.phase.value,
+            seed=str(getattr(state, "seed", "")),
+            started_at=_now(),
+        )
+        db.add(game)
+        db.flush()
+    else:
+        game.status = "running" if game.status != "finished" else game.status
+        game.current_day = state.day
+        game.current_phase = state.phase.value
+        if not game.started_at:
+            game.started_at = _now()
+        db.query(Player).filter(Player.game_id == state.id).delete()
+    for p in state.players:
+        db.add(
+            Player(
+                id=p.id,
+                game_id=state.id,
+                seat_no=p.seat,
+                name=p.name,
+                role=p.role.value,
+                is_ai=p.is_ai,
+                agent_type=p.agent_type,
+                model_name=p.model_name or model_name,
+                prompt_version=p.prompt_version or prompt_version,
+                is_alive=p.alive,
             )
-            db.add(game)
-            db.flush()
-        else:
-            game.status = "running" if game.status != "finished" else game.status
-            game.current_day = state.day
-            game.current_phase = state.phase.value
-            if not game.started_at:
-                game.started_at = _now()
-            db.query(Player).filter(Player.game_id == state.id).delete()
-        for p in state.players:
-            db.add(
-                Player(
-                    id=p.id,
-                    game_id=state.id,
-                    seat_no=p.seat,
-                    name=p.name,
-                    role=p.role.value,
-                    is_ai=p.is_ai,
-                    agent_type=p.agent_type,
-                    model_name=p.model_name or model_name,
-                    prompt_version=p.prompt_version or prompt_version,
-                    is_alive=p.alive,
-                )
-            )
-        db.commit()
-        return game
-    finally:
-        db.close()
+        )
+    return game
 
 
 def set_game_status(game_id: str, status: str) -> None:
@@ -245,13 +251,18 @@ def save_decisions_batch(decisions: list[dict]) -> int:
         existing_ids = {row[0] for row in db.query(AgentDecision.id).filter(AgentDecision.id.in_(decision_ids)).all()}
         request_ids = [str(d.get("request_id")) for d in decisions if d.get("request_id")]
         existing_request_ids = {
-            row[0] for row in db.query(AgentDecision.request_id).filter(AgentDecision.request_id.in_(request_ids)).all()
+            (rid, (parsed or {}).get("action_type"))
+            for rid, parsed in db.query(AgentDecision.request_id, AgentDecision.parsed_action).filter(
+                AgentDecision.request_id.in_(request_ids)
+            )
         }
         rows = []
         for d in decisions:
             decision_id = str(d.get("id") or "")
             request_id = str(d.get("request_id") or "")
-            if (decision_id and decision_id in existing_ids) or (request_id and request_id in existing_request_ids):
+            if (decision_id and decision_id in existing_ids) or (
+                request_id and (request_id, (d.get("parsed_action") or {}).get("action_type")) in existing_request_ids
+            ):
                 continue
             rows.append(
                 AgentDecision(
@@ -380,6 +391,7 @@ def save_snapshot_and_checkpoint(
     game_id: str,
     *,
     job_id: str | None,
+    worker_id: str | None = None,
     seq: int,
     day: int,
     phase: str,
@@ -390,6 +402,19 @@ def save_snapshot_and_checkpoint(
     """Persist the read model and recovery cursor under one database commit."""
     db = SessionLocal()
     try:
+        job = None
+        if job_id:
+            job = (
+                db.query(MatchJob).filter(MatchJob.id == job_id, MatchJob.game_id == game_id).with_for_update().first()
+            )
+            if worker_id and (
+                not job
+                or job.worker_id != worker_id
+                or job.status != "running"
+                or not job.lease_expires_at
+                or _comparable_utc(job.lease_expires_at) <= _now()
+            ):
+                raise RuntimeError("Checkpoint lease no longer owned")
         snapshot = db.query(GameSnapshot).filter(GameSnapshot.game_id == game_id, GameSnapshot.seq == seq).first()
         if snapshot is None:
             snapshot = GameSnapshot(game_id=game_id, seq=seq)
@@ -411,10 +436,8 @@ def save_snapshot_and_checkpoint(
         checkpoint.truth_state = _clean(truth)
         checkpoint.public_state = _clean(public)
         checkpoint.cursor = _clean(cursor or {})
-        if job_id:
-            job = db.query(MatchJob).filter(MatchJob.id == job_id).first()
-            if job is not None:
-                job.checkpoint_seq = int(seq)
+        if job is not None:
+            job.checkpoint_seq = int(seq)
         db.commit()
     finally:
         db.close()
@@ -476,22 +499,62 @@ def get_match_checkpoint(game_id: str) -> dict[str, Any] | None:
         }
 
 
-def get_agent_decision_by_request_id(request_id: str) -> dict[str, Any] | None:
-    """Read a previously completed decision for idempotent match recovery."""
-    if not request_id:
-        return None
+def _decision_audit(row: AgentDecision) -> DecisionAudit:
+    return DecisionAudit(
+        id=row.id,
+        game_id=row.game_id,
+        player_id=row.player_id,
+        day=int(row.day or 0),
+        phase=row.phase or "",
+        request=row.phase or "",
+        observation=dict(row.observation or {}),
+        legal_actions=list(row.legal_actions or []),
+        prompt_version=row.prompt_version,
+        raw_output=row.raw_output,
+        parsed_action=dict(row.parsed_action or {}),
+        is_valid=bool(row.is_valid),
+        error_type=row.error_type,
+        latency_ms=row.latency_ms,
+        prompt_tokens=row.prompt_tokens,
+        completion_tokens=row.completion_tokens,
+        created_at=row.created_at.timestamp() if row.created_at else 0.0,
+        visible_facts=list(row.visible_facts or []),
+        candidate_actions=list(row.candidate_actions or []),
+        confidence=row.confidence,
+        prompt_hash=row.prompt_hash,
+        cost_usd=row.cost_usd,
+        model_name=row.model_name,
+        provider=row.provider,
+        metadata=dict(row.decision_metadata or {}),
+    )
+
+
+def checkpoint_decisions(game_id: str, cursor: dict[str, Any]) -> list[DecisionAudit]:
+    """Recover just the committed prefix, not later rows waiting for idempotent replay."""
+    ids = cursor.get("decision_ids")
+    count = int(cursor.get("decision_count") or 0)
+    if not count:
+        return []
     with SessionLocal() as db:
-        row = db.query(AgentDecision).filter(AgentDecision.request_id == request_id).first()
-        if row is None:
-            return None
-        return {
-            "id": row.id,
-            "request_id": row.request_id,
-            "player_id": row.player_id,
-            "parsed_action": dict(row.parsed_action or {}),
-            "metadata": dict(row.decision_metadata or {}),
-            "raw_output": row.raw_output or "",
-        }
+        query = db.query(AgentDecision).filter_by(game_id=game_id)
+        if ids is None:
+            # Old checkpoints used a count only. Rows are persisted before advancing the cursor.
+            legacy = query.order_by(AgentDecision.created_at, AgentDecision.id).limit(count)
+            return [_decision_audit(row) for row in legacy]
+        by_id = {row.id: row for row in query.filter(AgentDecision.id.in_(ids))}
+        if len(by_id) != count or len(ids) != count:
+            raise RuntimeError("Checkpoint decision history is incomplete")
+        return [_decision_audit(by_id[identifier]) for identifier in ids]
+
+
+def recovery_decisions(game_id: str) -> dict[str, list[DecisionAudit]]:
+    """Include durable decisions newer than the cursor so a retry can finish an interrupted phase."""
+    with SessionLocal() as db:
+        by_request = {}
+        for row in db.query(AgentDecision).filter_by(game_id=game_id).order_by(AgentDecision.created_at):
+            if row.request_id:
+                by_request.setdefault(row.request_id, []).append(_decision_audit(row))
+        return by_request
 
 
 def _persist_finished_game(db, state: GameState) -> Game | None:
@@ -627,6 +690,7 @@ def save_game_end(state: GameState, *, include_post_game: bool = True) -> None:
         if game is None:
             return
         if include_post_game:
+            guard_analysis_write(db)
             _save_post_game_metrics(db, state)
             _ensure_track_c_post_game_job_row(db, state.id, source="game_end")
         db.commit()
@@ -654,9 +718,6 @@ def complete_match_transaction(state: GameState, *, job_id: str, worker_id: str)
     init_db()
     db = SessionLocal()
     try:
-        game = _persist_finished_game(db, state)
-        if game is None:
-            raise RuntimeError(f"Game {state.id} does not exist")
         job = (
             db.query(MatchJob)
             .filter(
@@ -665,10 +726,13 @@ def complete_match_transaction(state: GameState, *, job_id: str, worker_id: str)
                 MatchJob.worker_id == worker_id,
                 MatchJob.status == "running",
             )
+            .with_for_update()
             .first()
         )
-        if job is None:
+        if job is None or job.lease_expires_at is None or _comparable_utc(job.lease_expires_at) <= _now():
             raise RuntimeError(f"Worker {worker_id} no longer owns match job {job_id}")
+        if _persist_finished_game(db, state) is None:
+            raise RuntimeError(f"Game {state.id} does not exist")
         job.status = "completed"
         job.control_state = "completed"
         job.finished_at = _now()
@@ -695,6 +759,7 @@ def complete_match_transaction(state: GameState, *, job_id: str, worker_id: str)
 
         _ensure_track_c_post_game_job_row(db, state.id, source="match_completion")
         _ensure_match_analysis_outbox(db, state.id, source="match_completion")
+        broker_events.enqueue(db, broker_events.MATCH_COMPLETED, state.id)
         # Keep completion compatible with databases created before the
         # checkpoint migration. Fresh deployments always have this table;
         # legacy test/dev schemas should still be able to finish a match.
@@ -779,6 +844,8 @@ def reconcile_finished_match_analysis(*, limit: int = 100) -> int:
 
 
 def _save_post_game_metrics(db, state: GameState) -> None:
+    if db.bind.dialect.name == "postgresql":
+        db.connection().exec_driver_sql("SELECT pg_advisory_xact_lock(hashtext('werewolf_leaderboard'))")
     db.query(Evaluation).filter(Evaluation.game_id == state.id).delete()
     for metric in _compute_player_metrics(state):
         db.add(Evaluation(**metric))
@@ -812,16 +879,37 @@ def _save_post_game_metrics(db, state: GameState) -> None:
         entry.win_rate = float(entry.wins) / max(1, entry.games_played)
 
 
-def save_post_game_artifacts(state: GameState) -> None:
+def trace_gaps(game_id: str, session=None) -> int:
+    """Compare individual completed requests with persisted decisions, including duplicates."""
+    from collections import Counter
+    from contextlib import nullcontext
+
+    with nullcontext(session) if session is not None else SessionLocal() as db:
+        events = Counter(
+            mid
+            for (mid,) in db.query(AgentHarnessEvent.request_id).filter_by(game_id=game_id, event_type="run.completed")
+        )
+        decisions = Counter(mid for (mid,) in db.query(AgentDecision.request_id).filter_by(game_id=game_id))
+        # Historical games without any harness instrumentation are explicitly untraced.
+        if not events and not any(decisions):
+            return 0
+        return sum(
+            max(events[k], decisions[k]) - int(bool(events[k] and decisions[k]))
+            for k in events.keys() | decisions.keys()
+        )
+
+
+def save_post_game_artifacts(state: GameState) -> dict[str, Any]:
     """Persist derived metrics and reports owned by the Analysis Worker."""
     init_db()
     db = SessionLocal()
     try:
+        guard_analysis_write(db)
         _save_post_game_metrics(db, state)
         db.commit()
     finally:
         db.close()
-    save_published_review(state)
+    return save_published_review(state)
 
 
 def _ensure_track_c_post_game_job_row(db, game_id: str, *, source: str = "") -> TrackCPostGameJob:
@@ -837,11 +925,6 @@ def _ensure_track_c_post_game_job_row(db, game_id: str, *, source: str = "") -> 
         db.add(row)
         db.flush()
         return row
-    if row.status in {"failed"} and (row.attempts or 0) < (row.max_attempts or 3):
-        row.status = "pending"
-        row.last_error = ""
-        row.locked_at = None
-        row.updated_at = _now()
     return row
 
 
@@ -877,16 +960,23 @@ def claim_track_c_post_game_job(game_id: str, *, stale_after_seconds: int = 900)
         status = str(row.status or "")
         locked_at = _comparable_utc(row.locked_at)
         is_claimable = status == "pending" or (status == "running" and (locked_at is None or locked_at < stale_cutoff))
-        if status == "completed" or not is_claimable or (row.attempts or 0) >= (row.max_attempts or 3):
+        if not is_claimable or (row.retry_at and _comparable_utc(row.retry_at) > now):
+            return None
+        if (row.attempts or 0) >= (row.max_attempts or 3):
+            _exhausted_analysis(row, now)
+            db.commit()
             return None
 
+        row.claim_token = uuid.uuid4().hex
+        row.retry_at = None
         row.status = "running"
         row.attempts = int(row.attempts or 0) + 1
         row.locked_at = now
         row.started_at = row.started_at or now
         row.updated_at = now
+        result = {**_track_c_job_to_dict(row), "claim_token": row.claim_token}
         db.commit()
-        return _track_c_job_to_dict(row)
+        return result
     finally:
         db.close()
 
@@ -894,6 +984,7 @@ def claim_track_c_post_game_job(game_id: str, *, stale_after_seconds: int = 900)
 def complete_track_c_post_game_job(
     game_id: str,
     *,
+    claim_token: str,
     lessons_stored: int = 0,
     promoted_count: int = 0,
     metadata: dict[str, Any] | None = None,
@@ -901,18 +992,25 @@ def complete_track_c_post_game_job(
     init_db()
     db = SessionLocal()
     try:
-        row = db.query(TrackCPostGameJob).filter(TrackCPostGameJob.game_id == game_id).first()
-        if row is None:
+        row = (
+            db.query(TrackCPostGameJob)
+            .filter_by(game_id=game_id, status="running", claim_token=claim_token)
+            .with_for_update()
+            .first()
+        )
+        if not claim_token or row is None:
             return None
         now = _now()
         row.status = "completed"
         row.lessons_stored = int(lessons_stored or 0)
         row.promoted_count = int(promoted_count or 0)
         row.last_error = ""
+        row.claim_token = None
         row.locked_at = None
         row.finished_at = now
         row.updated_at = now
         row.extra_metadata = {**(row.extra_metadata or {}), **(metadata or {})}
+        broker_events.enqueue(db, broker_events.ANALYSIS_COMPLETED, game_id)
         db.commit()
         return _track_c_job_to_dict(row)
     finally:
@@ -923,20 +1021,28 @@ def fail_track_c_post_game_job(
     game_id: str,
     error: str,
     *,
+    claim_token: str,
     retryable: bool = True,
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     init_db()
     db = SessionLocal()
     try:
-        row = db.query(TrackCPostGameJob).filter(TrackCPostGameJob.game_id == game_id).first()
-        if row is None:
+        row = (
+            db.query(TrackCPostGameJob)
+            .filter_by(game_id=game_id, status="running", claim_token=claim_token)
+            .with_for_update()
+            .first()
+        )
+        if not claim_token or row is None:
             return None
         now = _now()
         attempts = int(row.attempts or 0)
         max_attempts = int(row.max_attempts or 3)
         row.status = "pending" if retryable and attempts < max_attempts else "failed"
-        row.last_error = str(error or "")[:2000]
+        row.last_error = failure_code(error)
+        row.retry_at = now + timedelta(seconds=retry_delay(attempts)) if row.status == "pending" else None
+        row.claim_token = None
         row.locked_at = None
         row.finished_at = now if row.status == "failed" else None
         row.updated_at = now
@@ -945,6 +1051,23 @@ def fail_track_c_post_game_job(
         return _track_c_job_to_dict(row)
     finally:
         db.close()
+
+
+def _exhausted_analysis(row, now):
+    row.status = "failed"
+    row.claim_token = None
+    row.locked_at = None
+    row.finished_at = now
+    row.last_error = "LeaseExpired"
+
+
+def refresh_analysis_claim(game_id: str, claim_token: str) -> bool:
+    with SessionLocal() as db, db.begin():
+        return bool(
+            db.query(TrackCPostGameJob)
+            .filter_by(game_id=game_id, status="running", claim_token=claim_token)
+            .update({"locked_at": _now()})
+        )
 
 
 def list_recoverable_track_c_post_game_jobs(
@@ -958,20 +1081,32 @@ def list_recoverable_track_c_post_game_jobs(
     try:
         now = _now()
         stale_cutoff = now - timedelta(seconds=max(1, stale_after_seconds))
+        stale = and_(
+            TrackCPostGameJob.status == "running",
+            or_(TrackCPostGameJob.locked_at.is_(None), TrackCPostGameJob.locked_at < stale_cutoff),
+        )
+        exhausted = (
+            db.query(TrackCPostGameJob)
+            .filter(stale, TrackCPostGameJob.attempts >= TrackCPostGameJob.max_attempts)
+            .with_for_update(skip_locked=True)
+            .limit(max(1, limit))
+            .all()
+        )
+        for row in exhausted:
+            _exhausted_analysis(row, now)
+        if exhausted:
+            db.commit()
         rows = (
             db.query(TrackCPostGameJob)
             .join(Game, Game.id == TrackCPostGameJob.game_id)
             .filter(Game.status == "finished")
             .filter(
                 or_(
-                    TrackCPostGameJob.status == "pending",
                     and_(
-                        TrackCPostGameJob.status == "running",
-                        or_(
-                            TrackCPostGameJob.locked_at.is_(None),
-                            TrackCPostGameJob.locked_at < stale_cutoff,
-                        ),
+                        TrackCPostGameJob.status == "pending",
+                        or_(TrackCPostGameJob.retry_at.is_(None), TrackCPostGameJob.retry_at <= now),
                     ),
+                    stale,
                 )
             )
             .filter(TrackCPostGameJob.attempts < TrackCPostGameJob.max_attempts)
@@ -1071,33 +1206,7 @@ def build_post_game_state_from_db(game_id: str) -> GameState | None:
                 )
 
         decisions = [
-            DecisionAudit(
-                id=row.id,
-                game_id=game_id,
-                player_id=row.player_id,
-                day=int(row.day or 0),
-                phase=row.phase or "",
-                request=row.phase or "",
-                observation=dict(row.observation or {}),
-                legal_actions=list(row.legal_actions or []),
-                prompt_version=row.prompt_version,
-                raw_output=row.raw_output,
-                parsed_action=dict(row.parsed_action or {}),
-                is_valid=bool(row.is_valid),
-                error_type=row.error_type,
-                latency_ms=row.latency_ms,
-                prompt_tokens=row.prompt_tokens,
-                completion_tokens=row.completion_tokens,
-                created_at=row.created_at.timestamp() if row.created_at else 0.0,
-                visible_facts=list(row.visible_facts or []),
-                candidate_actions=list(row.candidate_actions or []),
-                confidence=row.confidence,
-                prompt_hash=row.prompt_hash,
-                cost_usd=row.cost_usd,
-                model_name=row.model_name,
-                provider=row.provider,
-                metadata=dict(row.decision_metadata or {}),
-            )
+            _decision_audit(row)
             for row in sorted(game.decisions, key=lambda item: (item.day, item.created_at, item.id))
         ]
         vote_history: dict[int, dict[str, str]] = {}
@@ -1168,6 +1277,7 @@ def _track_c_job_to_dict(row: TrackCPostGameJob) -> dict[str, Any]:
         "lessons_stored": row.lessons_stored,
         "promoted_count": row.promoted_count,
         "last_error": row.last_error,
+        "retry_at": row.retry_at.isoformat() if row.retry_at else None,
         "locked_at": row.locked_at.isoformat() if row.locked_at else None,
         "started_at": row.started_at.isoformat() if row.started_at else None,
         "finished_at": row.finished_at.isoformat() if row.finished_at else None,
@@ -1702,6 +1812,7 @@ def save_published_review(state: GameState) -> dict[str, Any]:
     init_db()
     db = SessionLocal()
     try:
+        guard_analysis_write(db)
         row = db.query(PublishedReview).filter(PublishedReview.game_id == state.id).first()
         if row is None:
             row = PublishedReview(game_id=state.id)
@@ -1812,14 +1923,13 @@ def _knowledge_row_to_dict(row: StrategyKnowledgeDoc) -> dict[str, Any]:
 def _upsert_strategy_knowledge_rows(db, docs: list[StrategyKnowledgeDocData]) -> list[dict[str, Any]]:
     """Upsert strategy knowledge with cross-game deduplication.
 
-    Keys dedup on (role, phase, recommended_action[:100]) across all games.
+    Deduplicate exact advice within a role, phase, document type and experiment.
     If the same strategy is extracted from multiple games, the rows are merged:
     - quality_score becomes weighted average by source game count
     - source_report_ids are unioned
-    - usage_count increments
+    - usage_count changes only on actual retrieval feedback
 
-    Promotion: candidate → active when confirmed by ≥3 source games AND
-    confidence ≥ 0.85. English-only and raw player records are rejected.
+    New rows start as candidates. The lifecycle job governs promotion.
     """
     saved: list[dict[str, Any]] = []
     seen_in_batch: set[str] = set()
@@ -1829,8 +1939,7 @@ def _upsert_strategy_knowledge_rows(db, docs: list[StrategyKnowledgeDocData]) ->
         action = (doc.recommended_action or "").strip()
         sit = (doc.situation_pattern or "").strip()
 
-        # Reject empty actions
-        if not action:
+        if not action or re.search(r"option_id|target_id|P\d+-[a-f0-9]{6,}", action, re.I):
             continue
 
         # Reject low-quality (noise from reflection/generic summaries)
@@ -1858,30 +1967,36 @@ def _upsert_strategy_knowledge_rows(db, docs: list[StrategyKnowledgeDocData]) ->
         )
 
         # ── Cross-game dedup key ──
-        key = (doc.role, doc.phase or "", action[:100])
+        key = (doc.role, doc.phase or "", action, doc.doc_type, doc.experiment_id, doc.doc_version)
 
         # Dedup within batch
         if str(key) in seen_in_batch:
             continue
         seen_in_batch.add(str(key))
 
-        # Find existing row with same (role, phase, action_prefix)
+        # Serialize short read/merge/write transactions across analysis workers. No provider calls under lock.
+        if len(seen_in_batch) == 1 and getattr(db, "bind", None) is not None and db.bind.dialect.name == "postgresql":
+            db.connection().exec_driver_sql("SELECT pg_advisory_xact_lock(hashtext('werewolf_strategy_merge'))")
         existing = (
             db.query(StrategyKnowledgeDoc)
             .filter(
                 StrategyKnowledgeDoc.role == doc.role,
                 StrategyKnowledgeDoc.phase == (doc.phase or ""),
                 StrategyKnowledgeDoc.recommended_action == action,
+                StrategyKnowledgeDoc.doc_type == doc.doc_type,
+                StrategyKnowledgeDoc.experiment_id == doc.experiment_id,
+                StrategyKnowledgeDoc.doc_version == doc.doc_version,
             )
             .first()
         )
 
         if existing is not None:
             # ── Merge with existing ──
-            existing.usage_count = (existing.usage_count or 0) + 1
-            # Weighted average quality: weight by # of source games
-            existing_games = len(existing.source_report_ids or [])
-            new_games = len(doc.source_report_ids or [])
+            previous_sources = set(existing.source_report_ids or [])
+            existing_games = len(previous_sources)
+            new_games = len(set(source_report_ids) - previous_sources)
+            if not new_games and set(source_item_ids).issubset(existing.source_item_ids or []):
+                continue
             total_games = existing_games + new_games
             if total_games > 0:
                 existing.quality_score = round(
@@ -1941,10 +2056,10 @@ def _upsert_strategy_knowledge_rows(db, docs: list[StrategyKnowledgeDocData]) ->
             row.expected_metric_effects = doc.expected_metric_effects or []
             row.quality_score = doc.quality_score
             row.confidence = doc.confidence
-            row.usage_count = 1
+            row.usage_count = 0
             row.success_count = 0
             row.failure_count = 0
-            # Start as candidate; promotion happens above when 3+ games confirm
+            # Promotion is handled separately by the knowledge lifecycle.
             row.status = "candidate"
             row.tags = doc.tags or []
             if hasattr(row, "experiment_id"):

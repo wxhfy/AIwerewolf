@@ -1,11 +1,27 @@
 from __future__ import annotations
 
-import logging
 import os
+import time
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from backend.core import telemetry
+
+
+def redis_client(url):
+    from redis import Redis
+    from redis.backoff import NoBackoff
+    from redis.retry import Retry
+
+    return Redis.from_url(
+        url,
+        decode_responses=True,
+        socket_connect_timeout=0.2,
+        socket_timeout=0.25,
+        retry=Retry(NoBackoff(), 0),
+        max_connections=64,
+    )
 
 
 def _channel(match_id: str) -> str:
@@ -22,42 +38,54 @@ class MatchSubscription:
         return message is not None
 
     async def close(self) -> None:
-        await self.pubsub.unsubscribe()
-        await self.pubsub.aclose()
-        await self.client.aclose()
+        with suppress(Exception):
+            await self.pubsub.aclose()
+        with suppress(Exception):
+            await self.client.aclose()
 
 
 class MatchNotificationBus:
-    """Redis wake-up signals; PostgreSQL remains the source of truth."""
+    """Redis only wakes readers. Never wait for a broken publisher on each event."""
 
     def __init__(self, url: str | None = None) -> None:
         self.url = (url if url is not None else os.getenv("REDIS_URL", "")).strip()
         self._publisher: Any = None
+        self._retry_at = 0.0
 
     def publish(self, match_id: str, seq: int) -> None:
-        if not self.url:
+        if not self.url or time.monotonic() < self._retry_at:
             return
         try:
             if self._publisher is None:
-                from redis import Redis
-
-                self._publisher = Redis.from_url(self.url, decode_responses=True)
+                self._publisher = redis_client(self.url)
             self._publisher.publish(_channel(match_id), str(seq))
         except Exception:
-            logger.warning("Redis match notification failed for %s seq %s", match_id, seq, exc_info=True)
+            self._retry_at = time.monotonic() + 2
+            telemetry.emit("redis.publish_unavailable", match_id=match_id)
 
     async def subscribe(self, match_id: str) -> MatchSubscription | None:
         if not self.url:
             return None
+        subscription = None
         try:
             from redis.asyncio import Redis
+            from redis.asyncio.retry import Retry
+            from redis.backoff import NoBackoff
 
-            client = Redis.from_url(self.url, decode_responses=True)
-            pubsub = client.pubsub()
-            await pubsub.subscribe(_channel(match_id))
-            return MatchSubscription(client=client, pubsub=pubsub)
+            client = Redis.from_url(
+                self.url,
+                decode_responses=True,
+                socket_connect_timeout=0.2,
+                socket_timeout=3,
+                retry=Retry(NoBackoff(), 0),
+            )
+            subscription = MatchSubscription(client=client, pubsub=client.pubsub())
+            await subscription.pubsub.subscribe(_channel(match_id))
+            return subscription
         except Exception:
-            logger.warning("Redis match subscription failed for %s", match_id, exc_info=True)
+            if subscription:
+                await subscription.close()
+            telemetry.degraded.labels("subscribe").inc()
             return None
 
     def health(self) -> str:
@@ -65,12 +93,12 @@ class MatchNotificationBus:
             return "disabled"
         try:
             if self._publisher is None:
-                from redis import Redis
-
-                self._publisher = Redis.from_url(self.url, decode_responses=True)
-            return "ok" if self._publisher.ping() else "error"
-        except Exception as exc:
-            return f"error: {exc}"
+                self._publisher = redis_client(self.url)
+            if self._publisher.ping():
+                return "ok"
+        except Exception:
+            pass
+        return "error: unavailable"
 
 
 match_notifications = MatchNotificationBus()

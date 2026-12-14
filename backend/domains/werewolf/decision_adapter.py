@@ -71,6 +71,8 @@ class WerewolfDecisionAdapter:
             harness_mode = "direct"
         agentic = harness_mode == "agentic"
         knowledge_context = ()
+        if strategy_version == "advice-v2" and isinstance(strategy_bias, dict):
+            strategy_bias = strategy_bias.get(view.phase, [])
         if strategy_bias:
             knowledge_context = (
                 {
@@ -222,6 +224,9 @@ class WerewolfDecisionAdapter:
                 {"option_id": option.option_id, **option.parameters} for option in request.action_space.options
             ],
             **action.metadata,
+            "cross_episode_tips": sum(
+                len(k["content"]) for k in request.knowledge_context if k.get("version") == "advice-v2"
+            ),
             "fallback": fallback_used,
             "fallback_used": fallback_used,
             "fallback_reason": fallback_reason,

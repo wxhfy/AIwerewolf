@@ -25,7 +25,12 @@ def run_agent_reflections(state: GameState) -> int:
     if not agent_states:
         return 0
 
-    results = Reflector(client=create_client()).reflect_game(state.id, agent_states)
+    client = create_client()
+    if not getattr(client, "available", True):
+        return 0
+    results = Reflector(client=client).reflect_game(state.id, agent_states)
+    # Low-confidence format recovery is a diagnostic, not a reusable lesson.
+    results = [item for item in results if item.confidence >= 0.5]
     return save_reflections_to_db(results, state.id) if results else 0
 
 
@@ -40,7 +45,7 @@ def _build_agent_state(state: GameState, player_id: str, winner: str | None) -> 
             {
                 "action_type": action.get("action_type") or record.request or record.phase,
                 "target": action.get("target_id") or action.get("target") or "",
-                "speech": action.get("speech") or record.raw_output or "",
+                "speech": action.get("speech") or "",
                 "day": record.day,
                 "phase": record.phase,
             }

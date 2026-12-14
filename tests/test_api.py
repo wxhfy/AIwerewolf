@@ -81,6 +81,7 @@ def test_create_game_api() -> None:
 
     html_response = client.get(f"/api/games/{data['id']}/reviews/html")
     assert html_response.status_code == 200
+    assert html_response.headers["x-frame-options"] == "SAMEORIGIN"
     assert "Track B Review" in html_response.text
     assert "AI Werewolf 复盘报告" in html_response.text
 
@@ -103,6 +104,8 @@ def test_post_game_analysis_is_async_persisted_and_idempotent() -> None:
     assert payload["decision_count"] > 0
     assert payload["evaluated_decision_count"] == payload["decision_count"]
     assert payload["evaluation_coverage"] == 1.0
+    assert sum(payload["scoring_tiers"].values()) == payload["decision_count"]
+    assert payload["learning_status"] == "completed"
 
     evaluations = client.get(f"/api/v1/matches/{data['id']}/decision-evaluations")
     assert evaluations.status_code == 200
@@ -568,3 +571,24 @@ def test_heuristic_agent_type_is_rejected_for_games() -> None:
     resp = client.post("/api/rooms?seed=7&agent_type=heuristic")
     assert resp.status_code == 400
     assert "Only LLM-backed" in resp.json()["detail"]
+
+
+def test_rejected_review_still_scores_but_never_teaches() -> None:
+    from backend.db.models import AgentDecision
+    from backend.db.models import StrategyKnowledgeDoc
+
+    client = TestClient(app)
+    game_id = _run_ai_match(client, seed=32)["id"]
+    with SessionLocal.begin() as db:
+        row = db.query(AgentDecision).filter_by(game_id=game_id).first()
+        row.decision_metadata = {**row.decision_metadata, "fallback": True, "fallback_used": True}
+    done = PostGameAnalysisService().execute(game_id)
+    assert done["status"] == "completed"
+    summary = client.get(f"/api/v1/matches/{game_id}/analysis").json()
+    assert summary["review_status"] == "rejected"
+    assert summary["evaluation_coverage"] == 1
+    assert summary["learning_status"] == "blocked"
+    assert summary["fallback_count"] == 1
+    assert not summary["strategy_counts"]
+    with SessionLocal() as db:
+        assert not any(game_id in (row.source_report_ids or []) for row in db.query(StrategyKnowledgeDoc))

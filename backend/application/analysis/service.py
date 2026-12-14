@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
+from backend.core.telemetry import emit
+from backend.db.analysis_claim import analysis_claim
 from backend.db.persist import build_post_game_state_from_db
 from backend.db.persist import claim_track_c_post_game_job
 from backend.db.persist import complete_track_c_post_game_job
 from backend.db.persist import fail_track_c_post_game_job
 from backend.db.persist import save_post_game_artifacts
+from backend.db.persist import trace_gaps
 from backend.eval.post_game import run_post_game_scoring
 
 from .reflection import run_agent_reflections
@@ -22,35 +26,61 @@ class PostGameAnalysisService:
         job = claim_track_c_post_game_job(game_id, stale_after_seconds=stale_after_seconds)
         if job is None:
             return None
-        state = build_post_game_state_from_db(game_id)
-        if state is None:
-            fail_track_c_post_game_job(
-                game_id,
-                "Cannot rebuild finished game state for post-game analysis",
-                retryable=False,
-                metadata={"stage": "state_rebuild"},
-            )
-            return None
+        started = time.perf_counter()
+        emit("analysis.claimed", match_id=game_id, attempt=job.get("attempts"))
+        token = job["claim_token"]
         try:
-            result = run_post_game_scoring(state, game_id, return_details=True)
-            reflection_docs = run_agent_reflections(state)
-            save_post_game_artifacts(state)
+            with analysis_claim(game_id, token, stale_after_seconds):
+                state = build_post_game_state_from_db(game_id)
+                if state is None:
+                    fail_track_c_post_game_job(
+                        game_id,
+                        "StateRebuildError",
+                        claim_token=token,
+                        retryable=False,
+                        metadata={"stage": "state_rebuild"},
+                    )
+                    return None
+                report = save_post_game_artifacts(state)
+                gaps = trace_gaps(game_id)
+                approved = (
+                    not gaps
+                    and report["status"] == "approved"
+                    and report["validation_result"].get("publish_allowed") is True
+                )
+                result = run_post_game_scoring(state, game_id, return_details=True, allow_learning=approved)
+                reflection_docs = run_agent_reflections(state) if approved else 0
         except Exception as exc:
+            emit("analysis.failed", match_id=game_id, attempt=job.get("attempts"))
             fail_track_c_post_game_job(
                 game_id,
-                str(exc),
+                type(exc).__name__,
+                claim_token=token,
                 retryable=True,
                 metadata={"stage": "track_b_track_c"},
             )
             raise
         details = result if isinstance(result, dict) else {"lessons_stored": int(result or 0)}
-        return complete_track_c_post_game_job(
+        completed = complete_track_c_post_game_job(
             game_id,
+            claim_token=token,
             lessons_stored=int(details.get("lessons_stored", 0)),
             promoted_count=int(details.get("promoted_count", 0)),
             metadata={
                 "stage": "track_b_track_c",
                 "decisions_scored": int(details.get("decisions_scored", 0)),
                 "reflection_docs": int(reflection_docs),
+                "trace_gaps": gaps,
+                "learning_status": "completed" if approved else "blocked",
             },
         )
+
+        if completed:
+            emit(
+                "analysis.completed",
+                match_id=game_id,
+                count=details.get("decisions_scored", 0),
+                status="approved" if approved else "blocked",
+                elapsed_ms=round((time.perf_counter() - started) * 1000),
+            )
+        return completed

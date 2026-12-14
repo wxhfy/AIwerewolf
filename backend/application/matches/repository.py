@@ -9,6 +9,10 @@ from typing import Any
 
 from sqlalchemy import or_
 
+from backend.application.matches.recall import snapshot_advice
+from backend.core.config import _bool_env
+from backend.core.retry import failure_code
+from backend.core.retry import retry_delay
 from backend.db.database import SessionLocal
 from backend.db.models import Game
 from backend.db.models import GameRoom
@@ -56,7 +60,7 @@ class MatchJobRepository:
     ) -> dict[str, Any]:
         configured_max_attempts = max(1, int(os.getenv("MATCH_MAX_ATTEMPTS", "3")))
         with SessionLocal.begin() as db:
-            row = db.query(MatchJob).filter(MatchJob.game_id == game_id).first()
+            row = db.query(MatchJob).filter(MatchJob.game_id == game_id).with_for_update().first()
             if row is None:
                 if payload is None:
                     raise KeyError(game_id)
@@ -68,17 +72,22 @@ class MatchJobRepository:
                 )
                 db.add(row)
                 db.flush()
-            elif row.status not in {"running", "completed"}:
+            elif row.status == "prepared":
                 row.status = "queued"
                 row.control_state = "running"
                 row.max_attempts = max(int(row.max_attempts or 0), configured_max_attempts)
                 row.finished_at = None
                 row.last_error = ""
-                if payload is not None:
+                if payload is not None and not row.attempts:
                     row.payload = payload
             game = db.query(Game).filter(Game.id == game_id).first()
             if game is not None and game.status != "finished":
                 game.status = row.status
+            if row.status == "queued":
+                room = db.get(GameRoom, room_id)
+                if room and room.current_game_id == game_id:
+                    room.status = "paused" if row.control_state == "paused" else "queued"
+                    room.updated_at = _now().timestamp()
             return self._to_dict(row)
 
     def claim_next(self, worker_id: str, *, lease_seconds: int = 600) -> ClaimedMatchJob | None:
@@ -105,6 +114,8 @@ class MatchJobRepository:
             query = db.query(MatchJob).filter(
                 MatchJob.status == "queued",
                 MatchJob.control_state == "running",
+                MatchJob.attempts < MatchJob.max_attempts,
+                or_(MatchJob.retry_at.is_(None), MatchJob.retry_at <= now),
             )
             if game_id is not None:
                 query = query.filter(MatchJob.game_id == game_id)
@@ -113,7 +124,14 @@ class MatchJobRepository:
             row = query.order_by(MatchJob.created_at.asc()).first()
             if row is None:
                 return None
+            if not row.attempts and "recall_by_role" not in (row.payload or {}):
+                players = (row.payload or {}).get("players", [])
+                advice = {}
+                if _bool_env("TRACK_C_RECALL_ENABLED", True) and players and not os.getenv("TIER_EXPERIMENT_ID"):
+                    advice = snapshot_advice(db, row.game_id, [p["role"] for p in players], len(players))
+                row.payload = {**(row.payload or {}), "recall_by_role": advice}
             row.status = "running"
+            row.retry_at = None
             row.worker_id = worker_id
             row.attempts = int(row.attempts or 0) + 1
             row.started_at = row.started_at or now
@@ -142,6 +160,7 @@ class MatchJobRepository:
             row = (
                 db.query(MatchJob)
                 .filter(MatchJob.id == job_id, MatchJob.worker_id == worker_id, MatchJob.status == "running")
+                .with_for_update()
                 .first()
             )
             if row is None:
@@ -152,6 +171,9 @@ class MatchJobRepository:
             row.lease_expires_at = now + timedelta(seconds=lease_seconds)
             if checkpoint_seq is not None:
                 row.checkpoint_seq = int(checkpoint_seq)
+            from backend.core.worker_health import mark_alive
+
+            mark_alive()
             return str(row.control_state)
 
     def complete(self, job_id: str, worker_id: str) -> None:
@@ -182,40 +204,51 @@ class MatchJobRepository:
                 if snapshot is not None:
                     room.latest_snapshot = snapshot.truth_state
 
-    def fail(self, job_id: str, worker_id: str, error: str) -> None:
+    def fail(self, job_id: str, worker_id: str, error: str, *, retryable: bool = True) -> None:
         with SessionLocal.begin() as db:
-            row = db.query(MatchJob).filter(MatchJob.id == job_id, MatchJob.worker_id == worker_id).first()
+            row = (
+                db.query(MatchJob)
+                .filter(MatchJob.id == job_id, MatchJob.worker_id == worker_id, MatchJob.status == "running")
+                .with_for_update()
+                .first()
+            )
             if row is None:
                 return
             checkpoint = db.query(MatchCheckpoint).filter(MatchCheckpoint.game_id == row.game_id).first()
-            recoverable = checkpoint is not None and int(row.attempts or 0) < int(row.max_attempts or 1)
+            recoverable = retryable and checkpoint is not None and int(row.attempts or 0) < int(row.max_attempts or 1)
             row.status = "queued" if recoverable else "failed"
-            row.control_state = "running" if recoverable else row.control_state
             row.worker_id = None if recoverable else row.worker_id
             row.finished_at = None if recoverable else _now()
             row.lease_expires_at = None
             row.heartbeat_at = None
+            row.retry_at = _now() + timedelta(seconds=retry_delay(row.attempts)) if recoverable else None
             row.last_error = (
-                f"{error[:7600]} | requeued from checkpoint seq={checkpoint.seq}" if recoverable else error[:8000]
+                f"{failure_code(error)} | requeued from checkpoint seq={checkpoint.seq}"
+                if recoverable
+                else failure_code(error)
             )
             game = db.query(Game).filter(Game.id == row.game_id).first()
             if game is not None and game.status != "finished":
                 game.status = row.status
             room = db.query(GameRoom).filter(GameRoom.id == row.room_id).first()
-            if room is not None and not recoverable:
-                room.status = "failed"
+            if room is not None and room.current_game_id == row.game_id:
+                room.status = "paused" if recoverable and row.control_state == "paused" else row.status
                 room.updated_at = _now().timestamp()
 
     def set_control_state(self, game_id: str, state: str) -> dict[str, Any]:
         if state not in {"running", "paused"}:
             raise ValueError(f"Unsupported control state: {state}")
         with SessionLocal.begin() as db:
-            row = db.query(MatchJob).filter(MatchJob.game_id == game_id).first()
+            row = db.query(MatchJob).filter(MatchJob.game_id == game_id).with_for_update().first()
             if row is None:
                 raise KeyError(game_id)
             if row.status in {"completed", "failed"}:
                 raise RuntimeError(f"Match is already {row.status}")
             row.control_state = state
+            room = db.get(GameRoom, row.room_id)
+            if room and room.current_game_id == game_id:
+                room.status = state
+                room.updated_at = _now().timestamp()
             return self._to_dict(row)
 
     def get_by_game_id(self, game_id: str) -> dict[str, Any] | None:
@@ -242,13 +275,13 @@ class MatchJobRepository:
                     MatchJob.status == "running",
                     or_(MatchJob.lease_expires_at.is_(None), MatchJob.lease_expires_at < now),
                 )
+                .with_for_update(skip_locked=True)
                 .all()
             )
             for row in rows:
                 checkpoint = db.query(MatchCheckpoint).filter(MatchCheckpoint.game_id == row.game_id).first()
                 if checkpoint is not None and int(row.attempts or 0) < int(row.max_attempts or 1):
                     row.status = "queued"
-                    row.control_state = "running"
                     row.worker_id = None
                     row.lease_expires_at = None
                     row.heartbeat_at = None
@@ -262,6 +295,10 @@ class MatchJobRepository:
                 game = db.query(Game).filter(Game.id == row.game_id).first()
                 if game is not None and game.status != "finished":
                     game.status = row.status
+                room = db.get(GameRoom, row.room_id)
+                if room and room.current_game_id == row.game_id:
+                    room.status = "paused" if row.status == "queued" and row.control_state == "paused" else row.status
+                    room.updated_at = now.timestamp()
             return len(rows)
 
     @staticmethod
@@ -280,4 +317,5 @@ class MatchJobRepository:
             "started_at": row.started_at.isoformat() if row.started_at else None,
             "finished_at": row.finished_at.isoformat() if row.finished_at else None,
             "checkpoint_seq": row.checkpoint_seq,
+            "retry_at": row.retry_at.isoformat() if row.retry_at else None,
         }

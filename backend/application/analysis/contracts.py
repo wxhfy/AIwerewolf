@@ -11,6 +11,7 @@ class AnalysisJobView(BaseModel):
     attempts: int = 0
     max_attempts: int = 0
     last_error: str = ""
+    retry_at: str | None = None
     started_at: str | None = None
     finished_at: str | None = None
 
@@ -26,6 +27,10 @@ class MatchAnalysisResponse(BaseModel):
     highlight_count: int = 0
     mistake_count: int = 0
     review_status: str | None = None
+    scoring_tiers: dict[str, int] = Field(default_factory=dict)
+    trace_gaps: int = 0
+    fallback_count: int = 0
+    learning_status: str = "pending"
     strategy_counts: dict[str, int] = Field(default_factory=dict)
 
 
@@ -77,6 +82,8 @@ class StrategyKnowledgeItem(BaseModel):
     maturity: str
     situation_pattern: str
     recommended_action: str
+    avoid_action: str | None = None
+    source_count: int = 0
     rationale: str
     quality_score: float
     confidence: float

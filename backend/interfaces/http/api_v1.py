@@ -35,8 +35,8 @@ def readiness(response: Response) -> dict:
         with engine.connect() as connection:
             connection.exec_driver_sql("SELECT 1")
         checks["database"] = "ok"
-    except Exception as exc:
-        checks["database"] = f"error: {exc}"
+    except Exception:
+        checks["database"] = "error: unavailable"
     checks["redis"] = match_notifications.health()
     ready = checks["database"] == "ok"
     if not ready:

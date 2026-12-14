@@ -11,6 +11,7 @@ from backend.db.database import init_db
 from backend.db.persist import dispatch_match_analysis_outbox
 from backend.db.persist import list_recoverable_track_c_post_game_jobs
 from backend.db.persist import reconcile_finished_match_analysis
+from backend.workers.polling import run_loop
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,8 @@ class AnalysisWorker:
         )
         processed = 0
         for job in jobs:
+            if self.stop_event.is_set():
+                break
             game_id = str(job.get("game_id") or "")
             if not game_id:
                 continue
@@ -42,18 +45,15 @@ class AnalysisWorker:
                 result = self.service.execute(game_id, stale_after_seconds=self.stale_after_seconds)
                 if result is not None:
                     processed += 1
-            except Exception:
-                logger.exception("Post-game analysis failed for match %s", game_id)
+            except Exception as exc:
+                logger.error("Post-game analysis failed for match %s (%s)", game_id, type(exc).__name__)
         return processed
 
     def run_forever(self) -> None:
         validate_production_configuration()
         init_db()
         logger.info("Analysis worker started")
-        while not self.stop_event.is_set():
-            processed = self.run_once()
-            if processed == 0:
-                self.stop_event.wait(self.poll_seconds)
+        run_loop(self.stop_event, self.run_once, self.poll_seconds, "analysis")
 
 
 def main() -> None:

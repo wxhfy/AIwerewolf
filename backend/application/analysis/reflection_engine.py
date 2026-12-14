@@ -424,7 +424,7 @@ def reflections_to_knowledge_docs(
 
     Each experience item (what_worked, what_failed, patterns_discovered,
     mistakes_to_avoid) becomes one strategy_knowledge_docs row with
-    doc_type='reflection'. Status is 'active' so the retriever picks them up
+    doc_type='reflection'. Status is 'candidate' so personal observations remain isolated
     immediately for the next game.
 
     Args:
@@ -552,6 +552,9 @@ def save_reflections_to_db(
         init_db()
         db = SessionLocal()
         try:
+            from backend.db.analysis_claim import guard_analysis_write
+
+            guard_analysis_write(db)
             saved = 0
             for doc in docs:
                 row = db.query(StrategyKnowledgeDoc).filter(StrategyKnowledgeDoc.id == doc["doc_id"]).first()
@@ -575,6 +578,7 @@ def save_reflections_to_db(
                     rationale=doc.get("rationale", ""),
                     evidence_summary=doc.get("evidence_summary", ""),
                     source_report_ids=doc.get("source_report_ids", []),
+                    source_game_id=game_id,
                     quality_score=doc["quality_score"],
                     confidence=doc["confidence"],
                     usage_count=0,
@@ -591,6 +595,6 @@ def save_reflections_to_db(
             return saved
         finally:
             db.close()
-    except Exception as e:
-        logger.error(f"Failed to save reflections to DB: {e}")
-        return 0
+    except Exception:
+        logger.error("Failed to store game reflections")
+        raise

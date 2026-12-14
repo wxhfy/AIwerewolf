@@ -19,6 +19,7 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import random
@@ -27,6 +28,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from email.utils import parsedate_to_datetime
 from typing import Optional
 
 import httpx
@@ -69,6 +71,16 @@ def _backoff(attempt: int, cap: float = 8.0, base: float = 1.0) -> float:
 def _jitter(low: float, high: float) -> float:
     """Uniform random jitter in [low, high) — spreads out retry storms."""
     return random.uniform(low, high)
+
+
+def _retry_after(response: httpx.Response) -> float:
+    value = response.headers.get("retry-after", "").strip()
+    if value.isdigit() and value.isascii():
+        return float(value)
+    try:
+        return max(0, parsedate_to_datetime(value).timestamp() - time.time())
+    except (ValueError, TypeError, OverflowError, OSError):
+        return 0.0
 
 
 def _should_retry(status_code: int, exc: Exception | None = None) -> bool:
@@ -251,14 +263,15 @@ class DeepSeekClient:
         )
 
     @contextmanager
-    def _request_slot(self) -> Iterator[None]:
+    def _request_slot(self, wait: float | None = None) -> Iterator[None]:
         """Bound concurrent requests per provider to avoid upstream 5xx storms."""
         limit = _default_concurrency_limit(self.base_url)
         semaphore = _semaphore_for(self.base_url, limit)
         if semaphore is None:
             yield
             return
-        semaphore.acquire()
+        if not semaphore.acquire(timeout=wait):
+            raise httpx.PoolTimeout("Provider queue deadline exceeded")
         try:
             yield
         finally:
@@ -306,6 +319,15 @@ class DeepSeekClient:
 
         last_exc: Exception | None = None
         total_attempts = self.max_retries + 1
+        deadline = time.monotonic() + max(
+            0.1,
+            float(
+                request_timeout_seconds
+                if request_timeout_seconds is not None
+                else self._request_timeout().read or DEFAULT_READ_TIMEOUT_SECONDS
+            ),
+        )
+
         for attempt in range(1, total_attempts + 1):  # 1-indexed for backoff
             retry_count = attempt - 1
             has_retry = attempt < total_attempts
@@ -315,22 +337,21 @@ class DeepSeekClient:
 
             try:
                 t0 = time.perf_counter()
-                with self._request_slot():
+                with self._request_slot(max(0, deadline - time.monotonic())):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise httpx.PoolTimeout("Provider deadline exceeded")
                     response = self._sync_client.post(
                         f"{self.base_url}/chat/completions",
                         headers=headers,
                         json=payload,
-                        timeout=self._request_timeout(request_timeout_seconds),
+                        timeout=self._request_timeout(remaining),
                     )
                 latency_ms = int((time.perf_counter() - t0) * 1000)
 
                 # 4xx that aren't retryable → raise immediately
                 if 400 <= response.status_code < 500 and response.status_code not in _RETRYABLE_STATUSES:
-                    try:
-                        err = response.json()
-                    except Exception:
-                        err = response.text[:500]
-                    logger.error(f"API fatal error {response.status_code}: {err}")
+                    logger.error("Provider returned HTTP %s", response.status_code)
                     response.raise_for_status()
 
                 # Transient errors → retry
@@ -348,39 +369,30 @@ class DeepSeekClient:
                     data["_retry_count"] = retry_count
                 return data
 
-            except httpx.TimeoutException as e:
+            except (
+                httpx.HTTPStatusError,
+                httpx.TimeoutException,
+                httpx.NetworkError,
+                httpx.RemoteProtocolError,
+                ssl.SSLError,
+            ) as e:
                 last_exc = e
-                if has_retry and _should_retry(0, exc=e):
-                    delay = _backoff(attempt) + _jitter(0, 1)
-                    logger.warning(
-                        f"API timeout (attempt {attempt}/{total_attempts}), retrying in {delay:.1f}s... ({e})"
-                    )
-                    time.sleep(delay)
-                else:
+                status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else 0
+                if not has_retry or not _should_retry(status, exc=None if status else e):
                     raise
-
-            except httpx.HTTPStatusError as e:
-                last_exc = e
-                if has_retry and _should_retry(e.response.status_code):
-                    delay = _backoff(attempt) + _jitter(0, 1)
-                    logger.warning(
-                        f"API HTTP {e.response.status_code} (attempt {attempt}/{total_attempts}), "
-                        f"retrying in {delay:.1f}s..."
-                    )
-                    time.sleep(delay)
-                else:
+                delay = _backoff(attempt) + _jitter(0, 1)
+                if status:
+                    delay = max(delay, _retry_after(e.response))
+                if time.monotonic() + delay >= deadline:
                     raise
-
-            except (httpx.NetworkError, httpx.RemoteProtocolError, ssl.SSLError) as e:
-                last_exc = e
-                if has_retry and _should_retry(0, exc=e):
-                    delay = _backoff(attempt) + _jitter(0, 1)
-                    logger.warning(
-                        f"API network/SSL error (attempt {attempt}/{total_attempts}), retrying in {delay:.1f}s... ({e})"
-                    )
-                    time.sleep(delay)
-                else:
-                    raise
+                logger.warning(
+                    "Provider %s, attempt %s/%s, retry in %.1fs",
+                    status or type(e).__name__,
+                    attempt,
+                    total_attempts,
+                    delay,
+                )
+                time.sleep(delay)
 
         raise RuntimeError(f"API call failed after {total_attempts} attempts") from last_exc
 
@@ -400,40 +412,16 @@ class DeepSeekClient:
         **kwargs,
     ) -> dict:
         """Async chat completion with exponential backoff retry."""
-        payload = {
-            "model": model or self.model,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "stream": stream,
-        }
-        payload.update(kwargs)
-        _normalize_thinking_payload(
-            payload,
-            base_url=self.base_url,
+        return await asyncio.to_thread(
+            self.chat_sync,
+            messages,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
             thinking=thinking,
             reasoning_effort=reasoning_effort,
+            **kwargs,
         )
-
-        # Use a fresh async client for each call (connection pooling still applies via transport)
-        async with httpx.AsyncClient(
-            transport=httpx.AsyncHTTPTransport(
-                limits=httpx.Limits(max_keepalive_connections=8, max_connections=20, keepalive_expiry=30.0),
-            ),
-            timeout=self.timeout if isinstance(self.timeout, httpx.Timeout) else httpx.Timeout(self.timeout),
-        ) as client:
-            t0 = time.perf_counter()
-            with self._request_slot():
-                response = await client.post(
-                    f"{self.base_url}/chat/completions",
-                    headers=self._headers(),
-                    json=payload,
-                    timeout=self._request_timeout(),
-                )
-            response.raise_for_status()
-            data = response.json()
-            data["_latency_ms"] = int((time.perf_counter() - t0) * 1000)
-            return data
 
     # ------------------------------------------------------------------
     # chat_batch — concurrent LLM calls via ThreadPoolExecutor

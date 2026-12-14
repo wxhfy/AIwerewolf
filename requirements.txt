@@ -12,3 +12,5 @@ langchain-core>=0.2
 jieba>=0.42.1
 numpy>=1.26
 scikit-learn>=1.4
+prometheus-client>=0.20,<1
+confluent-kafka>=2.5,<3

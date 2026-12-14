@@ -176,7 +176,7 @@ class WerewolfGame:
         on_event: Callable[[str, int, GameEvent], None] | None = None,
         on_decision_persist: Callable[[list[dict]], int] | None = None,
         on_decisions_flush: Callable[[list[dict]], int] | None = None,
-        decision_replayer: Callable[[str, Player, str], Decision | None] | None = None,
+        decision_replayer: Callable[[str, Player, str], list[Decision] | None] | None = None,
         on_post_game: Callable[[GameState], None] | None = None,
         phase_delay_ms: float = 0,
         game_id: str | None = None,
@@ -212,6 +212,7 @@ class WerewolfGame:
         self.on_event = on_event
         self.on_decision_persist = on_decision_persist
         self.on_decisions_flush = on_decisions_flush
+        self.replay_audits: dict[str, list[DecisionAudit]] = {}
         self.decision_replayer = decision_replayer
         self.on_post_game = on_post_game
 
@@ -1546,13 +1547,12 @@ class WerewolfGame:
         self.state.current_speaker_id = player.id
         if self.observer is not None:
             self.observer(self.state)
-        if self.decision_replayer is not None:
-            replayed = self.decision_replayer(decision_request.request_id, player, request)
-            if replayed is not None:
-                replayed.metadata = {**replayed.metadata, "replayed": True}
-                self._record_decision(player, request, view.__dict__, replayed, raw_output="[replayed]")
-                return replayed
         try:
+            if self.decision_replayer is not None:
+                replayed = self.decision_replayer(decision_request.request_id, player, request)
+                if replayed is not None:
+                    self.state.decision_records.extend(self.replay_audits.pop(decision_request.request_id))
+                    return replayed if many else replayed[0]
             result = runtime.run(decision_request)
         finally:
             if self.state.current_speaker_id == player.id and prior_speaker != player.id:
@@ -1611,16 +1611,13 @@ class WerewolfGame:
             for index, (player, _view, decision_request) in enumerate(prepared):
                 replayed = self.decision_replayer(decision_request.request_id, player, request)
                 if replayed is not None:
-                    replayed.metadata = {**replayed.metadata, "replayed": True}
-                    replayed_by_index[index] = replayed
+                    replayed_by_index[index] = replayed[0]
                 else:
                     missing.append((index, decision_request))
         else:
             missing = [(index, decision_request) for index, (_, _, decision_request) in enumerate(prepared)]
         with _futures.ThreadPoolExecutor(max_workers=max(1, len(prepared))) as pool:
-            futures = {
-                pool.submit(runtime.run, decision_request): index for index, decision_request in missing
-            }
+            futures = {pool.submit(runtime.run, decision_request): index for index, decision_request in missing}
             for future in _futures.as_completed(futures):
                 results_by_index[futures[future]] = future.result()
 
@@ -1628,7 +1625,7 @@ class WerewolfGame:
         for index, (player, view, decision_request) in enumerate(prepared):
             if index in replayed_by_index:
                 decision = replayed_by_index[index]
-                self._record_decision(player, request, view.__dict__, decision, raw_output="[replayed]")
+                self.state.decision_records.extend(self.replay_audits.pop(decision_request.request_id))
             else:
                 mapped = self.decision_adapter.to_engine_decisions(player, decision_request, results_by_index[index])
                 if len(mapped) != 1:
@@ -1991,7 +1988,7 @@ class WerewolfGame:
                 if not player.is_ai:
                     raise
                 logger.exception(f"Handler failed for {player.name} (seat={player.seat}) in phase {phase.value}")
-                if self._requires_strict_llm_decision(player):
+                if self._requires_strict_llm_decision(player) or player.agent_type == "harness":
                     raise
         self.state.current_speaker_id = None
         self.state.phase_cursor.pop(cursor_key, None)
@@ -2069,10 +2066,10 @@ class WerewolfGame:
         )
         prompt_hash = hashlib.sha256(_prompt_src.encode()).hexdigest()[:16]
 
-        # Estimate cost from token usage (DeepSeek pricing: ~$0.28/M input, $1.10/M output)
-        cost_usd = None
-        if prompt_tokens is not None and completion_tokens is not None:
-            cost_usd = round((prompt_tokens * 0.28 + completion_tokens * 1.10) / 1_000_000, 6)
+        # Prices depend on provider, model and billing period. Never extrapolate another model's tariff.
+        cost_usd = usage.get("cost_usd") if isinstance(usage, dict) else None
+        if type(cost_usd) not in (int, float) or not 0 <= cost_usd < float("inf"):
+            cost_usd = None
 
         # Extract visible facts from player view
         visible_facts = []
@@ -2109,7 +2106,7 @@ class WerewolfGame:
                         candidate_actions.append({"target_id": target.id, "target_name": target.name})
 
         decision_data = {
-            "id": str(uuid4()),
+            "id": meta.get("persisted_decision_id") or str(uuid4()),
             "request_id": meta.get("harness_request_id"),
             "game_id": self.state.id,
             "player_id": player.id,
@@ -2159,7 +2156,7 @@ class WerewolfGame:
         with self._shared_lock:
             self.state.decision_records.append(
                 DecisionAudit(
-                    id=str(uuid4()),
+                    id=decision_data["id"],
                     game_id=self.state.id,
                     player_id=player.id,
                     day=self.state.day,
