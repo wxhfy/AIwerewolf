@@ -3,7 +3,8 @@ ENV NEXT_TELEMETRY_DISABLED=1 NEXT_STANDALONE=1 BACKEND_ORIGIN=http://backend:80
 WORKDIR /app
 ARG NPM_REGISTRY
 COPY package.json package-lock.json ./
-RUN npm ci --legacy-peer-deps --no-audit --no-fund --registry="${NPM_REGISTRY:-https://registry.npmjs.org}"
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --legacy-peer-deps --replace-registry-host=always --no-audit --no-fund --registry="${NPM_REGISTRY:-https://registry.npmjs.org}"
 COPY . .
 RUN npm run build
 

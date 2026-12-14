@@ -1,4 +1,10 @@
 # Single-node local lab. Keeps game commits independent of broker and dashboard availability.
+x-ready: &ready
+  interval: 10s
+  timeout: 5s
+  start_period: 35s
+  retries: 6
+
 x-writer: &writer
   KAFKA_EVENTS_ENABLED: "true"
   SERVICE_EVENT_DIR: /events
@@ -55,34 +61,27 @@ services:
     command: ["--bootstrap-server", "kafka:9092", "--create", "--if-not-exists", "--topic", "werewolf.lifecycle.v1", "--partitions", "3", "--replication-factor", "1"]
 
   kafka-relay:
-    image: ${BACKEND_IMAGE:-aiwerewolf-backend:local}
-    init: true
-    restart: unless-stopped
-    networks: [werewolf-net]
+    profiles: !reset []
     depends_on:
       topic-init: {condition: service_completed_successfully}
-      migrate: {condition: service_completed_successfully}
-    command: python -m backend.workers.kafka_relay
     environment:
-      DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg2://werewolf:werewolf_dev_password@postgres:5432/werewolf}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      AUTO_MIGRATE: "false"
       SERVICE_EVENT_DIR: /events
-      WORKER_HEARTBEAT_FILE: /tmp/worker-heartbeat
-      DB_POOL_SIZE: "2"
-      DB_MAX_OVERFLOW: "0"
     volumes: [service-events:/events]
-    healthcheck:
-      test: ["CMD", "python", "-c", "import os,time,sys; sys.exit(time.time()-os.stat('/tmp/worker-heartbeat').st_mtime>120)"]
-      start_period: 30s
-      interval: 20s
-      timeout: 5s
 
   prometheus:
     image: prom/prometheus:v3.5.0
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
     restart: unless-stopped
     networks: [werewolf-net]
-    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=7d"]
+    # The scrape interval is 10s. After a cold restart, stale targets otherwise count as live for five minutes.
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --query.lookback-delta=30s
     volumes:
       - ./ops/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./ops/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
@@ -90,6 +89,9 @@ services:
 
   loki:
     image: grafana/loki:3.5.4
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3100/ready"]
     restart: unless-stopped
     networks: [werewolf-net]
     command: ["-config.file=/etc/loki/game.yaml"]
@@ -99,6 +101,18 @@ services:
 
   alloy:
     image: grafana/alloy:v1.10.2
+    healthcheck:
+      <<: *ready
+      # This image includes Bash but neither wget nor curl.
+      test:
+        - CMD
+        - bash
+        - -ec
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/12345
+          printf 'GET /-/ready HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3
+          read -r _ code _ <&3
+          test "$$code" = 200
     restart: unless-stopped
     networks: [werewolf-net]
     depends_on: [loki, backend]
@@ -110,6 +124,9 @@ services:
 
   grafana:
     image: grafana/grafana:12.1.1
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
     restart: unless-stopped
     networks: [werewolf-net]
     depends_on: [loki, prometheus]

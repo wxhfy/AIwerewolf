@@ -2,6 +2,7 @@
 x-database: &database
   DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg2://werewolf:werewolf_dev_password@postgres:5432/werewolf}
   AUTO_MIGRATE: "false"
+  AIWEREWOLF_SKIP_DOTENV: "true"
   DB_POOL_SIZE: ${DB_POOL_SIZE:-4}
   DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-2}
 
@@ -107,6 +108,9 @@ services:
     build: {context: .}
     environment: &api
       <<: *service
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3001,http://127.0.0.1:3001}
+      CORS_ALLOW_CREDENTIALS: ${CORS_ALLOW_CREDENTIALS:-true}
+      MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES:-2097152}
       MATCH_MAX_ATTEMPTS: ${MATCH_MAX_ATTEMPTS:-3}
       RATE_LIMIT_REQUESTS: ${RATE_LIMIT_REQUESTS:-600}
       RATE_LIMIT_WRITE_REQUESTS: ${RATE_LIMIT_WRITE_REQUESTS:-120}
@@ -135,6 +139,18 @@ services:
       ANALYSIS_WORKER_BATCH_SIZE: ${ANALYSIS_WORKER_BATCH_SIZE:-5}
       ANALYSIS_JOB_STALE_SECONDS: ${ANALYSIS_JOB_STALE_SECONDS:-900}
     command: python -m backend.workers.analysis_worker
+
+  # Optional external broker. The observability overlay wires a local broker and creates its topic.
+  kafka-relay:
+    <<: *worker
+    profiles: [external-broker]
+    command: python -m backend.workers.kafka_relay
+    environment:
+      <<: *database
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "0"
+      WORKER_HEARTBEAT_FILE: /tmp/worker-heartbeat
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
 
   frontend:
     image: ${FRONTEND_IMAGE:-aiwerewolf-frontend:local}

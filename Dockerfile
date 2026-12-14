@@ -2,15 +2,14 @@ FROM python:3.12-slim AS build
 WORKDIR /build
 COPY requirements-runtime.txt .
 ARG PIP_INDEX_URL
-RUN pip wheel --no-cache-dir --wheel-dir /wheels -r requirements-runtime.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --prefix=/install -r requirements-runtime.txt
 
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 WORKDIR /app
 RUN useradd --create-home --uid 10001 werewolf && mkdir -p /app/data /app/outputs /events && chown werewolf:werewolf /app/data /app/outputs /events
-COPY --from=build /wheels /wheels
-COPY requirements-runtime.txt .
-RUN pip install --no-index --find-links=/wheels --no-cache-dir -r requirements-runtime.txt && rm -rf /wheels
+COPY --from=build /install /usr/local
 COPY backend/ ./backend/
 COPY configs/ ./configs/
 COPY scripts/docker-entrypoint.sh /usr/local/bin/entrypoint

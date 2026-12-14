@@ -1,23 +1,51 @@
-# Opt in explicitly for isolated smoke tests. Never load model keys or the regular data volumes here.
+# Disposable local test settings. Use an independent Compose project, also for observability volumes.
+x-database: &exercise-db
+  DATABASE_URL: postgresql+psycopg2://werewolf:werewolf_dev_password@postgres:5432/werewolf
+  AIWEREWOLF_SKIP_DOTENV: "true"
 x-fake: &fake
+  <<: *exercise-db
+  REDIS_URL: redis://redis:6379/0
   APP_ENV: test
+  AUTH_MODE: disabled
+  AUTH_TOKENS: ""
   LLM_PROVIDER: fake
   MODEL_POOL: fake:fake-llm
   _TEST_ALLOW_FAKE_LLM: "true"
+  STRATEGY_EMBEDDING_PROVIDER: hashing
+  STRATEGY_RERANK_PROVIDER: "off"
   SILICONFLOW_API_KEY: ""
   DEEPSEEK_API_KEY: ""
   GLM_API_KEY: ""
   DOUBAO_API_KEY: ""
+
 services:
+  postgres:
+    environment:
+      POSTGRES_USER: werewolf
+      POSTGRES_DB: werewolf
+      POSTGRES_PASSWORD: werewolf_dev_password
+  migrate:
+    environment: *fake
   backend:
     environment: *fake
   match-worker:
-    environment:
+    environment: &fast-match
       <<: *fake
       MATCH_LEASE_SECONDS: "15"
       MATCH_LEASE_RECOVERY_SECONDS: "2"
   analysis-worker:
     environment: *fake
+  dev-backend:
+    environment: *fake
+  dev-match-worker:
+    environment: *fast-match
+  dev-analysis-worker:
+    environment: *fake
+  kafka-relay:
+    environment:
+      <<: *exercise-db
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+
 volumes:
   werewolf-pg-data:
     name: "${COMPOSE_PROJECT_NAME}_exercise_pg"
