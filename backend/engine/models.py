@@ -314,12 +314,17 @@ class GameState:
         return next((player for player in self.players if player.role == role), None)
 
     def public_dict(self) -> dict[str, Any]:
+        return self._board_fields(moderator=False)
+
+    def _board_fields(self, *, moderator: bool) -> dict[str, Any]:
         return {
             "id": self.id,
-            "phase": self._public_phase(),
+            "phase": self.phase.value if moderator else self._public_phase(),
             "day": self.day,
-            "players": [player.public_dict() for player in self.players],
-            "events": [self._public_event_dict(event) for event in self.events if event.visibility == "public"],
+            "players": [player.private_dict() if moderator else player.public_dict() for player in self.players],
+            "events": [event.to_dict() for event in self.events]
+            if moderator
+            else [self._public_event_dict(event) for event in self.events if event.visibility == "public"],
             "votes": dict(self.votes),
             "vote_history": dict(self.vote_history),
             "day_history": dict(self.day_history),
@@ -337,7 +342,9 @@ class GameState:
             "current_speaker_id": self.current_speaker_id,
             "pk_targets": list(self.pk_targets),
             "pk_source": self.pk_source,
-            "pending_input": self._public_pending_input(),
+            "pending_input": (self.pending_input.to_dict() if self.pending_input else None)
+            if moderator
+            else self._public_pending_input(),
             "winner": self.winner.value if self.winner else None,
         }
 
@@ -403,11 +410,7 @@ class GameState:
         return data
 
     def moderator_dict(self) -> dict[str, Any]:
-        data = self.public_dict()
-        data["phase"] = self.phase.value
-        data["players"] = [player.private_dict() for player in self.players]
-        data["events"] = [event.to_dict() for event in self.events]
-        data["pending_input"] = self.pending_input.to_dict() if self.pending_input else None
+        data = self._board_fields(moderator=True)
         data["night_actions"] = {
             "guard_target_id": self.night_actions.guard_target_id,
             "last_guard_target_id": self.night_actions.last_guard_target_id,

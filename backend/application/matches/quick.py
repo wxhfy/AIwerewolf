@@ -7,20 +7,57 @@ from backend.agent_harness.contracts import ActionOption
 from backend.agent_harness.contracts import HarnessResult
 from backend.agent_harness.contracts import ResolvedAction
 from backend.application.matches.timeline import project_timeline
+from backend.domains.werewolf.decision_adapter import WerewolfDecisionAdapter
 from backend.domains.werewolf.table_bot import choose_move
 from backend.engine.game import GamePaused
 from backend.engine.game import WerewolfGame
 from backend.engine.models import Alignment
+from backend.engine.models import GameState
 from backend.engine.models import Player
 from backend.engine.models import Role
 from backend.engine.rules import build_players
 from backend.engine.rules import get_role_configuration
+from backend.engine.visibility import PlayerView
+from backend.engine.visibility import Visibility
 
 NAMES = ("初雪", "林深", "岚音", "北辰", "长夏", "星野", "白露", "暮川", "青禾", "南柯", "知秋", "云舟")
 
 
 class IllegalMove(ValueError):
     pass
+
+
+class _LocalViews(Visibility):
+    """One append-only simulation. Only the local strategy reads these projections."""
+
+    def __init__(self):
+        self.cursor = 0
+        self.public: list[dict] = []
+        self.private: dict[str, list[dict]] = {}
+
+    def _events(self, state: GameState, player_id: str) -> tuple[list[dict], list[dict]]:
+        for event in state.events[self.cursor :]:
+            if event.visibility == "public":
+                self.public.append(event.to_dict())
+            elif event.visibility == "private":
+                record = event.to_dict()
+                for recipient in set(event.visible_to):
+                    self.private.setdefault(recipient, []).append(record)
+        self.cursor = len(state.events)
+        return self.public.copy(), self.private.get(player_id, []).copy()
+
+
+class _LocalAdapter(WerewolfDecisionAdapter):
+    """Reuse only the public prefix. Private evidence is rebuilt from the current player's view."""
+
+    def __init__(self):
+        self.cursor = 0
+        self.public: tuple[dict, ...] = ()
+
+    def _visible_history(self, view: PlayerView) -> tuple[dict, ...]:
+        self.public += self._reasoning_events(view.public_events[self.cursor :])
+        self.cursor = len(view.public_events)
+        return self.public + self._reasoning_events(view.private_events)
 
 
 class QuickTable(WerewolfGame):
@@ -47,6 +84,8 @@ class QuickTable(WerewolfGame):
         super().__init__(players=players, seed=seed, max_days=10)
         for player in players:
             player.name = NAMES[player.seat - 1] if player.is_ai else "你"
+        self.visibility = _LocalViews()
+        self.decision_adapter = _LocalAdapter()
         self.moves = moves
         self.cursor = 0
         self.prompt = None

@@ -111,11 +111,7 @@ class WerewolfDecisionAdapter:
                 schema_id="werewolf.player-view",
                 schema_version="1",
                 observation=observation,
-                visible_history=tuple(
-                    self._compact_event(event)
-                    for event in (*view.public_events, *view.private_events)
-                    if str(event.get("type") or "") in _REASONING_EVENT_TYPES
-                ),
+                visible_history=self._visible_history(view),
             ),
             action_space=ActionSpace(options=tuple(options)),
             memory_scope=MemoryScope(namespace="match", episode_id=state.id, actor_id=player.id),
@@ -144,6 +140,12 @@ class WerewolfDecisionAdapter:
                 deadline_ms=deadline_ms,
             ),
         )
+
+    def _reasoning_events(self, events: list[dict]) -> tuple[dict, ...]:
+        return tuple(self._compact_event(e) for e in events if e.get("type") in _REASONING_EVENT_TYPES)
+
+    def _visible_history(self, view: PlayerView) -> tuple[dict, ...]:
+        return self._reasoning_events(view.public_events) + self._reasoning_events(view.private_events)
 
     @staticmethod
     def _compact_player(player: dict[str, Any], *, include_private: bool = False) -> dict[str, Any]:

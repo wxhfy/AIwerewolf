@@ -157,7 +157,11 @@ def test_redis_disconnect_after_subscribe_drains_durable_stream(monkeypatch):
 
     monkeypatch.setattr(match_stream.match_notifications, "subscribe", subscribe)
     pages = iter([[], [{"seq": 2}, {"seq": 3}], []])
-    monkeypatch.setattr(match_stream.repository, "list_snapshots", lambda *a, **kw: next(pages))
+    monkeypatch.setattr(
+        match_stream.repository,
+        "stream_page",
+        lambda *a, **kw: ("finished" if subscription.closed else "running", next(pages)),
+    )
     monkeypatch.setattr(
         match_stream.repository, "match_status", lambda *a: "finished" if subscription.closed else "running"
     )

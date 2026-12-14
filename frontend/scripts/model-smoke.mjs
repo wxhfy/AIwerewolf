@@ -14,6 +14,20 @@ try {
     const page = await ctx.newPage();
     const errors = [];
     const seen = [];
+    // Drop one real incremental frame. The next must trigger full recovery from the last good cursor.
+    await page.addInitScript(() => {
+        const listen = EventSource.prototype.addEventListener;
+        EventSource.prototype.addEventListener = function (type, handler, ...rest) {
+            if (type !== "delta") return listen.call(this, type, handler, ...rest);
+            return listen.call(this, type, (event) => {
+                if (!window.missedSeq) {
+                    window.missedSeq = Number(event.lastEventId);
+                    return;
+                }
+                handler(event);
+            }, ...rest);
+        };
+    });
     page.on("pageerror", (e) => errors.push(e.message));
     page.on("request", (r) => {
         if (r.resourceType() === "eventsource") seen.push(r.url());
@@ -75,7 +89,14 @@ try {
     await page.waitForFunction((k) => JSON.parse(sessionStorage.getItem(k))?.winner, projection, {
         timeout: 120000,
     });
-    assert(seen.some((url) => url.includes("/matches/" + match + "/stream")));
+    const missed = await page.evaluate(() => window.missedSeq);
+    assert(missed > 1);
+    const streams = seen.filter((url) => url.includes("/matches/" + match + "/stream")).map((url) => new URL(url));
+    assert(streams.some(({ searchParams: p }) => p.get("delta") === "true"));
+    assert(streams.some(({ searchParams: p }) => !p.has("delta") && Number(p.get("after_seq")) === missed - 1));
+    const restored = await page.evaluate((key) => JSON.parse(sessionStorage.getItem(key)), projection);
+    const complete = await ctx.request.get(route + "/snapshot?show_private=true&table=true");
+    assert.deepEqual(restored, await complete.json(), "缺帧重连后须与服务端完整牌桌相同");
 
     await ctx.setOffline(true);
     await page.reload({ waitUntil: "domcontentloaded" });

@@ -30,10 +30,7 @@ class Visibility:
 
     def for_player(self, state: GameState, player_id: str) -> PlayerView:
         player = state.player(player_id)
-        public_events = [event.to_dict() for event in state.events if event.visibility == "public"]
-        private_events = [
-            event.to_dict() for event in state.events if event.visibility == "private" and player_id in event.visible_to
-        ]
+        public_events, private_events = self._events(state, player_id)
         known_wolves = []
         if player.alignment == Alignment.WOLF:
             known_wolves = [p.private_dict() for p in state.players if p.alignment == Alignment.WOLF]
@@ -53,6 +50,13 @@ class Visibility:
         )
         self._assert_safe(view, player)
         return view
+
+    def _events(self, state: GameState, player_id: str) -> tuple[list[dict], list[dict]]:
+        public_events = [event.to_dict() for event in state.events if event.visibility == "public"]
+        private_events = [
+            event.to_dict() for event in state.events if event.visibility == "private" and player_id in event.visible_to
+        ]
+        return public_events, private_events
 
     @staticmethod
     def _assert_safe(view: PlayerView, viewer: Player) -> None:

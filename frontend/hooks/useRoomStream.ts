@@ -100,13 +100,15 @@ export function useRoomStream(roomId: string) {
       clearTimeout(slow);
       slow = setTimeout(() => setNotice("正在等待模型行动，牌局进度已保留。"), 25000);
     }
-    function subscribe(match: string) {
+    function subscribe(match: string, incremental = true) {
       if (signal.aborted) return;
       const query = new URLSearchParams({
         after_seq: String(Math.max(0, cursor)),
         moderator: "true",
         table: "true",
       });
+      if (incremental) query.set("delta", "true");
+      let previous: Frame | undefined;
       const stream = new EventSource(apiUrl(`/api/matches/${match}/stream?${query}`));
       source = stream;
       const current = () => !signal.aborted && source === stream;
@@ -116,29 +118,55 @@ export function useRoomStream(roomId: string) {
         setNotice("");
         waitForTurn();
       };
-      stream.addEventListener("snapshot", (event) => {
+      const receive = (event: MessageEvent<string>) => {
         if (!current()) return;
         try {
-          const frame: Frame = JSON.parse(event.data);
+          const wire: Frame & { base_seq?: number } = JSON.parse(event.data);
+          const { base_seq: base, ...frame } = wire;
           if (
             frame.id !== match ||
             !Number.isSafeInteger(frame.seq) ||
-            frame.seq !== Number(event.lastEventId)
+            frame.seq !== Number(event.lastEventId) ||
+            !Array.isArray(frame.events)
           )
             throw Error();
+          if (frame.seq <= cursor) return;
+          if (event.type === "delta") {
+            if (!previous || base !== cursor || previous.seq !== base || frame.seq !== base + 1)
+              throw Error();
+            const prefix = previous.events;
+            if (frame.events.some((turn, i) => turn.seq !== prefix.length + i + 1)) throw Error();
+            frame.events = frame.events.length ? prefix.concat(frame.events) : prefix;
+          }
           show(frame);
+          previous = frame;
           retries = 0;
           setNotice("");
           waitForTurn();
         } catch {
           stop();
+          if (incremental) {
+            // Resume from the last applied frame. Never append across a gap or a new connection.
+            subscribe(match, false);
+            return;
+          }
           setError("未能读取最新一步，请重新同步。");
         }
-      });
-      stream.addEventListener("complete", () => {
+      };
+      stream.addEventListener("snapshot", receive);
+      stream.addEventListener("delta", receive);
+      stream.addEventListener("complete", (event) => {
         if (!current()) return;
         stop();
         setNotice("");
+        try {
+          const end = JSON.parse(event.data);
+          if (end.match_id === match && end.seq === cursor) return;
+        } catch {
+          // An invalid terminal cursor cannot confirm the last applied frame.
+        }
+        if (incremental) subscribe(match, false);
+        else setError("终局记录不完整，请重新同步。");
       });
       stream.addEventListener("failed", () => {
         if (current()) failed();
@@ -152,7 +180,7 @@ export function useRoomStream(roomId: string) {
           setError("连接中断，可以回看已收到的内容。");
           return;
         }
-        timer = setTimeout(() => subscribe(match), Math.min(15000, 1000 * 2 ** (retries - 1)));
+        timer = setTimeout(() => subscribe(match, incremental), Math.min(15000, 1000 * 2 ** (retries - 1)));
       };
     }
     async function connect() {

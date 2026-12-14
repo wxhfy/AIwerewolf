@@ -27,6 +27,11 @@ flowchart TD
 
 图中建议读取由 Match Worker 首次领取事务完成，经角色适配后进入 Harness。Redis 只作协调。Kafka 只传递外部订阅所需的事实，游戏推进不等待外部消费。生产运行使用 PostgreSQL，本机单进程演示也可选 SQLite。
 
+## 读取和推送
+
+- [模型桌读取](../../backend/infrastructure/persistence/match_feed.py)在同一条 SQL 中取对局状态和指定视角的快照，推送每批最多读取 64 帧。归还数据库连接后，用 pydantic-core 的 Rust 实现解析 JSON。查询、牌桌投影和编码在线程中执行，主事件循环负责推送。[增量协议](BACKEND_SKELETON.md#订阅模型牌桌)只在单条连接内保留前一帧。
+- [快速桌](../../backend/application/matches/quick.py)重放一次操作时，依次投影新事件，公开记录共用，私有记录按接收人分开。每次重演从空记录开始，结束后释放。服务重启仍由已确认的操作和种子恢复。
+
 ## 状态归谁
 
 | 数据 | 唯一确认方 | 可恢复的副本与限制 |
