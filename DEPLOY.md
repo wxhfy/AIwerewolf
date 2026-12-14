@@ -35,7 +35,7 @@ moonlab ps -a
 .venv/bin/python -m scripts.compose_smoke --port 18080 --grafana-port 13002 --expected-apis 2
 ```
 
-- 游戏入口为 [127.0.0.1:18080](http://127.0.0.1:18080)，[月隐村 · 对局与服务](http://127.0.0.1:13002/d/moon-village) 支持按对局 ID 查看事件。手动进入模型房间时请在设置中选择「跟随服务端」，避免浏览器保存的显式模型覆盖演练配置。端口仅绑定回环地址。Grafana 允许匿名只读访问。
+- 游戏入口为 [127.0.0.1:18080](http://127.0.0.1:18080)，[月隐村 · 对局与服务](http://127.0.0.1:13002/d/moon-village) 支持按对局 ID 查看事件。演练环境启用 AIWEREWOLF_EXERCISE=1 且供应商为 fake，模型房会标明本地模拟并忽略浏览器以前保存的外部模型偏好。端口仅绑定回环地址。Grafana 允许匿名只读访问。
 - `--env-file /dev/null` 跳过项目的环境文件，仍会继承 shell 导出的变量。演练覆盖文件固定使用测试环境、内置模拟模型、无外部模型密钥、容器内数据库和 Redis。不要和真实环境混用项目名。演练数据卷为 `moonexercise_exercise_pg`、`moonexercise_exercise_redis`，监控与消息卷也跟随项目名。
 - `migrate` 和 `topic-init` 成功时应为 `Exited (0)`。其余服务看健康状态。脚本检查一次并发开局、SSE 断线续接、终局、评分覆盖和 HTML 报告，再查 Grafana 两个采集目标及两条不同消息的 ACK。可用 `trace_gaps=0`、`collectors=2`、`broker_acks=2` 辅助定位。**脚本会写入新局**，连续执行多次可能触发开局限流。
 - 只需游戏时，从函数中移除 `-f docker-compose.observability.yml`，同时从启动命令移除 `--scale kafka-relay=2`，脚本只传 `--port 18080`。需要国内构建镜像源时可在函数的 `"$@"` 前加 `-f docker-compose.mirror.yml`。从启动到结束保持同一组文件。

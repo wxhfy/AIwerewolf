@@ -12,6 +12,7 @@ from backend.application.commands.contracts import MatchCommandResponse
 from backend.application.commands.repository import MatchCommandRepository
 from backend.application.matches.repository import MatchJobRepository
 from backend.core.config import settings
+from backend.core.config import simulation_mode
 from backend.db.database import engine
 from backend.infrastructure.messaging.match_notifications import match_notifications
 from backend.infrastructure.persistence.match_feed import MatchFeedRepository
@@ -57,6 +58,7 @@ def capabilities() -> dict:
         "environment": settings.environment,
         "transport": {"commands": "rest", "updates": "sse", "websocket": False},
         "execution": {
+            "simulation": simulation_mode(),
             "local_preview": os.getenv("AIWEREWOLF_LOCAL_PREVIEW") == "1",
             "match_worker": True,
             "analysis_worker": True,

@@ -106,6 +106,7 @@ export default function LobbyPage() {
   const [playerCount, setPlayerCount] = useState(7);
   const mode = "ai";
   const humanSeat = 1;
+  const [simulation, setSimulation] = useState(false);
   const [localPreview, setLocalPreview] = useState<boolean | "loading" | "error">("loading");
   useEffect(() => {
     if (localPreview !== "loading") return;
@@ -117,7 +118,10 @@ export default function LobbyPage() {
         if (!response.ok) throw new Error();
         const { execution } = await response.json();
         if (!execution) throw new Error();
-        if (!disposed) setLocalPreview(execution.local_preview === true);
+        if (!disposed) {
+          setSimulation(execution.simulation === true);
+          setLocalPreview(execution.local_preview === true);
+        }
       })
       .catch(() => {
         if (!disposed) setLocalPreview("error");
@@ -169,7 +173,7 @@ export default function LobbyPage() {
         agentType: AgentType.LLM,
         mode,
         humanSeat,
-        llmConfig: buildRoomLlmConfig(gameSettings),
+        llmConfig: simulation ? undefined : buildRoomLlmConfig(gameSettings),
       });
       setCreatedRoom(room);
       setPrepareSnapshot(await prepareRoom(room.id, true));
@@ -181,6 +185,8 @@ export default function LobbyPage() {
     }
   }
 
+  const zh = language === Language.ZH;
+  const modelName = simulation ? (zh ? "本地模拟模型" : "Local simulation") : gameSettings.modelName;
   const roomInfoRows: RoomInfoRow[] = createdRoom
     ? [
         { label: t("room", language), value: `${createdRoom.id.slice(0, 8)}...` },
@@ -190,7 +196,7 @@ export default function LobbyPage() {
         {
           label: language === Language.ZH ? "模型" : "Model",
           value:
-            gameSettings.modelName ||
+            modelName ||
             createdRoom.llm_model ||
             (language === Language.ZH ? "服务端默认" : "Server default"),
         },
@@ -203,7 +209,6 @@ export default function LobbyPage() {
     router.push(`/room/${createdRoom.id}/play?mode=ai`);
   }
 
-  const zh = language === Language.ZH;
   return (
     <>
       <div className="moonApp arenaLobby">
@@ -228,7 +233,8 @@ export default function LobbyPage() {
             localPreview={localPreview}
             retry={() => setLocalPreview("loading")}
             playerCount={playerCount}
-            model={gameSettings.modelName}
+            simulation={simulation}
+            model={modelName}
             isCreating={isCreating}
             error={showModal ? "" : error}
             onPlayerCountChange={setPlayerCount}
@@ -260,6 +266,7 @@ export default function LobbyPage() {
       <SettingsModal
         isOpen={showSettings}
         onClose={() => setShowSettings(false)}
+        simulation={simulation}
         currentSettings={gameSettings}
         onSave={handleSaveSettings}
       />

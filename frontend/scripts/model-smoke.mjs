@@ -25,9 +25,25 @@ try {
     const health = await ctx.request.get("/api/health");
     assert.equal((await health.json()).checks.llm_provider, "fake");
     await page.goto("/arena?lang=zh", { waitUntil: "networkidle" });
+    await page.evaluate(() =>
+        localStorage.setItem(
+            "gameSettings",
+            JSON.stringify({
+                language: "zh",
+                modelProvider: "siliconflow",
+                seed: 12,
+            }),
+        ),
+    );
+    await page.reload({ waitUntil: "networkidle" });
+    await page.getByText("本地模拟模型", { exact: true }).waitFor();
     await page.getByTestId("open-settings-button").click();
     await page.getByRole("spinbutton").fill("17");
     await click("保存");
+    assert.equal(
+        await page.evaluate(() => JSON.parse(localStorage.getItem("gameSettings")).modelProvider),
+        "siliconflow",
+    );
     await click("7");
     const created = page.waitForResponse(
         (r) => r.url().endsWith("/api/rooms") && r.request().method() === "POST",
@@ -36,7 +52,11 @@ try {
     await click("开始 AI 对局");
     const response = await created;
     assert.equal(response.request().postDataJSON().seed, 17);
-    assert.equal(response.request().postDataJSON().llm_config, undefined, "默认开局应沿用服务端模型");
+    assert.equal(
+        response.request().postDataJSON().llm_config,
+        undefined,
+        "演练环境不应带入浏览器保存的外部模型",
+    );
     const room = (await response.json()).id;
     const route = "/api/rooms/" + room;
     const match = (await (await prepared).json()).id;

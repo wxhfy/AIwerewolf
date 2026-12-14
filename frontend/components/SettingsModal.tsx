@@ -28,13 +28,14 @@ export const deepseekPreset = {
 };
 
 interface SettingsModalProps {
+  simulation?: boolean;
   isOpen: boolean;
   onClose: () => void;
   currentSettings: GameSettings;
   onSave: (settings: GameSettings) => void;
 }
 
-export function SettingsModal({ isOpen, onClose, currentSettings, onSave }: SettingsModalProps) {
+export function SettingsModal({ simulation, isOpen, onClose, currentSettings, onSave }: SettingsModalProps) {
   const [language, setLanguage] = useState<Language>(currentSettings.language);
   const [seed, setSeed] = useState(currentSettings.seed);
   const [modelProvider, setModelProvider] = useState(currentSettings.modelProvider);
@@ -199,74 +200,82 @@ export function SettingsModal({ isOpen, onClose, currentSettings, onSave }: Sett
               </div>
             </div>
 
-            <div className="rounded-lg border border-border/40 bg-background/35 p-4">
-              <div className="mb-3 flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-sm font-medium text-textPrimary">{t("modelCall")}</p>
-                  <p className="text-xs text-text-sub/60">{t("keyHint")}</p>
+            {simulation ? (
+              <p className="text-sm text-text-sub">
+                {language === "zh"
+                  ? "演练使用本地模拟模型，保留原有模型偏好。"
+                  : "This exercise uses a local simulation. Your model preference is preserved."}
+              </p>
+            ) : (
+              <div className="rounded-lg border border-border/40 bg-background/35 p-4">
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-medium text-textPrimary">{t("modelCall")}</p>
+                    <p className="text-xs text-text-sub/60">{t("keyHint")}</p>
+                  </div>
                 </div>
-              </div>
-              <div className="grid gap-3 md:grid-cols-2">
-                <label className="block">
-                  <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-text-sub/70">
-                    {t("provider")}
-                  </span>
-                  <select
-                    value={modelProvider}
-                    onChange={(e) => changeProvider(e.target.value)}
-                    className="h-11 w-full rounded-lg border border-border/40 bg-cardBackground px-3 text-sm text-textPrimary outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
-                  >
-                    <option value="">{language === "zh" ? "跟随服务端" : "Server default"}</option>
-                    <option value="siliconflow">
-                      {language === "zh" ? "硅基流动 · 千问" : "SiliconFlow · Qwen"}
-                    </option>
-                    <option value="anthropic">DeepSeek · Anthropic API</option>
-                  </select>
-                </label>
-                <label className="block">
-                  <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-text-sub/70">
-                    {t("modelName")}
-                  </span>
-                  <input
-                    readOnly={silicon || !modelProvider}
-                    placeholder={modelProvider ? "" : language === "zh" ? "由服务端选择" : "Server default"}
-                    value={modelName}
-                    onChange={(e) => setModelName(e.target.value)}
-                    className="h-11 w-full rounded-lg border border-border/40 bg-cardBackground px-3 text-sm text-textPrimary outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
-                  />
-                </label>
-              </div>
-              {modelProvider && (
-                <>
-                  <label className="mt-3 block">
+                <div className="grid gap-3 md:grid-cols-2">
+                  <label className="block">
                     <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-text-sub/70">
-                      {t("requestAddress")}
+                      {t("provider")}
+                    </span>
+                    <select
+                      value={modelProvider}
+                      onChange={(e) => changeProvider(e.target.value)}
+                      className="h-11 w-full rounded-lg border border-border/40 bg-cardBackground px-3 text-sm text-textPrimary outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
+                    >
+                      <option value="">{language === "zh" ? "跟随服务端" : "Server default"}</option>
+                      <option value="siliconflow">
+                        {language === "zh" ? "硅基流动 · 千问" : "SiliconFlow · Qwen"}
+                      </option>
+                      <option value="anthropic">DeepSeek · Anthropic API</option>
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-text-sub/70">
+                      {t("modelName")}
                     </span>
                     <input
                       readOnly={silicon || !modelProvider}
-                      value={baseUrl}
-                      onChange={(e) => setBaseUrl(e.target.value.replace(/\/+$/, ""))}
-                      placeholder="https://api.deepseek.com/anthropic"
-                      className="h-11 w-full rounded-lg border border-border/40 bg-cardBackground px-3 text-sm text-textPrimary placeholder:text-text-sub/40 outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
+                      placeholder={modelProvider ? "" : language === "zh" ? "由服务端选择" : "Server default"}
+                      value={modelName}
+                      onChange={(e) => setModelName(e.target.value)}
+                      className="h-11 w-full rounded-lg border border-border/40 bg-cardBackground px-3 text-sm text-textPrimary outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
                     />
                   </label>
-                  <p className="mt-3 text-xs text-text-sub">
-                    {language === "zh" ? "服务端环境变量" : "Worker environment"} ·{" "}
-                    {silicon ? "SILICONFLOW_API_KEY" : "ANTHROPIC_AUTH_TOKEN"}
-                  </p>
-                </>
-              )}
-              {silicon && (
-                <a
-                  className="mt-2 inline-block text-sm text-primary underline"
-                  target="_blank"
-                  rel="noreferrer"
-                  href="https://www.siliconflow.cn/pricing"
-                >
-                  {language === "zh" ? "查阅硅基流动定价与限额" : "Check SiliconFlow pricing"}
-                </a>
-              )}
-            </div>
+                </div>
+                {modelProvider && (
+                  <>
+                    <label className="mt-3 block">
+                      <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-text-sub/70">
+                        {t("requestAddress")}
+                      </span>
+                      <input
+                        readOnly={silicon || !modelProvider}
+                        value={baseUrl}
+                        onChange={(e) => setBaseUrl(e.target.value.replace(/\/+$/, ""))}
+                        placeholder="https://api.deepseek.com/anthropic"
+                        className="h-11 w-full rounded-lg border border-border/40 bg-cardBackground px-3 text-sm text-textPrimary placeholder:text-text-sub/40 outline-none transition-all focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
+                      />
+                    </label>
+                    <p className="mt-3 text-xs text-text-sub">
+                      {language === "zh" ? "服务端环境变量" : "Worker environment"} ·{" "}
+                      {silicon ? "SILICONFLOW_API_KEY" : "ANTHROPIC_AUTH_TOKEN"}
+                    </p>
+                  </>
+                )}
+                {silicon && (
+                  <a
+                    className="mt-2 inline-block text-sm text-primary underline"
+                    target="_blank"
+                    rel="noreferrer"
+                    href="https://www.siliconflow.cn/pricing"
+                  >
+                    {language === "zh" ? "查阅硅基流动定价与限额" : "Check SiliconFlow pricing"}
+                  </a>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

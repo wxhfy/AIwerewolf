@@ -16,6 +16,7 @@ from backend.application.matches.rooms import require_room
 from backend.application.matches.rooms import start
 from backend.application.matches.setup import prepare_room
 from backend.application.matches.timeline import model_table
+from backend.core.config import simulation_mode
 from backend.interfaces.http.ownership import PlayerActor
 from backend.protocols import RoomCreateRequest
 
@@ -79,7 +80,7 @@ def create_room(
     if human_seat is not None:
         raise HTTPException(status_code=501, detail="Human matches are temporarily disabled; use an AI-only room")
     rule_pack_id = str(body.get("rule_pack_id", rule_pack_id))
-    llm_config = _sanitize_room_llm_config(body.get("llm_config"))
+    llm_config = None if simulation_mode() else _sanitize_room_llm_config(body.get("llm_config"))
     request = RoomCreateRequest(
         name=name,
         seed=seed,

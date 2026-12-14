@@ -8,6 +8,7 @@ interface LobbyConfigCardProps {
   language: Language;
   playerCount: number;
   model: string;
+  simulation: boolean;
   localPreview: boolean | "loading" | "error";
   retry: () => void;
   isCreating: boolean;
@@ -22,7 +23,15 @@ export function LobbyConfigCard(props: LobbyConfigCardProps) {
   return (
     <section className="arenaSetup">
       <h1>{zh ? "模型房" : "Model Room"}</h1>
-      <p>{zh ? "旁观一局由大模型扮演所有角色的狼人杀。" : "Watch language models play every seat."}</p>
+      <p>
+        {props.simulation
+          ? zh
+            ? "演练模式 · 由本地程序扮演所有角色。"
+            : "Exercise mode · All seats use a local simulation."
+          : zh
+            ? "旁观一局由大模型扮演所有角色的狼人杀。"
+            : "Watch language models play every seat."}
+      </p>
       {props.localPreview === "loading" ? (
         <p role="status">{zh ? "正在确认开局方式…" : "Checking availability…"}</p>
       ) : props.localPreview === "error" ? (
@@ -67,9 +76,13 @@ export function LobbyConfigCard(props: LobbyConfigCardProps) {
             </dd>
           </dl>
           <p>
-            {zh
-              ? "开局前请确认模型服务与对局进程已就绪。模型调用可能产生费用。"
-              : "Check the provider and match worker before starting. Model usage may incur charges."}
+            {props.simulation
+              ? zh
+                ? "可以完整体验开局、观战和复盘。本桌不调用外部模型，发言仅供演示。"
+                : "Watch and review a complete game. No external model calls."
+              : zh
+                ? "开局前请确认模型服务与对局进程已就绪。模型调用可能产生费用。"
+                : "Check the provider and match worker before starting. Model usage may incur charges."}
           </p>
           {error && (
             <p role="alert" className="error">

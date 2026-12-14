@@ -214,6 +214,22 @@ def test_platform_health_capabilities_and_security_headers(monkeypatch) -> None:
     assert payload["persistence"]["outbox"] is True
 
 
+def test_exercise_room_ignores_saved_external_model(monkeypatch) -> None:
+    monkeypatch.setenv("AIWEREWOLF_EXERCISE", "1")
+    monkeypatch.setenv("LLM_PROVIDER", "fake")
+    client = TestClient(app)
+    assert client.get("/api/v1/system/capabilities").json()["execution"]["simulation"] is True
+    body = {"seed": 17, "player_count": 7, "llm_config": {"provider": "siliconflow", "model": "example"}}
+    response = client.post("/api/rooms", json=body)
+    assert response.status_code == 200
+    room = _rooms.get_room(response.json()["id"])
+    assert not room.llm_config
+    monkeypatch.delenv("AIWEREWOLF_EXERCISE")
+    assert client.get("/api/v1/system/capabilities").json()["execution"]["simulation"] is False
+    other = client.post("/api/rooms", json=body)
+    assert _rooms.get_room(other.json()["id"]).llm_config == body["llm_config"]
+
+
 def test_match_command_is_idempotent_and_emits_outbox_event() -> None:
     client = TestClient(app)
     room = client.post("/api/rooms?name=CommandRoom&seed=61&player_count=7&agent_type=llm").json()

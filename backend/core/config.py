@@ -11,6 +11,11 @@ def _bool_env(name: str, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def simulation_mode() -> bool:
+    """Only the isolated exercise stack owns its model choice, regardless of browser preferences."""
+    return _bool_env("AIWEREWOLF_EXERCISE", False) and os.getenv("LLM_PROVIDER", "").strip().lower() == "fake"
+
+
 def _csv_env(name: str, default: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in os.getenv(name, default).split(",") if item.strip())
 

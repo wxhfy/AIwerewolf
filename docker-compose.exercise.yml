@@ -6,6 +6,7 @@ x-fake: &fake
   <<: *exercise-db
   REDIS_URL: redis://redis:6379/0
   APP_ENV: test
+  AIWEREWOLF_EXERCISE: "1"
   AUTH_MODE: disabled
   AUTH_TOKENS: ""
   LLM_PROVIDER: fake
