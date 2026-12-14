@@ -6,7 +6,7 @@
 
 在月隐村，你可以选个身份入座，也可以旁观一桌 AI 玩狼人杀。把牌局停在关键一轮，翻翻笔记，看看谁改了口、谁跟了票。
 
-**[开局与玩法](docs/quick-table.md)** · [无密钥容器演练](DEPLOY.md#无密钥演练) · [架构图](docs/architecture/README.md) · [评分与跨局经验](docs/architecture/track-b-c.md) · [构建与发布](docs/CI_CD.md)
+**[开局与玩法](docs/game/quick-table.md)** · [无密钥容器演练](DEPLOY.md#无密钥演练) · [架构图](docs/architecture/README.md) · [评分与跨局经验](docs/architecture/track-b-c.md) · [构建与发布](docs/CI_CD.md)
 
 | 入口 | 你能做什么 | 启动条件 |
 | --- | --- | --- |
@@ -55,6 +55,15 @@ BACKEND_ORIGIN=http://127.0.0.1:8000 PORT=3001 npm start
 - **跨局经验 · Track C**。同一局的重复建议只算一个来源。审核通过、证据完整、至少两局独立支持的脱敏建议才可能提供给新对局。新局首次领取时固定候选，接管后沿用。
 - **故障恢复**。PostgreSQL 保存对局进度、任务和事件。Redis 协助限流与唤醒。可选 Kafka 投递完局和分析结果，Grafana 可按对局查看处理过程。详见[值班与恢复手册](docs/architecture/operations.md)。
 
+## 仓库地图
+
+| 想修改的内容 | 先看这里 |
+| --- | --- |
+| 大厅、对局、回放 | [页面入口](frontend/app/) · [共享牌桌](frontend/components/table/) · [浏览器单机版](frontend/site/) |
+| 发牌、行动和胜负 | [规则引擎](backend/engine/) · [角色和本地策略](backend/domains/werewolf/) |
+| 建房、隔离与恢复 | [HTTP 与 SSE](backend/interfaces/http/) · [应用层](backend/application/) · [持久化](backend/infrastructure/persistence/) · [后台任务](backend/workers/) |
+| 验收、研究与运维 | [测试](tests/) · [脚本导航](scripts/README.md) · [监控配置](ops/) · [部署](DEPLOY.md) · [文档导航](docs/README.md) |
+
 ## 开发与验证
 
 ```bash
@@ -65,6 +74,6 @@ AIWEREWOLF_SKIP_DOTENV=true DATABASE_URL='' AIWEREWOLF_SQLITE_PATH="$PWD/.venv/d
   .venv/bin/python -m backend.run_demo --provider fake --seed 7
 ```
 
-浏览器脚本、数据库恢复演练及夜间长测见 [CI/CD](docs/CI_CD.md)。本地多实例演练不覆盖跨机容灾或生产容量。更多信息见[文档导航](docs/README.md)、[需求与验收](REQUIREMENTS.md)、[变更记录](CHANGELOG.md)。
+浏览器脚本、数据库恢复演练及夜间长测见 [CI/CD](docs/CI_CD.md)。本地多实例演练不覆盖跨机容灾或生产容量。更多信息见[文档导航](docs/README.md)、[需求与验收](docs/game/REQUIREMENTS.md)、[变更记录](CHANGELOG.md)。
 
 项目采用 [Apache License 2.0](LICENSE)。书法字体许可见 [SIL OFL](frontend/public/moon/OFL.txt)。

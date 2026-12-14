@@ -625,7 +625,7 @@ def main() -> int:
         labeled = load_labeled()
         print(f"  {len(labeled)} labeled samples")
     except FileNotFoundError:
-        print("  No labeled data yet. Run label_opportunities_fast.py first.")
+        print("  No labeled data yet. Run scripts/evaluation/label_opportunities_fast.py first.")
         return 1
 
     if args.limit:

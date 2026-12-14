@@ -26,4 +26,4 @@
 3. Kafka Relay 可选。完局和分析事件以对局分区，外部确认后才标为已发布。进程在 ACK 后退出可能造成重复投递。消费者按 event_id 去重。
 4. 快照是按权限投影得到的结果。玩家、旁观者、模型角色、离线审计工具看到的内容不同。不能把主持人原始记录直接当作 Agent 输入或离线公开资源。
 
-[运行与故障手册](operations.md) · [验收矩阵](../../REQUIREMENTS.md) · [CI/CD](../CI_CD.md)
+[运行与故障手册](operations.md) · [验收矩阵](../game/REQUIREMENTS.md) · [CI/CD](../CI_CD.md)

@@ -121,6 +121,6 @@ cd frontend && npm ci --legacy-peer-deps && npm run dev
 
 ## 运行边界
 
-该部署覆盖单机开发与多进程演练。公网部署还需要可信入口和 TLS、用户认证与授权、密钥管理、可回滚的数据库版本管理、备份恢复验证、跨节点高可用、告警投递及包含 SSE 和模型配额的容量测试。当前部署不能证明公司其他服务的可靠性或 3000 QPM 容量。详见[运维手册](docs/architecture/operations.md)与[生产规划](docs/architecture/PRODUCTION_PLAN.md)。
+该部署覆盖单机开发与多进程演练。公网部署还需要可信入口和 TLS、用户认证与授权、密钥管理、可回滚的数据库版本管理、备份恢复验证、跨节点高可用、告警投递及包含 SSE 和模型配额的容量测试。当前部署不能证明公司其他服务的可靠性或 3000 QPM 容量。详见[运维手册](docs/architecture/operations.md)与[生产规划](docs/archive/PRODUCTION_PLAN.md)。
 
 镜像发布、生产环境变量、主机校验和手动部署见 [GitHub CI/CD](docs/CI_CD.md)。日常开发无需配置部署权限。

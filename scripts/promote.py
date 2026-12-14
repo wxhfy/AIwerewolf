@@ -168,7 +168,7 @@ def promote_by_feedback(conn, min_usage: int, score_threshold: float, dry_run: b
 
 
 # --- Prune mode ---
-# Caps from existing prune_active.py
+# Caps from existing scripts/legacy/prune_active.py
 CAPS = {
     "reflection": 50,
     "good_play": 100,
