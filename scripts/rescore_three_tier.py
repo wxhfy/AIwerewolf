@@ -62,16 +62,18 @@ def load_game_from_db(game_id: str) -> dict | None:
         )
         players = []
         for row in r.fetchall():
-            players.append({
-                "id": row[0],
-                "game_id": row[1],
-                "seat_no": row[2],
-                "name": row[3],
-                "role": row[4],
-                "is_ai": row[5],
-                "agent_type": row[6],
-                "model_name": row[7],
-            })
+            players.append(
+                {
+                    "id": row[0],
+                    "game_id": row[1],
+                    "seat_no": row[2],
+                    "name": row[3],
+                    "role": row[4],
+                    "is_ai": row[5],
+                    "agent_type": row[6],
+                    "model_name": row[7],
+                }
+            )
 
         # Load agent decisions
         r = conn.execute(
@@ -80,18 +82,20 @@ def load_game_from_db(game_id: str) -> dict | None:
         )
         decisions = []
         for row in r.fetchall():
-            decisions.append({
-                "id": row[0],
-                "game_id": row[1],
-                "player_id": row[2],
-                "day": row[3],
-                "phase": row[4],
-                "observation": row[5],
-                "legal_actions": row[6],
-                "prompt_version": row[7],
-                "raw_output": row[8],
-                "parsed_action": row[9],
-            })
+            decisions.append(
+                {
+                    "id": row[0],
+                    "game_id": row[1],
+                    "player_id": row[2],
+                    "day": row[3],
+                    "phase": row[4],
+                    "observation": row[5],
+                    "legal_actions": row[6],
+                    "prompt_version": row[7],
+                    "raw_output": row[8],
+                    "parsed_action": row[9],
+                }
+            )
 
         # Load game events
         r = conn.execute(
@@ -100,18 +104,20 @@ def load_game_from_db(game_id: str) -> dict | None:
         )
         events = []
         for row in r.fetchall():
-            events.append({
-                "id": row[0],
-                "game_id": row[1],
-                "seq": row[2],
-                "ts": row[3],
-                "day": row[4],
-                "phase": row[5],
-                "event_type": row[6],
-                "actor_id": row[7],
-                "target_id": row[8],
-                "visibility": row[9],
-            })
+            events.append(
+                {
+                    "id": row[0],
+                    "game_id": row[1],
+                    "seq": row[2],
+                    "ts": row[3],
+                    "day": row[4],
+                    "phase": row[5],
+                    "event_type": row[6],
+                    "actor_id": row[7],
+                    "target_id": row[8],
+                    "visibility": row[9],
+                }
+            )
 
     return {
         "game_id": game_id,
@@ -125,26 +131,30 @@ def build_state_dict(game_data: dict, game_meta: dict) -> dict:
     """Build state dict compatible with PerStepScorer."""
     players = []
     for p in game_data["players"]:
-        players.append({
-            "id": p["id"],
-            "name": p["name"],
-            "role": p["role"],
-            "alignment": "wolf" if p["role"] in ("Werewolf", "WhiteWolfKing") else "village",
-            "alive": True,  # Will be updated from events
-        })
+        players.append(
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "role": p["role"],
+                "alignment": "wolf" if p["role"] in ("Werewolf", "WhiteWolfKing") else "village",
+                "alive": True,  # Will be updated from events
+            }
+        )
 
     # Build events list
     events = []
     for e in game_data["events"]:
-        events.append({
-            "id": e["id"],
-            "type": e["event_type"],
-            "day": e["day"],
-            "phase": e["phase"],
-            "actor_id": e["actor_id"],
-            "target_id": e["target_id"],
-            "payload": {},
-        })
+        events.append(
+            {
+                "id": e["id"],
+                "type": e["event_type"],
+                "day": e["day"],
+                "phase": e["phase"],
+                "actor_id": e["actor_id"],
+                "target_id": e["target_id"],
+                "payload": {},
+            }
+        )
 
     return {
         "game_id": game_data["game_id"],
@@ -166,26 +176,28 @@ def build_decisions_list(game_data: dict) -> list[dict]:
             except (json.JSONDecodeError, TypeError):
                 pass
 
-        decisions.append({
-            "id": str(d["id"]),
-            "player_id": d["player_id"],
-            "player_name": next(
-                (p["name"] for p in game_data["players"] if p["id"] == d["player_id"]),
-                "",
-            ),
-            "player_role": next(
-                (p["role"] for p in game_data["players"] if p["id"] == d["player_id"]),
-                "",
-            ),
-            "day": d.get("day", 0),
-            "phase": d.get("phase", ""),
-            "action_type": parsed.get("action_type", ""),
-            "target_id": parsed.get("target_id", ""),
-            "speech": parsed.get("speech", ""),
-            "reasoning": parsed.get("reasoning", ""),
-            "raw_text": parsed.get("reasoning", "") or parsed.get("speech", ""),
-            "observation": d.get("observation", ""),
-        })
+        decisions.append(
+            {
+                "id": str(d["id"]),
+                "player_id": d["player_id"],
+                "player_name": next(
+                    (p["name"] for p in game_data["players"] if p["id"] == d["player_id"]),
+                    "",
+                ),
+                "player_role": next(
+                    (p["role"] for p in game_data["players"] if p["id"] == d["player_id"]),
+                    "",
+                ),
+                "day": d.get("day", 0),
+                "phase": d.get("phase", ""),
+                "action_type": parsed.get("action_type", ""),
+                "target_id": parsed.get("target_id", ""),
+                "speech": parsed.get("speech", ""),
+                "reasoning": parsed.get("reasoning", ""),
+                "raw_text": parsed.get("reasoning", "") or parsed.get("speech", ""),
+                "observation": d.get("observation", ""),
+            }
+        )
     return decisions
 
 
@@ -201,12 +213,14 @@ def build_speech_acts(game_data: dict) -> list[dict]:
                 pass
 
         if parsed.get("action_type") == "talk":
-            speech_acts.append({
-                "player_id": d["player_id"],
-                "day": d.get("day", 0),
-                "phase": d.get("phase", ""),
-                "speech": parsed.get("speech", ""),
-            })
+            speech_acts.append(
+                {
+                    "player_id": d["player_id"],
+                    "day": d.get("day", 0),
+                    "phase": d.get("phase", ""),
+                    "speech": parsed.get("speech", ""),
+                }
+            )
     return speech_acts
 
 
@@ -244,13 +258,15 @@ def rescore_game(game_meta: dict, scorer) -> dict | None:
     tier_counts = scorer.tally_tiers(scores)
 
     # Per-player aggregation
-    player_scores = defaultdict(lambda: {
-        "scores": [],
-        "tiers": defaultdict(int),
-        "role": "",
-        "model": "",
-        "alignment": "",
-    })
+    player_scores = defaultdict(
+        lambda: {
+            "scores": [],
+            "tiers": defaultdict(int),
+            "role": "",
+            "model": "",
+            "alignment": "",
+        }
+    )
 
     for s in scores:
         ps = player_scores[s.player_name]
@@ -272,15 +288,17 @@ def rescore_game(game_meta: dict, scorer) -> dict | None:
     for name, ps in player_scores.items():
         avg_score = sum(ps["scores"]) / len(ps["scores"]) if ps["scores"] else 0
         seat_info = seat_map.get(name, {})
-        player_results.append({
-            "name": name,
-            "role": seat_info.get("role", ps["role"]),
-            "alignment": seat_info.get("alignment", ""),
-            "model": seat_info.get("model", ""),
-            "avg_score": round(avg_score, 4),
-            "decision_count": len(ps["scores"]),
-            "tier_counts": dict(ps["tiers"]),
-        })
+        player_results.append(
+            {
+                "name": name,
+                "role": seat_info.get("role", ps["role"]),
+                "alignment": seat_info.get("alignment", ""),
+                "model": seat_info.get("model", ""),
+                "avg_score": round(avg_score, 4),
+                "decision_count": len(ps["scores"]),
+                "tier_counts": dict(ps["tiers"]),
+            }
+        )
 
     return {
         "game_id": game_id,
@@ -296,13 +314,15 @@ def rescore_game(game_meta: dict, scorer) -> dict | None:
 
 def aggregate_by_model(results: list[dict]) -> list[dict]:
     """Aggregate three-tier scores by model."""
-    model_stats = defaultdict(lambda: {
-        "games": 0,
-        "total_decisions": 0,
-        "tier_counts": defaultdict(int),
-        "player_scores": [],
-        "player_win_scores": [],
-    })
+    model_stats = defaultdict(
+        lambda: {
+            "games": 0,
+            "total_decisions": 0,
+            "tier_counts": defaultdict(int),
+            "player_scores": [],
+            "player_win_scores": [],
+        }
+    )
 
     for r in results:
         for p in r.get("player_results", []):
@@ -319,13 +339,15 @@ def aggregate_by_model(results: list[dict]) -> list[dict]:
     for model, ms in model_stats.items():
         scores = ms["player_scores"]
         avg_score = sum(scores) / len(scores) if scores else 0
-        leaderboard.append({
-            "model": model,
-            "games": ms["games"],
-            "avg_three_tier_score": round(avg_score, 4),
-            "total_decisions": ms["total_decisions"],
-            "tier_distribution": dict(ms["tier_counts"]),
-        })
+        leaderboard.append(
+            {
+                "model": model,
+                "games": ms["games"],
+                "avg_three_tier_score": round(avg_score, 4),
+                "total_decisions": ms["total_decisions"],
+                "tier_distribution": dict(ms["tier_counts"]),
+            }
+        )
 
     leaderboard.sort(key=lambda x: x["avg_three_tier_score"], reverse=True)
     return leaderboard
@@ -373,7 +395,7 @@ def main():
     results = []
     for i, game in enumerate(games):
         game_id = game["game_id"][:8]
-        print(f"\n[{i+1}/{len(games)}] Rescoring game {game_id} (seed={game.get('seed')})...")
+        print(f"\n[{i + 1}/{len(games)}] Rescoring game {game_id} (seed={game.get('seed')})...")
         result = rescore_game(game, scorer)
         if result:
             results.append(result)
@@ -404,9 +426,9 @@ def main():
     print(f"\n✓ Saved to {out_path}")
 
     # Print summary
-    print(f"\n{'='*70}")
+    print(f"\n{'=' * 70}")
     print("Three-Tier Leaderboard")
-    print(f"{'='*70}")
+    print(f"{'=' * 70}")
     print(f"{'Model':45s} {'Games':>5s} {'AvgScore':>10s} {'T1':>5s} {'T2':>5s} {'T3':>5s}")
     print("-" * 75)
     for m in model_leaderboard:
