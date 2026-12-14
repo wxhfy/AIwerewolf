@@ -11,9 +11,30 @@ process.chdir(fileURLToPath(new URL(".", import.meta.url)));
 rmSync("dist", { recursive: true, force: true });
 mkdirSync("dist");
 execFileSync("python", ["engine.py"], { stdio: "inherit" });
+// Quick games use numbered seat portraits. Only the historical excerpt
+// needs named portraits on Pages. Read its actual roster, not a second list.
+const replay = await build({
+    entryPoints: ["../lib/demoReplayData.ts"],
+    bundle: true,
+    write: false,
+    format: "esm",
+});
+const replaySource = Buffer.from(replay.outputFiles[0].contents).toString("base64");
+const { demoReplay } = await import("data:text/javascript;base64," + replaySource);
+const cast = JSON.parse(readFileSync("../components/table/cast.json", "utf8"));
+const portraits = new Set(
+    demoReplay.players.map(({ name }) => {
+        if (!Object.hasOwn(cast, name)) throw new Error("Missing excerpt portrait for " + name);
+        return cast[name] + ".webp";
+    }),
+);
 cpSync("../public/moon", "dist/moon", {
     recursive: true,
-    filter: (src) => !src.includes("/.") && (!statSync(src).isFile() || /\.(webp|woff2|txt)$/.test(src)),
+    filter(src) {
+        const normalized = src.replaceAll("\\", "/");
+        if (normalized.includes("/cast/")) return portraits.has(normalized.split("/").at(-1));
+        return !normalized.includes("/.") && (!statSync(src).isFile() || /\.(webp|woff2|txt)$/.test(src));
+    },
 });
 cpSync("index.html", "dist/index.html");
 for (const file of ["pyodide.asm.js", "pyodide-lock.json"])

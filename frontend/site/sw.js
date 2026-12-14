@@ -25,6 +25,15 @@ self.addEventListener("install", (event) => {
       );
       const previous = await Promise.all(names.map((key) => caches.open(key)));
       const queue = [...assets];
+      const tabs = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      let saved = 0;
+      function report() {
+        saved++;
+        for (const tab of tabs) {
+          if (tab.url.startsWith(self.registration.scope))
+            tab.postMessage({ type: "moon-cache", saved, total: assets.size });
+        }
+      }
       async function populate() {
         while (queue.length) {
           const [url, integrity] = queue.pop();
@@ -35,6 +44,7 @@ self.addEventListener("install", (event) => {
           }
           if (reused) {
             await cache.put(url, reused);
+            report();
             continue;
           }
           try {
@@ -44,6 +54,7 @@ self.addEventListener("install", (event) => {
             await new Promise((resolve) => setTimeout(resolve, 250));
             await cache.add(new Request(url, { integrity, cache: "reload" }));
           }
+          report();
         }
       }
       await Promise.all(Array.from({ length: 4 }, populate));

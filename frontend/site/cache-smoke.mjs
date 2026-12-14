@@ -14,18 +14,58 @@ try {
         await route.continue();
     });
     const page = await context.newPage();
+    await page.addInitScript(() => {
+        window.saved = [];
+        new MutationObserver(() => {
+            const progress = document.documentElement?.dataset.offlineProgress;
+            if (progress) window.saved.push(progress);
+        }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-offline-progress"] });
+    });
     await page.goto(process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/");
     await page.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes");
     for (const path of ["engine.bin", "python_stdlib.zip", "decoder.wasm"]) {
         assert.equal(counts.get(path), 1, path + " should not be downloaded twice");
     }
+    const saved = await page.evaluate(() => window.saved);
     await context.setOffline(true);
     await page.reload();
+    await page.getByRole("link", { name: "七人选段" }).click();
+    const faces = page.locator(".excerpt .seat img.face");
+    await faces.first().waitFor();
+    const portraits = await faces.evaluateAll(async (nodes) => {
+        await Promise.all(nodes.map((node) => node.decode()));
+        return nodes.map((node) => node.src);
+    });
+    const assets = await page.evaluate(async () => {
+        const name = (await caches.keys()).find((key) => key.startsWith("moon-pages:"));
+        return (await (await caches.open(name)).keys()).map((request) => request.url);
+    });
+    assert.equal(new Set(portraits).size, 7);
+    assert.deepEqual(assets.filter((src) => src.includes("/moon/cast/")).sort(), portraits.sort());
+    await page.getByRole("link", { name: "回村" }).click();
     await page.getByRole("button", { name: "旁观", exact: true }).click();
     await page.locator(".seat").first().waitFor();
     assert.equal(await page.locator(".seat").count(), 9);
+    assert(saved.includes("1/" + assets.length) && saved.includes(assets.length + "/" + assets.length));
+    console.log("PASS 仅缓存选段需要的七张人物小像，离线可解码，缓存进度完整");
     console.log("PASS 关闭 HTTP 缓存时引擎仅下载一次，断网重开可用");
     await context.close();
+
+    const partial = await browser.newContext();
+    await partial.route("**/moon/cast/*.webp", (route) => route.abort());
+    const interrupted = await partial.newPage();
+    await interrupted.goto(process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/");
+    await interrupted.waitForFunction(() => document.documentElement.dataset.offlineReady === "no", null, {
+        timeout: 15000,
+    });
+    assert.equal(await interrupted.evaluate(() => document.documentElement.dataset.engine), "ready");
+    await interrupted.getByRole("button", { name: "旁观", exact: true }).click();
+    await interrupted.locator(".seat").first().waitFor();
+    console.log("PASS 离线资源中断后不会误报就绪，仍能在线开局");
+    await partial.unrouteAll();
+    await interrupted.reload();
+    await interrupted.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes");
+    await partial.close();
 
     const retry = await browser.newPage();
     await retry.route("**/engine.bin", (route) => route.abort(), { times: 1 });

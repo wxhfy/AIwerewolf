@@ -22,10 +22,17 @@ html {
   content: "";
 }
 [data-engine="loading"] .siteNote::after {
-  content: "正在准备牌桌，首次加载约 12 MB…";
+  content: "正在准备牌桌，首次加载约 10 MB…";
 }
 [data-engine="failed"] .siteNote::after {
   content: "加载中断，重新入座即可重试";
+  color: var(--red);
+}
+[data-engine="ready"][data-offline-progress]:not([data-offline-ready]) .siteNote::after {
+  content: "可以开局 · 正在保存离线资源 " var(--cache-progress);
+}
+[data-engine="ready"][data-offline-ready="no"] .siteNote::after {
+  content: "可以在线玩 · 离线资源未存全，联网刷新重试";
   color: var(--red);
 }
 [data-engine="ready"][data-offline-ready="yes"] .siteNote::after {

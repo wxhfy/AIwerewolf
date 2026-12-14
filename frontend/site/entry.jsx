@@ -22,12 +22,28 @@ function App() {
 }
 createRoot(document.getElementById("root")).render(<App />);
 if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", ({ data }) => {
+    if (data?.type !== "moon-cache" || navigator.serviceWorker.controller) return;
+    const progress = data.saved + "/" + data.total;
+    document.documentElement.style.setProperty("--cache-progress", JSON.stringify(progress));
+    document.documentElement.dataset.offlineProgress = progress;
+  });
   window.addEventListener(
     "moon-ready",
     () => {
       navigator.serviceWorker
         .register("./sw.js", { updateViaCache: "none" })
-        .then(() => navigator.serviceWorker.ready)
+        .then((registration) => {
+          // ready never rejects if an initial installation fails.
+          const installing = registration.installing;
+          if (!registration.active && installing) {
+            installing.addEventListener("statechange", () => {
+              if (installing.state === "redundant" && !navigator.serviceWorker.controller)
+                document.documentElement.dataset.offlineReady = "no";
+            });
+          }
+          return navigator.serviceWorker.ready;
+        })
         .then(() => {
           const ready = () => {
             document.documentElement.dataset.offlineReady = "yes";
