@@ -6,7 +6,7 @@ import os
 
 from backend.application.matches.configuration import game_from_config
 from backend.application.matches.executor import build_game
-from backend.db.persist import save_game_end
+from backend.infrastructure.persistence.completion import save_game_end
 
 
 def resolve_provider(cli_provider: str | None) -> str:

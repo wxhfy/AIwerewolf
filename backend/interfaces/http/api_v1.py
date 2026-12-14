@@ -10,10 +10,8 @@ from backend.application.commands.contracts import MatchCommandResponse
 from backend.application.commands.repository import MatchCommandRepository
 from backend.application.matches.repository import MatchJobRepository
 from backend.core.config import settings
-from backend.core.errors import NotImplementedServiceError
 from backend.core.security import CurrentActor
 from backend.db.database import engine
-from backend.db.persist import get_match_checkpoint
 from backend.infrastructure.messaging.match_notifications import match_notifications
 from backend.infrastructure.persistence.match_feed import MatchFeedRepository
 
@@ -82,7 +80,7 @@ def get_match(match_id: str) -> dict:
     if job is None:
         raise HTTPException(status_code=404, detail="Match not found")
     snapshot = match_feed.latest_snapshot(match_id)
-    checkpoint = get_match_checkpoint(match_id)
+    checkpoint = match_feed.checkpoint_summary(match_id)
     return {
         **job,
         "latest_seq": int((snapshot or {}).get("seq") or 0),
@@ -101,42 +99,4 @@ def submit_match_command(
     request: MatchCommandRequest,
     actor: CurrentActor,
 ) -> dict:
-    existing = commands.get(request.command_id)
-    if existing is not None:
-        if existing["match_id"] != match_id or existing["type"] != request.type.value:
-            raise HTTPException(status_code=409, detail="command_id was already used for a different command")
-        return existing
-
-    job = match_jobs.get_by_game_id(match_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Match not found")
-    latest = match_feed.latest_snapshot(match_id)
-    latest_seq = int((latest or {}).get("seq") or 0)
-    if request.expected_seq is not None and request.expected_seq != latest_seq:
-        raise HTTPException(
-            status_code=409,
-            detail={"message": "Snapshot sequence conflict", "expected": request.expected_seq, "actual": latest_seq},
-        )
-
-    commands.create(
-        command_id=request.command_id,
-        match_id=match_id,
-        command_type=request.type.value,
-        actor_id=actor.actor_id,
-        expected_seq=request.expected_seq,
-        payload=request.payload,
-    )
-    if request.type.value == "cancel":
-        commands.fail(request.command_id, "Cancellation is not implemented", status="rejected")
-        raise NotImplementedServiceError(
-            "Match cancellation requires cooperative engine checkpoints and is not implemented yet.",
-            code="match_cancel_not_implemented",
-        )
-
-    target_state = "paused" if request.type.value == "pause" else "running"
-    try:
-        result = match_jobs.set_control_state(match_id, target_state)
-    except RuntimeError as exc:
-        commands.fail(request.command_id, str(exc), status="rejected")
-        raise HTTPException(status_code=409, detail=str(exc))
-    return commands.complete(request.command_id, result)
+    return commands.submit(match_id, request, actor.actor_id)

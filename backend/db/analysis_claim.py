@@ -29,7 +29,7 @@ def guard_analysis_write(db):
 
 @contextmanager
 def analysis_claim(mid, token, lifetime):
-    from backend.db.persist import refresh_analysis_claim
+    from backend.infrastructure.persistence.analysis_jobs import refresh_analysis_claim
 
     done = Event()
 

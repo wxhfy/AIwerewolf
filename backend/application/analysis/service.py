@@ -6,13 +6,13 @@ from typing import Any
 
 from backend.core.telemetry import emit
 from backend.db.analysis_claim import analysis_claim
-from backend.db.persist import build_post_game_state_from_db
-from backend.db.persist import claim_track_c_post_game_job
-from backend.db.persist import complete_track_c_post_game_job
-from backend.db.persist import fail_track_c_post_game_job
-from backend.db.persist import save_post_game_artifacts
-from backend.db.persist import trace_gaps
 from backend.eval.post_game import run_post_game_scoring
+from backend.infrastructure.persistence.analysis_jobs import claim_track_c_post_game_job
+from backend.infrastructure.persistence.analysis_jobs import complete_track_c_post_game_job
+from backend.infrastructure.persistence.analysis_jobs import fail_track_c_post_game_job
+from backend.infrastructure.persistence.reviews import build_post_game_state_from_db
+from backend.infrastructure.persistence.reviews import save_post_game_artifacts
+from backend.infrastructure.persistence.reviews import trace_gaps
 
 from .reflection import run_agent_reflections
 

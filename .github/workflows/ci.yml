@@ -34,7 +34,7 @@ jobs:
     name: Backend tests
     needs: lint
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -50,6 +50,33 @@ jobs:
           --ignore=tests/test_b_full_acceptance.py
           --ignore=tests/test_c_acceptance_verification.py
           --ignore=tests/test_track_b_badcase_regression.py
+
+  recovery:
+    name: PostgreSQL recovery and concurrent commands
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-runtime.txt
+      - run: python -m pip install -r requirements-runtime.txt
+      - run: python -m scripts.reliability_smoke
+        env:
+          RELIABILITY_DATABASE_URL: postgresql+psycopg2://postgres@127.0.0.1:5432/postgres
 
   frontend:
     name: Frontend lint and build
@@ -71,7 +98,7 @@ jobs:
 
   compose:
     name: Compose contract
-    needs: [test, frontend]
+    needs: [test, frontend, recovery]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

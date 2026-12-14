@@ -11,7 +11,7 @@ from backend.db.database import SessionLocal
 from backend.db.models import GameRoom
 from backend.db.models import GameSnapshot
 from backend.db.models import MatchJob
-from backend.db.persist import persist_game_start
+from backend.infrastructure.persistence.match_state import persist_game_start
 
 
 def prepare_room(room_id: str, *, moderator: bool) -> dict:
@@ -55,7 +55,7 @@ def prepare_room(room_id: str, *, moderator: bool) -> dict:
         )
         db.add(MatchJob(game_id=state.id, room_id=room_id, payload=spec.to_dict(), status="prepared"))
         room.current_game_id = state.id
-        room.latest_snapshot = public
+        room.latest_snapshot = None
         room.status = "prepared"
         room.updated_at = time()
         return truth if moderator else public

@@ -1307,7 +1307,7 @@ class StrategyKnowledgeStore:
         have stored. Use this when resuming evolution from persisted state.
         """
         try:
-            from backend.db.persist import list_strategy_knowledge
+            from backend.infrastructure.persistence.strategy import list_strategy_knowledge
 
             rows = list_strategy_knowledge(limit=10000)
         except ImportError:

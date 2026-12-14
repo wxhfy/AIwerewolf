@@ -39,6 +39,11 @@ from backend.engine.models import Player as EnginePlayer
 from backend.engine.models import Role
 from backend.eval import knowledge_abstractor
 from backend.eval.evolution import StrategyKnowledgeDoc
+from backend.infrastructure.persistence import analysis_jobs
+from backend.infrastructure.persistence import completion
+from backend.infrastructure.persistence import match_state
+from backend.infrastructure.persistence import reviews
+from backend.infrastructure.persistence import strategy
 
 if JSONB is not None:
 
@@ -648,8 +653,9 @@ def test_record_knowledge_usage_retrieval_trace_is_neutral(monkeypatch) -> None:
         },
     )()
     session = _UsageSession(doc)
-    monkeypatch.setattr(persist, "init_db", lambda: None)
-    monkeypatch.setattr(persist, "SessionLocal", lambda: session)
+    for module in (match_state, completion, reviews, strategy, analysis_jobs):
+        monkeypatch.setattr(module, "init_db", lambda: None, raising=False)
+        monkeypatch.setattr(module, "SessionLocal", lambda: session)
 
     result = persist.record_knowledge_usage(
         {
@@ -672,8 +678,9 @@ def test_record_knowledge_usage_retrieval_trace_is_neutral(monkeypatch) -> None:
 
 def test_save_game_end_creates_track_c_post_game_job(monkeypatch) -> None:
     engine, TestingSession = _sqlite_sessionmaker()
-    monkeypatch.setattr(persist, "init_db", lambda: None)
-    monkeypatch.setattr(persist, "SessionLocal", lambda: TestingSession())
+    for module in (match_state, completion, reviews, strategy, analysis_jobs):
+        monkeypatch.setattr(module, "init_db", lambda: None, raising=False)
+        monkeypatch.setattr(module, "SessionLocal", lambda: TestingSession())
 
     state = GameState(
         id="job-game-1",
@@ -699,8 +706,9 @@ def test_save_game_end_creates_track_c_post_game_job(monkeypatch) -> None:
 
 def test_complete_match_transaction_is_atomic_and_emits_outbox(monkeypatch) -> None:
     engine, TestingSession = _sqlite_sessionmaker()
-    monkeypatch.setattr(persist, "init_db", lambda: None)
-    monkeypatch.setattr(persist, "SessionLocal", lambda: TestingSession())
+    for module in (match_state, completion, reviews, strategy, analysis_jobs):
+        monkeypatch.setattr(module, "init_db", lambda: None, raising=False)
+        monkeypatch.setattr(module, "SessionLocal", lambda: TestingSession())
 
     state = GameState(
         id="atomic-game-1",
@@ -756,8 +764,9 @@ def test_complete_match_transaction_is_atomic_and_emits_outbox(monkeypatch) -> N
 
 def test_match_analysis_outbox_relay_is_idempotent(monkeypatch) -> None:
     engine, TestingSession = _sqlite_sessionmaker()
-    monkeypatch.setattr(persist, "init_db", lambda: None)
-    monkeypatch.setattr(persist, "SessionLocal", lambda: TestingSession())
+    for module in (match_state, completion, reviews, strategy, analysis_jobs):
+        monkeypatch.setattr(module, "init_db", lambda: None, raising=False)
+        monkeypatch.setattr(module, "SessionLocal", lambda: TestingSession())
 
     session = TestingSession()
     session.add(Game(id="atomic-game-2", status="finished", current_day=1, current_phase="GAME_END"))
@@ -789,8 +798,9 @@ def test_match_analysis_outbox_relay_is_idempotent(monkeypatch) -> None:
 
 def test_track_c_post_game_job_claim_complete_and_recoverable(monkeypatch) -> None:
     engine, TestingSession = _sqlite_sessionmaker()
-    monkeypatch.setattr(persist, "init_db", lambda: None)
-    monkeypatch.setattr(persist, "SessionLocal", lambda: TestingSession())
+    for module in (match_state, completion, reviews, strategy, analysis_jobs):
+        monkeypatch.setattr(module, "init_db", lambda: None, raising=False)
+        monkeypatch.setattr(module, "SessionLocal", lambda: TestingSession())
 
     session = TestingSession()
     session.add(Game(id="job-game-2", status="finished", current_day=3, current_phase="GAME_END", winner="wolf"))
@@ -820,8 +830,9 @@ def test_track_c_post_game_job_claim_complete_and_recoverable(monkeypatch) -> No
 
 def test_track_c_post_game_job_stale_running_is_recoverable(monkeypatch) -> None:
     engine, TestingSession = _sqlite_sessionmaker()
-    monkeypatch.setattr(persist, "init_db", lambda: None)
-    monkeypatch.setattr(persist, "SessionLocal", lambda: TestingSession())
+    for module in (match_state, completion, reviews, strategy, analysis_jobs):
+        monkeypatch.setattr(module, "init_db", lambda: None, raising=False)
+        monkeypatch.setattr(module, "SessionLocal", lambda: TestingSession())
 
     old = datetime.now(timezone.utc) - timedelta(hours=2)
     session = TestingSession()
@@ -851,8 +862,9 @@ def test_track_c_post_game_job_stale_running_is_recoverable(monkeypatch) -> None
 
 def test_build_post_game_state_from_db_reconstructs_minimal_truth(monkeypatch) -> None:
     engine, TestingSession = _sqlite_sessionmaker()
-    monkeypatch.setattr(persist, "init_db", lambda: None)
-    monkeypatch.setattr(persist, "SessionLocal", lambda: TestingSession())
+    for module in (match_state, completion, reviews, strategy, analysis_jobs):
+        monkeypatch.setattr(module, "init_db", lambda: None, raising=False)
+        monkeypatch.setattr(module, "SessionLocal", lambda: TestingSession())
 
     session = TestingSession()
     session.add(Game(id="job-game-4", status="finished", current_day=4, current_phase="GAME_END", winner="village"))
@@ -882,8 +894,9 @@ def test_analysis_service_runs_pending_post_game_job(monkeypatch) -> None:
     from backend.application.analysis import service as service_module
 
     engine, TestingSession = _sqlite_sessionmaker()
-    monkeypatch.setattr(persist, "init_db", lambda: None)
-    monkeypatch.setattr(persist, "SessionLocal", lambda: TestingSession())
+    for module in (match_state, completion, reviews, strategy, analysis_jobs):
+        monkeypatch.setattr(module, "init_db", lambda: None, raising=False)
+        monkeypatch.setattr(module, "SessionLocal", lambda: TestingSession())
 
     session = TestingSession()
     session.add(Game(id="job-game-5", status="finished", current_day=1, current_phase="GAME_END", winner="village"))

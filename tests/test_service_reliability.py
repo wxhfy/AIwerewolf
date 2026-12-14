@@ -204,10 +204,10 @@ def test_analysis_retry_timer_fencing_and_exhaustion(monkeypatch):
     from datetime import timedelta
     from datetime import timezone
 
-    from backend.db import persist
     from backend.db.database import SessionLocal
     from backend.db.database import init_db
     from backend.db.models import Game
+    from backend.infrastructure.persistence import analysis_jobs as persist
 
     init_db()
     mid = "analysis-timed-retry"
@@ -251,3 +251,55 @@ def test_retry_does_not_revive_terminal_match():
     repo = MatchJobRepository()
     assert repo.enqueue(game_id=mid, room_id=mid)["status"] == "failed"
     assert not repo.claim_game(mid, "other")
+
+
+def test_control_command_result_and_effect_share_one_commit(monkeypatch):
+    from sqlalchemy import event
+
+    from backend.app import app
+    from backend.db.database import SessionLocal
+    from backend.db.models import MatchCommand
+    from backend.db.models import MatchJob
+    from backend.db.models import OutboxEvent
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        room = client.post("/api/rooms?seed=88&player_count=7").json()["id"]
+        mid = client.post(f"/api/rooms/{room}/prepare").json()["id"]
+        url = f"/api/v1/matches/{mid}/commands"
+        data = {"type": "pause", "command_id": f"pause-{mid}", "payload": {"reason": "first"}}
+
+        def fail(mapper, connection, row):
+            if row.aggregate_id == mid:
+                raise RuntimeError("stop before event")
+
+        event.listen(OutboxEvent, "before_insert", fail)
+        try:
+            assert client.post(url, json=data).status_code == 500
+        finally:
+            event.remove(OutboxEvent, "before_insert", fail)
+        with SessionLocal() as db:
+            assert db.query(MatchJob).filter_by(game_id=mid).one().control_state == "running"
+            assert db.get(MatchCommand, data["command_id"]) is None
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(6) as pool:
+            responses = list(pool.map(lambda _: client.post(url, json=data), range(6)))
+        assert all(x.status_code == 200 and x.json()["status"] == "completed" for x in responses)
+        assert client.post(url, json={**data, "payload": {}}).status_code == 409
+        with SessionLocal() as db:
+            assert db.query(OutboxEvent).filter_by(aggregate_id=mid).count() == 1
+
+
+def test_public_progress_excludes_recovery_state():
+    from backend.app import app
+    from backend.db.persist import save_match_checkpoint
+
+    with TestClient(app) as client:
+        room = client.post("/api/rooms?seed=85&player_count=7").json()["id"]
+        mid = client.post(f"/api/rooms/{room}/prepare").json()["id"]
+        save_match_checkpoint(
+            mid, job_id=None, seq=1, day=1, phase="DAY_SPEECH", truth={"internal": "private"}, public={}
+        )
+        checkpoint = client.get(f"/api/v1/matches/{mid}").json()["checkpoint"]
+        assert "truth_state" not in checkpoint and "cursor" not in checkpoint
+        assert checkpoint["seq"] == 1

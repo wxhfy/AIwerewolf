@@ -62,6 +62,9 @@ async def stream_match(
             while True:
                 if await request.is_disconnected():
                     return
+                # A terminal status is committed with the last projection. Read it first so a
+                # concurrent final commit cannot cause an empty page followed by premature EOF.
+                status = await asyncio.to_thread(repository.match_status, match_id)
                 snapshots = await asyncio.to_thread(
                     repository.list_snapshots,
                     match_id,
@@ -77,7 +80,6 @@ async def stream_match(
                     yield f"id: {seq}\nevent: snapshot\ndata: {payload}\n\n"
                     last_heartbeat = time.monotonic()
 
-                status = await asyncio.to_thread(repository.match_status, match_id)
                 if status in {"finished", "completed"} and not snapshots:
                     yield f'event: complete\ndata: {{"match_id":"{match_id}","seq":{cursor}}}\n\n'
                     return

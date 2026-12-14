@@ -13,7 +13,7 @@ from backend.db.models import Game
 from backend.db.models import PublishedReview
 from backend.db.models import StrategyKnowledgeDoc
 from backend.db.models import TrackCPostGameJob
-from backend.db.persist import trace_gaps
+from backend.infrastructure.persistence.reviews import trace_gaps
 
 CURRENT_VERSION = "per-step-v2"
 

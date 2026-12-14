@@ -70,6 +70,24 @@ class MatchFeedRepository:
             row = db.query(Game.status).filter(Game.id == match_id).first()
             return str(row[0]) if row else None
 
+    def checkpoint_summary(self, match_id: str) -> dict | None:
+        from backend.db.models import MatchCheckpoint
+
+        with SessionLocal() as db:
+            row = (
+                db.query(
+                    MatchCheckpoint.game_id,
+                    MatchCheckpoint.seq,
+                    MatchCheckpoint.day,
+                    MatchCheckpoint.phase,
+                    MatchCheckpoint.status,
+                    MatchCheckpoint.updated_at,
+                )
+                .filter_by(game_id=match_id)
+                .first()
+            )
+            return dict(row._mapping) if row else None
+
     def latest_snapshot(self, match_id: str, *, moderator: bool = False) -> dict[str, Any] | None:
         with SessionLocal() as db:
             row = (

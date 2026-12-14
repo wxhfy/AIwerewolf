@@ -1,11 +1,11 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.app import _rooms
 from backend.app import app
 from backend.application.analysis.service import PostGameAnalysisService
 from backend.application.matches.executor import MatchExecutor
 from backend.application.matches.repository import MatchJobRepository
+from backend.application.matches.rooms import catalog as _rooms
 from backend.db.database import SessionLocal
 from backend.db.database import init_db
 from backend.db.models import DecisionEvaluation
@@ -440,7 +440,9 @@ def test_prepared_match_can_start_after_api_memory_is_lost() -> None:
     assert prepared.status_code == 200
     match_id = prepared.json()["id"]
 
-    _rooms.active_games.clear()
+    from backend.protocols import RoomManager
+
+    assert RoomManager().get_room(room["id"]).current_game_id == match_id
 
     restored_room = client.get(f"/api/rooms/{room['id']}")
     assert restored_room.status_code == 200
@@ -523,7 +525,7 @@ def test_replay_json_download_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
             "decisions": [],
         }
 
-    monkeypatch.setattr("backend.db.persist.get_replay", fake_get_replay)
+    monkeypatch.setattr("backend.infrastructure.persistence.history.get_replay", fake_get_replay)
     client = TestClient(app)
 
     response = client.get("/api/replay/game-1.json?show_private=true")
@@ -536,7 +538,10 @@ def test_replay_json_download_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_replay_json_inline_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("backend.db.persist.get_replay", lambda game_id, show_private=False: {"game_id": game_id})
+    monkeypatch.setattr(
+        "backend.infrastructure.persistence.history.get_replay",
+        lambda game_id, show_private=False: {"game_id": game_id},
+    )
     client = TestClient(app)
 
     response = client.get("/api/replay/game-2.json?download=false")

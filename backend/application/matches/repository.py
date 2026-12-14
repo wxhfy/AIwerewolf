@@ -16,7 +16,6 @@ from backend.core.retry import retry_delay
 from backend.db.database import SessionLocal
 from backend.db.models import Game
 from backend.db.models import GameRoom
-from backend.db.models import GameSnapshot
 from backend.db.models import MatchCheckpoint
 from backend.db.models import MatchJob
 
@@ -176,34 +175,6 @@ class MatchJobRepository:
             mark_alive()
             return str(row.control_state)
 
-    def complete(self, job_id: str, worker_id: str) -> None:
-        with SessionLocal.begin() as db:
-            row = db.query(MatchJob).filter(MatchJob.id == job_id, MatchJob.worker_id == worker_id).first()
-            if row is None:
-                raise RuntimeError(f"Worker {worker_id} no longer owns job {job_id}")
-            row.status = "completed"
-            row.control_state = "completed"
-            row.finished_at = _now()
-            row.lease_expires_at = None
-            row.last_error = ""
-            room = db.query(GameRoom).filter(GameRoom.id == row.room_id).first()
-            if room is not None:
-                history = list(room.game_history or [])
-                if row.game_id not in history:
-                    history.append(row.game_id)
-                room.game_history = history
-                room.current_game_id = row.game_id
-                room.status = "completed"
-                room.updated_at = _now().timestamp()
-                snapshot = (
-                    db.query(GameSnapshot)
-                    .filter(GameSnapshot.game_id == row.game_id)
-                    .order_by(GameSnapshot.seq.desc())
-                    .first()
-                )
-                if snapshot is not None:
-                    room.latest_snapshot = snapshot.truth_state
-
     def fail(self, job_id: str, worker_id: str, error: str, *, retryable: bool = True) -> None:
         with SessionLocal.begin() as db:
             row = (
@@ -242,14 +213,18 @@ class MatchJobRepository:
             row = db.query(MatchJob).filter(MatchJob.game_id == game_id).with_for_update().first()
             if row is None:
                 raise KeyError(game_id)
-            if row.status in {"completed", "failed"}:
-                raise RuntimeError(f"Match is already {row.status}")
-            row.control_state = state
-            room = db.get(GameRoom, row.room_id)
-            if room and room.current_game_id == game_id:
-                room.status = state
-                room.updated_at = _now().timestamp()
-            return self._to_dict(row)
+            return self.apply_control(db, row, state)
+
+    @classmethod
+    def apply_control(cls, db, row, state):
+        if row.status in {"completed", "failed"}:
+            raise RuntimeError(f"Match is already {row.status}")
+        row.control_state = state
+        room = db.get(GameRoom, row.room_id)
+        if room and room.current_game_id == row.game_id:
+            room.status = state if state == "paused" else row.status
+            room.updated_at = _now().timestamp()
+        return cls._to_dict(row)
 
     def get_by_game_id(self, game_id: str) -> dict[str, Any] | None:
         with SessionLocal() as db:

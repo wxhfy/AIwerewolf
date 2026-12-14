@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+from fastapi import APIRouter
+from fastapi import HTTPException
+from fastapi.responses import HTMLResponse
+from fastapi.responses import Response
+
+router = APIRouter(tags=["reviews"])
+
+
+@router.get("/api/games/{game_id}/reviews")
+def game_reviews(game_id: str):
+    """Reviewer-agent generated post-game reports (Track B)."""
+    from backend.infrastructure.persistence.history import get_review_reports
+
+    payload = get_review_reports(game_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="Review not found")
+    return payload
+
+
+@router.get("/api/games/{game_id}/reviews/status")
+def game_review_status(game_id: str):
+    """Lightweight readiness probe for post-game review artifacts.
+
+    This endpoint intentionally returns 200 while a review is still being
+    generated, so the frontend can poll without creating browser 404 noise.
+    """
+    from backend.infrastructure.persistence.history import get_review_reports
+
+    payload = get_review_reports(game_id) or {}
+    has_html = bool(payload.get("html_report"))
+    has_markdown = bool(str(payload.get("markdown") or "").strip())
+    return {
+        "game_id": game_id,
+        "status": "ready" if has_html or has_markdown else "pending",
+        "hasHtml": has_html,
+        "hasMarkdown": has_markdown,
+        "publishAllowed": bool(payload.get("publish_allowed")),
+        "grade": payload.get("grade"),
+        "score": payload.get("score"),
+        "publishedAt": payload.get("published_at"),
+    }
+
+
+@router.get("/api/games/{game_id}/reviews/html", response_class=HTMLResponse)
+def game_review_html(game_id: str):
+    from backend.infrastructure.persistence.history import get_review_html
+
+    payload = get_review_html(game_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="HTML review not found")
+    # The frontend embeds this read-only report through its same-origin API proxy.
+    return HTMLResponse(payload, headers={"X-Frame-Options": "SAMEORIGIN"})
+
+
+@router.get("/api/games/{game_id}/reviews.md")
+def game_review_markdown(game_id: str, download: bool = True):
+    """Return the post-game review as raw markdown.
+
+    Frontends embed the prettified HTML via /reviews/html; this endpoint is
+    the "下载 MD" button next to it. `download=true` (default) sets the
+    Content-Disposition attachment header so browsers save it as a file
+    named `review-<game_id>.md`. Pass `?download=false` to inline.
+    """
+    from backend.infrastructure.persistence.history import get_review_markdown
+
+    payload = get_review_markdown(game_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="Markdown review not found")
+    headers = {}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="review-{game_id}.md"'
+    return Response(content=payload, media_type="text/markdown; charset=utf-8", headers=headers)
+
+
+# ---------------------------------------------------------------------------
+# Track C reserved endpoints — agent versions + self-evolution chain
+# ---------------------------------------------------------------------------

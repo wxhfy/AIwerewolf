@@ -407,8 +407,8 @@ def store_lessons_to_db(
     import logging
 
     from backend.db.database import SessionLocal
-    from backend.db.persist import StrategyKnowledgeDocData
-    from backend.db.persist import _upsert_strategy_knowledge_rows
+    from backend.eval.evolution import StrategyKnowledgeDoc as StrategyKnowledgeDocData
+    from backend.infrastructure.persistence.knowledge import _upsert_strategy_knowledge_rows
 
     logger = logging.getLogger(__name__)
 

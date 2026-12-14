@@ -8,9 +8,9 @@ import threading
 from backend.application.analysis.service import PostGameAnalysisService
 from backend.core.config import validate_production_configuration
 from backend.db.database import init_db
-from backend.db.persist import dispatch_match_analysis_outbox
-from backend.db.persist import list_recoverable_track_c_post_game_jobs
-from backend.db.persist import reconcile_finished_match_analysis
+from backend.infrastructure.persistence.analysis_jobs import list_recoverable_track_c_post_game_jobs
+from backend.infrastructure.persistence.completion import dispatch_match_analysis_outbox
+from backend.infrastructure.persistence.completion import reconcile_finished_match_analysis
 from backend.workers.polling import run_loop
 
 logger = logging.getLogger(__name__)

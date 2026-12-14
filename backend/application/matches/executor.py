@@ -12,20 +12,20 @@ from backend.application.matches.repository import MatchJobRepository
 from backend.application.matches.spec import MatchExecutionSpec
 from backend.core.telemetry import emit
 from backend.db.database import init_db
-from backend.db.persist import checkpoint_decisions
-from backend.db.persist import complete_match_transaction
-from backend.db.persist import get_match_checkpoint
-from backend.db.persist import recovery_decisions
-from backend.db.persist import save_decisions_batch
-from backend.db.persist import save_event
-from backend.db.persist import save_game_start
-from backend.db.persist import save_snapshot_and_checkpoint
 from backend.engine.game import WerewolfGame
 from backend.engine.models import ActionType
 from backend.engine.models import Decision
 from backend.engine.models import GameState
 from backend.engine.models import Player
 from backend.infrastructure.messaging.match_notifications import match_notifications
+from backend.infrastructure.persistence.completion import complete_match_transaction
+from backend.infrastructure.persistence.match_state import checkpoint_decisions
+from backend.infrastructure.persistence.match_state import get_match_checkpoint
+from backend.infrastructure.persistence.match_state import recovery_decisions
+from backend.infrastructure.persistence.match_state import save_decisions_batch
+from backend.infrastructure.persistence.match_state import save_event
+from backend.infrastructure.persistence.match_state import save_game_start
+from backend.infrastructure.persistence.match_state import save_snapshot_and_checkpoint
 
 logger = logging.getLogger(__name__)
 
