@@ -1,23 +1,31 @@
 # 月隐村文档导航
 
-| 想做的事 | 从哪里开始 | 如何确认 |
+第一次来可以[直接入座](https://wxhfy.github.io/AIwerewolf/)，也可以先看[两局实机选段](https://wxhfy.github.io/AIwerewolf/demo/)。本页按当前代码组织，线上版本以 [Actions](https://github.com/wxhfy/AIwerewolf/actions) 中最近一次成功的 Pages 部署为准。
+
+## 先选运行环境
+
+| 想验证什么 | 入口 | 能看到的结果 |
 | --- | --- | --- |
-| 入座或旁观 | [项目首页](../README.md) · [快速桌](game/quick-table.md) | 走到第一夜，记下一条线索后刷新 |
-| 理解设计 | [产品说明](game/prd.md) · [验收矩阵](game/REQUIREMENTS.md) | 分别用玩家、观众和另一访客观察同一局 |
-| 本机跑通模型房 | [部署指南](../DEPLOY.md) | 先完成无密钥演练，再选择真实供应商 |
-| 改前后端 | [架构](architecture/README.md) · [交互图](architecture/system-architecture.html) · [接口与状态](architecture/BACKEND_SKELETON.md) | 从页面动作找到对应的确认点和测试 |
-| 检查 Agent | [决策与学习](architecture/track-b-c.md) · [记忆](agents/COGNITIVE_MEMORY.md) · [Harness](agents/AGENT_HARNESS_V2.md) | 区分当时可见信息、最终执行动作、报告审批和策略来源 |
-| 故障定位 | [运维手册](architecture/operations.md) | 查对局 ID、队列、租约、重试与投递 |
-| 合并与交付 | [CI/CD](CI_CD.md) · [协作边界](architecture/COLLABORATION.md) · [更新记录](../CHANGELOG.md) | 对应 SHA 的验收、镜像 ID 和部署结果分开查看 |
+| 玩、看、断网续局 | [Pages](CI_CD.md#在线单机版) | 本地策略和本机存档。七人选段展示的是已录制对局的历史评分 |
+| 无密钥跑完后台 | [Codespaces](../DEPLOY.md#github-codespaces) | 私有环境内新建模拟模型局，终局和报告可核对同一席位 |
+| 演练故障和观测消息 | [本机容器](../DEPLOY.md#无密钥演练) | 多进程、数据库、Redis、Kafka、Grafana |
+| 评估真实模型 | [自托管配置](../DEPLOY.md#基础栈与真实模型) | 另配推理服务。逐局检查调用、执行证据、评分覆盖和学习资格 |
 
-## 按目录查找
+## 各模块的现行说明
 
-- [game](game/) 汇总玩法、产品约定与验收矩阵。
-- [architecture](architecture/) 保留系统边界、接口、恢复流程和 Track B/C 实现。
-- [agents](agents/) 汇总模型、角色记忆、策略和兼容性设计。
-- [archive](archive/) 保留早期规划和实验记录。当前上线步骤以 [CI/CD](CI_CD.md) 为准。
-- [脚本目录](../scripts/README.md) 区分常用命令和离线研究。早期 Track B 报告需本地生成，未随源码发布。
+| 模块 | 从这里读 | 要核对的问题 |
+| --- | --- | --- |
+| 玩法与角色 | [玩家指南](game/quick-table.md) · [角色扩展](../backend/engine/roles/README.md) | 哪些角色能抽到，谁能看到夜间行动 |
+| 前端与产品 | [产品范围](game/prd.md) · [验收矩阵](game/REQUIREMENTS.md) | 横排牌桌、窄屏、昼夜、暂停、回看、断线和不同访客 |
+| 服务端 | [系统架构](architecture/README.md) · [接口和持久化](architecture/BACKEND_SKELETON.md) | 命令何时生效，状态归谁，事件从哪里续传 |
+| Agent | [运行流程](agents/AGENT_HARNESS_V2.md) · [记忆](agents/COGNITIVE_MEMORY.md) · [角色策略](agents/WEREWOLF_STRATEGY.md) | 模型当时能看见什么，如何得到合法动作 |
+| 模型接入 | [模型适配](agents/MODEL_NEUTRAL_AGENT.md) · [兼容性验证](agents/MODEL_COMPATIBILITY_EVAL.md) | 客户端能力、时限与真实调用证据 |
+| 评分与学习 | [Track B/C](architecture/track-b-c.md) | 区分席位分、决策分、报告质量、候选经验与实际采用 |
+| 运维 | [部署手册](../DEPLOY.md) · [故障处理](architecture/operations.md) · [脚本目录](../scripts/README.md) | 如何识别超时、旧版本、重试、接管和投递失败 |
+| 协作与交付 | [协作分工](architecture/COLLABORATION.md) · [CI/CD](CI_CD.md) · [变更记录](../CHANGELOG.md) | 核对测试范围、镜像和对应提交的发布状态 |
 
-## 研究与历史材料
+[交互架构图](architecture/system-architecture.html)可下载后在浏览器中打开。GitHub 文件页只展示源码。
 
-[模型中立设计](agents/MODEL_NEUTRAL_AGENT.md)、[策略笔记](agents/WEREWOLF_STRATEGY.md)、[模型兼容评测](agents/MODEL_COMPATIBILITY_EVAL.md)记录各自专题。[早期系统设计](archive/SYSTEM_AND_AGENT_DESIGN.md)、[生产规划](archive/PRODUCTION_PLAN.md)、[工程基线](archive/上线工程基线.md)、[模型验收目标](archive/ENGINEERING_GATES.md)、[2026 年 9 月模型验证](archive/MODEL_VALIDATION_2026-09-20.md)、[GLM 验证记录](archive/MODEL_VALIDATION_GLM.md)保留原始背景。涉及当前实现或测试状态，以本版代码、上述操作手册和对应运行记录为准。
+## 更新约定
+
+修改行为时，在上表对应的说明里更新事实、限制和验证方法。其他页面只保留简述和链接。版本变化记入变更记录，旧实验与已退出使用的方案放入[历史索引](archive/README.md)。在仓库根目录运行 `python -m scripts.check_docs` 检查相对链接、标题锚点和归档标识。命令是否可用、运行结果是否符合预期仍需相应环境实测。

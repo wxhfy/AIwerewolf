@@ -1,13 +1,16 @@
 # 对局服务运维手册
 
-首次启动按[部署指南](../../DEPLOY.md)操作。下文的 `moonlab` 指该指南中的隔离演练函数。除特别注明，命令仅用于本机测试。不要在正在使用的环境注入故障。
+首次启动按[无密钥演练](../../DEPLOY.md#无密钥演练)操作。下文的 `moonlab` 指该指南中的隔离演练函数。每个新终端都需先定义该函数，在仓库根目录执行。基础服务、模拟模型与监控覆盖文件的顺序和项目名须保持一致。除特别注明，命令仅用于本机测试。不要在正在使用的环境注入故障。
+
+**先区分存档位置。** Pages 单机版不经过本手册中的 API 或 Worker。离线资源未就绪时先联网加载，检查是否沿用原浏览器配置和站点路径，避免清除 IndexedDB。出现旧界面时先关闭旧版标签页，再重新访问以完成资源切换。详见[静态站更新](../CI_CD.md#在线单机版)。
 
 ## 先判断故障范围
 
 | 现象 | 首先检查 | 下一步 |
 | --- | --- | --- |
 | 页面打不开、API 502 | Nginx、前端、后端的健康状态 | 查 `migrate` 退出码、后端就绪检查与 PostgreSQL |
-| 页面能开，房间或报告 404 | 使用原浏览器和相同主机名，确认 `/api/v1/me` 的用户没有变化 | 检查房间与对局归属。拿到对局 ID 本身不能获得访问权 |
+| 页面能开，模型房或报告 404 | 使用原浏览器和相同主机名，确认 `/api/v1/me` 的用户没有变化 | 检查房间与对局归属。拿到对局 ID 本身不能获得访问权 |
+| 自托管快速桌 404 或 409 | 核对 `table_browser`、认证主体和牌桌版本 | 404 先恢复原浏览器上下文。409 重新读取投影，若为 `table_version` 则保留旧局，返回大厅另开一桌 |
 | 模型桌长时间不推进 | `match_jobs` 的状态、暂停标志、租约、重试时间 | 查 Match Worker、数据库、模型超时和供应商额度 |
 | 已结束，报告未就绪 | `track_c_post_game_jobs` 和 `/api/v1/matches/{id}/analysis` | 分开看计算失败、报告未通过和学习被阻止 |
 | 计数不一致、SSE 迟缓 | Redis、限流策略和每个 API 的连接数 | 确认游标、访客身份、反向代理缓冲与本机降级 |
@@ -57,6 +60,25 @@ SELECT status, COUNT(*), MIN(created_at)
 FROM match_jobs GROUP BY status;
 ```
 
+### 排查投票等待
+
+先确认 `match_jobs` 为运行中且没有暂停。投票期间引擎等所有席位返回后才按座位顺序确认，短时间没有新快照可能属于正常等待。以下查询统计已提交的请求，按日和阶段汇总。同一天发生平票重投时会合并多个轮次。
+
+```sql
+SELECT a.day, a.phase, COUNT(DISTINCT a.request_id) AS requests,
+       MAX(e.timestamp_ms) - MIN(e.timestamp_ms) AS start_span_ms,
+       COUNT(DISTINCT CASE WHEN CAST(a.metadata AS TEXT) LIKE '%ReadTimeout%'
+                           THEN a.request_id END) AS read_timeouts
+FROM agent_decisions a LEFT JOIN agent_harness_events e
+  ON e.game_id=a.game_id AND e.request_id=a.request_id AND e.event_type='run.started'
+WHERE a.game_id=:'mid' AND a.phase IN ('DAY_VOTE','DAY_BADGE_ELECTION')
+GROUP BY a.day, a.phase ORDER BY a.day, a.phase;
+```
+
+`start_span_ms` 是首末请求启动时间差，缺少启动事件时可能为空。它无法反映单次推理耗时。`read_timeouts` 只计入元数据出现该错误名的请求。尚未落库的在途调用和其他超时类型不在此数中。结合 Worker 日志、模型服务槽位和实际等待时间定位。
+
+2026-12-15 本机双槽模型单局复查中，警长选举 3 个请求的启动跨度为 51,946 毫秒，放逐投票 6 个请求为 124,087 毫秒，两组已确认记录均未发现 `ReadTimeout`。当时单 Worker 并发为 2，单席预算为 150,000 毫秒。该样本只用于说明如何解读批次等待，不代表默认配置或稳定吞吐量。
+
 ### 查被隔离的赛后消息
 
 分析 Worker 分派 `match.analysis.requested` 前会核实原局已经结束。源记录不存在或未完局时，该消息单独记为 `failed`，保留 ID 和尝试次数，日志事件为 `analysis.dispatch_failed`。同批正常对局照常处理。以下 SQL 只读内部消息，不包括 Kafka 生命周期事件。
@@ -78,11 +100,13 @@ ORDER BY e.created_at LIMIT 50;
 | 对局 | `MATCH_WORKER_POLL_SECONDS=1`，`MATCH_MAX_ATTEMPTS=3` | 领取次数含首次。存在检查点、有剩余次数且错误可重试才重新排队。Worker 将 ValueError 视为不可重试 |
 | 租约 | `MATCH_LEASE_SECONDS=600`，`MATCH_LEASE_RECOVERY_SECONDS=30` | 进度和有界慢决策续租。过期或缺少租约时，旧 Worker 返回的失败也不能覆盖对局。由空闲 Worker 扫描接管。演练覆盖为 15 秒和 2 秒 |
 | 赛后 | 轮询 2 秒，每批最多 5 个，`ANALYSIS_JOB_STALE_SECONDS=900`，默认最多 3 次 | 定期刷新领取时间。令牌变更后旧执行者不能写入。状态重建失败直接失败 |
-| 模型 | `LLM_TIMEOUT_SECONDS=30`，`LLM_MAX_RETRIES=1` | 模型端重试和整局重新领取分别计数。调高前先核对供应商配额及单次决策时限 |
+| 模型 | `LLM_TIMEOUT_SECONDS=30`，`LLM_MAX_RETRIES=1`，`AGENT_DECISION_DEADLINE_MS=30000` | HTTP 等待和重试受单席剩余决策时间约束。模型端重试和整局重新领取分别计数 |
 | 数据库轮询 | 连接或连接池异常时退避上限 30 秒 | 恢复连接后继续轮询，轮询失败本身不消耗任务次数 |
 | 业务重试及 Relay | 指数退避并加随机抖动，上限 300 秒 | 对局和分析查看 `retry_at`，Kafka 查看 `available_at`。Relay 没有自动转死信的次数上限 |
 
 入队记录缺少角色或座位列表格式错误时，Worker 只将该局判为失败，保留原始记录，后续对局继续领取。排查时先检查写入版本和备份完整性，不要重新随机分配角色。
+
+警长竞选和放逐投票先固定各席视角，再按模型服务地址分批调度。同一批内，等待执行的席位尚未启动决策计时。全部返回后按座位顺序记录，其他玩家无法提前看到选票。整批可能超过单席时限，期间每席完成都向续租线程报告进度。连续超过单席时限未进展时，后台停止续租。恢复时重放已落库的票，仅对缺少记录的席位重新请求模型。
 
 暂停中的对局先通过原页面恢复。已失败且耗尽次数的对局，保留记录定位原因，修复后新开一局。不要直接修改租约、清空动作或覆盖检查点。需重做赛后分析时，由原用户向 `POST /api/v1/matches/{id}/analysis/retry` 发起请求，返回 202 后轮询分析接口。正在执行或对局尚未结束会返回 409，已在排队则保持原计划。已完成任务再次提交会重新排队，应避免反复执行。
 
@@ -105,6 +129,7 @@ moonlab exec redis redis-cli ping
 - Redis 正常时共享窗口。失联时每个 API 按本机记录限流，恢复后在当前窗口保留已知计数下界，无法保证故障期间全局上限。实例时钟要同步。多个容器共用出口可能落入同一 IP 配额。遇到 429 查看响应的 `policy` 与 `Retry-After`，先约束调用方再评估扩容。
 - `MAX_LIVE_STREAMS=128` 限制每个 API 进程的在途直播连接。接口请求体按 Content-Length 默认限制 2 MiB，Nginx 另有限制 10 MiB。API 仅在内部网络信任代理转发，新增入口应由可信网关重写来源地址，不直接发布后端端口。
 - 每个 API、对局 Worker 和分析 Worker 的连接池默认 4+2，Relay 为 2+0。各两个副本时池上限合计 40，另给迁移、管理与其他应用留余量。增加副本前同时检查 PostgreSQL 连接预算、模型并发、排队时间及限流。多个 Worker 可分担不同对局，同一局仍由一个持有者推进。
+- `LLM_MAX_CONCURRENT_REQUESTS` 按进程、模型服务地址限并发。留空时 `open.bigmodel.cn` 为 1，`weapi.pw` 为 2，其余为 4。设为 0 关闭限制。单个 Worker 独占双槽推理服务时设为 2。两个 Worker 共享双槽且无其他调用方时，每个设为 1。跨进程不会自动共享额度，其他任务占用同一服务时，仍可能在模型端排队超时。
 
 ## Grafana 与告警
 
@@ -130,6 +155,7 @@ moonlab exec redis redis-cli ping
 第二个终端进入同一仓库，复制同一个 `moonlab` 函数，执行以下命令。保持相同的项目名和卷，切勿使用 `down -v`。
 
 ```bash
+moonlab ps -a
 moonlab down && moonlab up -d --wait --wait-timeout 300 --scale backend=2 \
   --scale match-worker=2 --scale analysis-worker=2 --scale kafka-relay=2
 moonlab ps -a

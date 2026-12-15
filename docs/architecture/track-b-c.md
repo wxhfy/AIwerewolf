@@ -1,131 +1,131 @@
-# Track B 与 Track C 算法改动及离线复验
+# Track B 复盘评分与 Track C 跨局建议
 
-2026 年 12 月 14 日在工作副本完成。原始三局通过只读 SQLite 连接加载。对比过程只在内存中重算，没有改动历史评分或预览库，未调用外部模型。
-
-## 第一轮 · 复盘与评分对齐
-
-- 复盘报告和决策评分共用决策与事件匹配逻辑。按天数、阶段、行动者、动作分组，按事件序号消费，核对目标或发言原文。玩家当时已见的旧票不能重复匹配。首轮、PK、警徽选举和传警徽分别处理，1.5 票只读已执行的投票事件。猎人技能按实际目标阵营评分，跳过动作单独留痕。
-- 公开嫌疑图使用放逐目标收到的公开票压，排除了隐藏阵营和警徽选举。相同公开记录下交换隐藏身份，不会改变该图。该数值是启发式压力指标，不代表狼人概率。
-- 复盘和逐步评分共用发言提取。显示名、中文席号、阿拉伯数字和全角席号都能映射到同一个玩家。否定、第三方投票与角色提及不直接认定为指控或自报。发言引用票型时，只把此前可见且投票人、目标均吻合的记录作为证据。发言推理分不再按字数奖励。
-- 前三轮评分以 per-step-v3 记录，既有历史版本保留。评分的事件引用在审核数据内可追踪。模型评审只拿该玩家的可见记录、座号、名称与 ID 对照表。超长上下文按整条记录裁剪，避免截断 JSON。
-
-## 第二轮 · 过滤跨局学习样本
-
-- 策略覆写、兜底、安全降级、发言改写、重复修复、明确标为非模型、无效决策及无法核实执行事件的步骤保留评分记录，通过 learning_block_reason 排除出 advice-v2。高影响步骤若评审票同时达到亮点和失误阈值，或无法得到有效合议，也不会作为策略经验回流。
-- 同局同角色、同阶段、同实验的同一建议只提供一份支持。先取质量更高的样本，再用步骤 ID 确定性处理并列。仍采用既有建议白名单，未将玩家自由发言、原始私有内容或来源标识拼入下一局提示。
-- 召回要求至少两局独立来源，并且所有来源都有已批准、可发布的报告和已完成且学习通过的分析任务。任务缺失、运行中、失败或被阻止均不可召回。职业、阶段和技能必须匹配，传警徽不会作为放逐建议使用。
-- 这里的学习指策略经验召回。模型权重、历史旧策略和单独的赛后反思文档未重新训练或重写。
-
-## 第三轮 · 同样本重放与跨局验证
-
-| 三局合计 | 对照结果 |
-| --- | --- |
-| 规则评分与报告的决策 ID 和总分一致 | 131 / 131 |
-| 逐步评分关联已执行事件 | 51 / 51 张票、54 / 54 条发言、21 / 21 次技能 |
-| 其他步骤 | 4 次跳过、1 次传警徽 |
-| 正确识别警长加权票 | 0 / 5 → 5 / 5，每张票的规则总分增加 0.045 |
-| 发言中能定位明确指控或支持目标 | 0 / 54 → 4 / 54 |
-| 触发身份自报规则的发言 | 8 / 54 → 0 / 54 |
-| 干预样本进入策略抽取 | 0 / 13，含 6 次策略覆写、1 次兜底、4 次改写、2 次重复修复 |
-| 进入抽取前可用的步骤 | 113 / 131，后续仍需质量、审批和独立来源检查 |
-
-三局中每局分别有 46、35、50 条决策。发言规则偏保守，命中数变动不等于人工标注准确率提升。重放验证工程一致性和证据链，不能据此断言模型胜率提升。独立 SQLite 用例另行覆盖了两局持久化、同局重试不重复计数、晋升、任务完成前不可用、下一局按角色召回，以及任一来源转为失败后停止召回。跨局提示未包含源事件正文、玩家 ID 或来源局号。
-
-### 方案依据
-
-- [Werewolf Arena](https://arxiv.org/abs/2407.13943) 提供多轮博弈评估背景。这次将当时可见的推理输入与终局身份校验分开。
-- [Judging LLM-as-a-Judge](https://arxiv.org/abs/2306.05685) 讨论评审偏差。这次对评审分歧与字数奖励分别处理，未经人工一致性校准。
-- [Exploring Large Language Models for Communication Games](https://arxiv.org/abs/2309.04658) 与 [Reflexion](https://arxiv.org/abs/2303.11366) 提供经验检索与反思思路。两局来源门槛和角色白名单属于本项目实现选择。
-
-### 可复现测试
-
-在仓库独立测试环境执行以下命令，测试默认使用临时 SQLite、fake 模型和本地检索。
-
-```bash
-unset AIWEREWOLF_SQLITE_PATH
-python -m pytest tests/test_decision_evidence.py tests/test_track_b*.py tests/test_track_c*.py tests/test_per_step_scorer_coverage.py tests/test_review_metrics.py tests/test_api.py::test_post_game_analysis_is_async_persisted_and_idempotent --tb=short -rs
-```
-
-本轮共 245 项通过，113 项跳过，62 条警告，用时 46.72 秒。跳过项涉及未附带的数据集、训练产物、人工标注或可选依赖，例如 langgraph。警告含未训练模型的回退与 SQLite 时间适配器弃用。新增 25 个决策证据测试均通过。算法改动文件通过 Ruff 检查与格式校验。
-
-## 第四轮 · 发言原文、票型引用与学习资格
-
-评分版本 `per-step-v4` 保留历史记录。每个动作在复盘里只有一条决策分。可以按下面三步检查这条分数是否有依据。
-
-1. **确认说了什么。** 引擎会清理发言草稿并拆分段落。评分按玩家、日期、阶段、段号、段数、事件顺序及清理后的逐段文本核对，`evidence_event_ids` 可以包含多条消息。只有公开发出的内容会进入发言评分。缺段、乱序、非公开或文本不符的发言标记为 `unmatched_speech`，不参与学习，不拿下一条发言补缺。
-2. **确认当时看到了什么。** 核对决策所属玩家，逐条比对可见票型与已执行的公开事件，包括事件 ID、序号、日期、阶段、投票双方、票权、警徽及 PK 标记。无法核实的视角记录在 `view_error`，不送模型评分，也不进入下一局建议。核验只检查已提供的记录，无法证明当时没有遗漏其他信息。
-3. **确认引用是否成立。** 选举、放逐分开，只有明确提及警徽、竞选等语境才引用选举票。“昨天”限定上一天，“上轮”按最近的实际轮次区分首轮和 PK。支持证据记在 `grounded_event_ids`。若带明确时间的肯定陈述与已知票型相冲突，`conflicting_event_ids` 指向可核实的反例，`vote_record_conflict` 阻止该步回流。提问、假设或缺记录时保留不确定性。旧版按“狼队”“队友”“一定”等词打风险标签，现在普通讨论和语气词不会单独触发。风险标签仍属规则提示，不能证明玩家动机。
-
-投票理由重复到 200 字以上、附加任意数字座号均不再额外加分。仅由事件标记的兜底、改写、发言违规，以及真人、明确标为非模型的动作和非法票权，都不作为模型自主决策回流。审核前样本数与后续被实际使用的建议数分开统计。
-
-### 同一批三局只读重算
-
-| 指标 | per-step-v3 | per-step-v4 |
-| --- | ---: | ---: |
-| 规则总分与报告一致 | 131 / 131 | 131 / 131 |
-| 1.5 倍票权匹配 | 5 / 5 | 5 / 5 |
-| 达到 0.75 分的投票 | 8 | 7 |
-| 无明确选举语境但引用警徽票加分的发言 | 2 | 0 |
-| 仅含“狼队”或“队友”而触发泄密风险 | 2 | 0 |
-| 已识别干预样本被排除 | 13 / 13 | 13 / 13 |
-| 审核前可供抽取步骤 | 113 | 113 |
-
-当前 CLI 在 `rule_replay` 中报告 `observed_public_ballots` 共 864 次、`unverified_views` 为 0。前者统计不同决策视角对票型的重复观测，独立公开票仍为 51 张。54 条发言和 21 次技能全部匹配。三局没有多段发言，也没有明确的时间限定票型冲突。多段发言、错票引用、视角错配等边界使用引擎生成的独立测试验证。未调用外部模型、未改写历史库，无法据此判断胜率或人工标注准确率。
-
-### 可复验的反例
-
-同一张首日普通票，短理由得分 0.748。旧规则仅重复同一短句就能升至 0.810，越过亮点门槛。新规则两者均为 0.748。另一个测试让一位玩家先做两段发言，再做一次单段发言，旧版首轮失配且下一轮错位，新版分别关联两条和一条公开消息。两批专项测试在修复前分别有 10 项和 8 项失败，修复后通过。
-
-```bash
-unset AIWEREWOLF_SQLITE_PATH
-python -m pytest tests/test_track_b*.py tests/test_track_c*.py tests/test_audit_decisions.py tests/test_decision_evidence.py tests/test_per_step_scorer_coverage.py tests/test_review_display.py tests/test_review_metrics.py tests/test_api.py::test_post_game_analysis_is_async_persisted_and_idempotent tests/test_engine.py::test_emit_speech_sanitizes_internal_planning_and_preserves_segments --tb=short -rs
-python -m pytest tests/test_architecture.py tests/test_visibility_final_agent_input.py --tb=short
-```
-
-2026 年 12 月 14 日第一组 279 项通过，113 项跳过，62 条警告。跳过项涉及训练产物、外部数据、人工标注和可选依赖，警告包含未训练模型回退和 SQLite 时间适配器弃用。架构及视角隔离另有 12 项通过。算法改动文件通过 Ruff 检查与格式校验。
-
-### 首次领取与报告解读
-
-[召回实现](../../backend/application/matches/recall.py)先筛选已启用且质量分至少为 0.75 的 advice-v2 脱敏条目，只取当前角色范围内质量最高的 128 条。候选不得来自本局，不得包含当前局私有信息、实验专属或人格专属记录。再核实每一条来源的审核、任务状态、学习标记、适用角色和阶段。首次领取固定建议，接管时复用。来源失效影响之后新建的快照，不能解释成正在运行的局已撤回。
-
-在复盘页面先看「记录核对」。执行与落库不一致会阻止学习。再看版本和评分层级，同一决策只统计最新记录。旧版任务可能已经完成，缺少新版学习审核时显示「旧局未核验」。报告的可读性、学习资格、是否实际引用是三件独立的事。若要比较新旧策略质量，还需固定种子与席位、分角色比较，保留独立人工标注集并报告不确定性。可参考[评测实践](https://platform.openai.com/docs/guides/evaluation-best-practices)。
-
-## 离线验收工具
-
-在仓库根目录运行，替换数据库路径和已结束的对局 ID。多个 ID 可以一起传入，也可以重复使用 `--match-id`。同一局只计一次。
-
-```bash
-python -m scripts.audit_decisions --sqlite /path/to/local.sqlite --match-id MATCH_A MATCH_B MATCH_C
-python scripts/audit_decisions.py --sqlite /path/to/local.sqlite --match-id MATCH_A --match-id MATCH_B
-```
-
-工具使用 SQLite 只读模式、只读连接设置和一致性读事务，读取最终主持人快照、决策、报告状态和任务计数。它不启动服务，不调用外部模型，也不写回评分。标准输出是 JSON 汇总，不包含对局 ID、玩家名、发言、推理、凭证或事件正文。需要现行表结构和包含事件的完整终局快照。
-
-- 退出码 0 表示当前规则重放与报告一致、证据匹配、观察者及可见投票通过核验，且干预样本被排除。该状态只覆盖本次重算。
-- 退出码 1 表示发现差异，可查看 `rule_replay` 的证据覆盖率、报告评分一致数及 `before_review` 的干预样本数。
-- 退出码 2 表示参数、路径、终局数据或数据库结构有误。输入错误不会返回原始数据。
-- 证据覆盖率的分母为该类决策数。没有对应决策时比例为 null。公开投票事件还会独立校验总数、1.5 票事件数、实际票权和影响分。
-
-### 2026 年 12 月 14 日三局实际结果
-
-本机历史三局重放退出码为 0。规则报告对齐 131 / 131 步，公开票 51 / 51，其中加权票 5 / 5，发言 54 / 54，技能 21 / 21。另有 4 次跳过和 1 次传警徽。审核前可供抽取 113 步，识别到的 13 步干预全部排除。
-
-`before_review.eligible_steps` 是按当前规则筛选出的审核前样本数。它仍需经过复盘审批、质量门槛和独立对局来源检查。`recorded_jobs` 只汇总历史任务状态与计数。原三局任务累计记录写入 51 次、晋升 21 次，这些旧记录都没有新版学习通过标记，因此 3 局均归为 unknown_learning。按当前要求没有可核实为已通过学习的来源。现有数据无法确定后续实用次数，`subsequent_uses` 保持 null。旧计数不会被解释成下一局的实际使用次数，也不能据此推断胜率变化。
-
-### 测试
-
-```bash
-python -m pytest tests/test_audit_decisions.py tests/test_decision_evidence.py tests/test_per_step_scorer_coverage.py tests/test_track_c_recall.py tests/test_review_display.py --tb=short
-ruff check scripts/audit_decisions.py tests/test_audit_decisions.py
-ruff format --check scripts/audit_decisions.py tests/test_audit_decisions.py
-```
-
-41 项通过，包含工具自身 7 项。测试覆盖只读前后文件一致、多局去重、特殊路径、异常数据隐私、缺失事件、票权与目标不符、历史任务状态、空分母和报告评分差异。Ruff 检查和格式校验均通过。
+Track B 用已执行的事件解释本局表现。Track C 从符合条件的决策中抽取通用建议，供后续对局参考。模型权重不会因此更新。日常排查先看[终局评分与样本来源](#终局评分与样本来源)，重算历史局用[离线验收工具](#离线验收工具)，比较策略改动另看[离线策略实验](#离线策略实验)。
 
 ## 终局评分与样本来源
 
-服务版在终局页按座位展示「AI1 · 角色名 · 分数」等条目，AI1 表示 1 号 AI 座位。分值来自已落库的 Track B 复盘，和评分榜使用同一个 `adjusted_final_score`。评分未生成时显示进度，不用零分代替。模型房的评分只对本局有权限的访客可见。Pages 的七人选段使用历史固定评分，单机新局没有 Track B 服务。
+服务版模型房的终局席位与评分榜使用同一个复盘字段 `adjusted_final_score`。例如「AI1 · 角色名 · 分数」中的 AI1 指 1 号 AI 座位。终局按座位排列，HTML 复盘榜左侧的 # 表示成绩排名，席位按玩家 ID 与终局名单匹配。缺少席位资料的旧局只显示原有名次和姓名。等待评分时显示进度。单步分的平均值不能替代席位分。模型房只向具备本局访问权限的访客提供相应数据。Pages 七人选段展示固定的历史评分，单机新局没有 Track B 服务。
 
-含模拟模型决策的局照常完成、出规则分和复盘，视图上标明仅供演练。赛后任务会记录 `learning_block_reason=simulated_model`，不会抽取建议、晋升或写入跨局反思；召回也会拒绝由此类历史局支持的建议。判定使用落库决策的提供方，即使之后切换 Worker 配置仍然有效。
+[终局事务](../../backend/infrastructure/persistence/completion.py)确认对局完成并安排赛后工作。[分析服务](../../backend/application/analysis/service.py)领取任务后，从持久化状态重建终局，先保存指标和复盘，再核对记录、计算逐步分，并按条件抽取建议和生成反思。完成对局时，分析任务可能仍为 `pending`。
 
-能完整生成报告只是入门条件。用于质量对比的真模型对局请固定模型及版本、Harness 模式、规则、种子和席位，保存成功率、格式修复率、兜底率、延迟、来源可追溯率和评审等级。先用固定牌局回归，再用未参与版本选择的种子集和独立人工标注比较。报告通过、逐步分收齐、产生可抽取条目和跨局实际召回应分别计数。
+对有权限的模型房查询 `GET /api/v1/matches/{id}/analysis`。逐条结果看 `GET /api/v1/matches/{id}/decision-evaluations`。以下字段来自[分析仓库](../../backend/application/analysis/repository.py)。
+
+| 想确认的事项 | 检查字段 | 解读 |
+| --- | --- | --- |
+| 任务是否完成 | `job.status`、`job.attempts`、`job.retry_at`、`job.last_error` | 失败或等待重试时，可能已有部分产物 |
+| 记录是否一致 | `trace_gaps`、`decision_count` | [记录核对](../../backend/infrastructure/persistence/reviews.py)按请求检查完成事件与决策，女巫双药单独核对两个目标。无跟踪记录的旧局也可能返回 0 |
+| 逐步评分是否齐全 | `evaluated_decision_count`、`evaluation_coverage`、`evaluator_versions`、`scoring_tiers` | 同一决策只统计最新记录。重试按决策和评分版本更新，保留历史版本 |
+| 能否作为学习来源 | `review_status`、`learning_status`、`learning_block_reason` | 已完成但缺少新版学习标记的历史任务为 `unknown`，页面显示「旧局未核验」 |
+| 本局贡献了哪些候选 | `strategy_counts` | 按状态统计关联的知识条目。该值无法说明后续模型是否采用了建议 |
+
+整局允许学习要求 `trace_gaps=0`、复盘 `approved` 且允许发布，并且没有任何一条落库决策的 `provider` 为 `fake`。即使只混入一个模拟席位，整局仍标记 `learning_status=blocked`、`learning_block_reason=simulated_model`，只做规则评分，不抽取建议、不晋升、不生成跨局反思。之后更换 Worker 的模型配置不会改变这局的来源。参见[模拟局异步验收](../../tests/test_api.py)和[历史来源验证](../../tests/test_track_c_recall.py)。
+
+## 决策证据
+
+[复盘规则](../../backend/eval/track_b.py)和[逐步评分输入](../../backend/eval/post_game.py)共用执行证据匹配。先按天、阶段、行动者、动作建立有序队列，跳过当时已见的旧记录，然后核对目标或发言。`evidence_event_ids` 记录真正匹配的执行事件。
+
+| 证据 | 核对方法 | 不一致时 |
+| --- | --- | --- |
+| 投票 | 区分警长选举、放逐首轮和 PK，票权取自公开投票事件。选举只接受 1 票，放逐接受 1 或 1.5 票。传警徽虽然复用了投票动作，单独统计 | `unmatched_vote` 或 `invalid_vote_weight` |
+| 发言 | 按引擎清理并拆段后的文本逐段核对，检查段号、总段数、可见性和连续顺序。一次发言可以关联多条消息 | `unmatched_speech`，不会拿下一次发言补缺 |
+| 夜间行动、猎人技能 | 按行动者、技能类型和实际目标匹配，跳过动作单列 | `unmatched_action` |
+| 玩家当时的视角 | 检查玩家 ID，逐条对照所给公开票的事件 ID、序号、天数、阶段、双方、票权、选举及 PK 标记 | `view_error` 标记未核实的视角，阻止送评及学习。无法据此发现未提供的事件 |
+
+[发言信号](../../backend/eval/speech_signals.py)支持显示名、中文席号、阿拉伯数字和全角席号。否定、转述和单纯提及角色不直接算作指控或自报。只有明确提及竞选或警徽时，投票陈述才使用选举票核对。“昨天”限定上一天，“上轮”按最近的实际轮次区分首轮与 PK。
+
+- `grounded_event_ids` 标明此前可见、投票人与目标均相符的证据。
+- `conflicting_event_ids` 指向明确时间限定下与肯定陈述冲突的记录。`vote_record_conflict` 阻止回流。提问、假设和缺少记录保留不确定性。
+- 公开嫌疑图只看公开放逐票给目标带来的压力。交换隐藏身份不能改变该图。它不能直接解释为狼人概率。
+
+## 评分层级
+
+当前逐步评分版本为 `per-step-v4`。[评分器](../../backend/eval/per_step_scorer.py)先计算规则分，终局身份可用于判断结果。缺少执行证据或票权非法时保留 0.5 的占位分与 0 影响分，排除学习。理由重复、无根据地添加席号不会提高投票推理分。正式分析的逐步分可能经模型评审调整，复盘中的规则分与模型评审后的逐步分不必相同。
+
+| 层级 | 启用条件和处理 |
+| --- | --- |
+| `deterministic`、`deterministic_generic` | 规则评分。通用动作不进入建议抽取 |
+| `light_llm` | 整局允许学习、客户端可用、步骤没有阻断原因且规则标记为需要进一步评审时，尝试单次评审 |
+| `heavy_llm` | 需要评审且 `impact > 0.5` 时尝试[三视角逐步评审](../../backend/eval/llm_judge.py)。三票取中位数，两票取均值，少于两票不形成有效合议 |
+
+逐步模型评审接收行动者当时的可见材料，超长上下文按整条记录裁剪。三种评审角色可以来自同一客户端。`judge_agreement` 记录标准差，数值越小分歧越低。若有效票中同时出现不高于 3 分和不低于 7.5 分的判断，标记 `judge_disagreement`。已尝试合议却未得到有效结果时标记 `panel_unavailable`。这些步骤可查分，不贡献建议。整局评审里的 Critic 与这里的逐步合议分开。
+
+## 跨局建议
+
+服务端当前自动回流的是 `advice-v2`，每个环节的数量要分开统计。
+
+1. **抽取前筛选**。逐步评分保留 `learning_block_reason`。无效、真人、明确非模型、角色规则覆写、兜底、安全降级、发言违规或改写、重复修复、证据不符与评审冲突等步骤被排除。其余步骤还要匹配[角色、阶段和动作白名单](../../backend/domains/werewolf/lessons.py)。`overall_score >= 0.75` 记为亮点，`<= 0.30` 记为失误。
+2. **抽取与写入**。[抽取器](../../backend/eval/knowledge_abstractor.py)在同局、同角色、同阶段、同实验中为相同建议选取质量最高的样本，并用步骤 ID 处理并列。[持久化层](../../backend/infrastructure/persistence/knowledge.py)过滤质量低于 0.70、空建议、原始玩家记录等条目。相同建议合并证据，按新增独立局数更新质量。同局重试不能增加来源局数。`lessons_stored` 可以包含合并操作。
+3. **晋升**。赛后任务的 [promote_advice](../../backend/application/analysis/repository.py) 只处理本局支持的非实验、已脱敏、无当前局私有信息的 `per_step_lesson` 候选。质量至少 0.75、至少两局不同来源、无矛盾且未被人工拒绝或修订时，可转为 `active`。全库维护和实验策略版本使用不同入口。
+4. **首次领取**。[任务仓库](../../backend/application/matches/repository.py)在首次领取、可解析名单且尚无快照时生成 `recall_by_role`。`TRACK_C_RECALL_ENABLED` 默认开启。关闭它或设置 `TIER_EXPERIMENT_ID` 会固定空快照。接管沿用已保存的内容，来源失效只影响之后新生成的快照。
+5. **来源复核**。[召回实现](../../backend/application/matches/recall.py)从本局角色范围内预筛最多 128 条高质量、已启用、公开或全局脱敏、非实验和非人格专属的合格建议。排除本局来源，要求至少两局独立来源，且每个来源均已批准、可发布、分析与学习完成、无模拟决策。还要检查适用人数、角色、阶段、人工裁决、矛盾与白名单，无法验证的附加条件会阻止召回。
+6. **传给角色**。每个角色和阶段最多保留两条不重复建议。[适配器](../../backend/domains/werewolf/decision_adapter.py)只把当前阶段的建议放入 `knowledge_context`，不附带来源局号、玩家身份或原始发言。后续[上下文裁剪](../agents/COGNITIVE_MEMORY.md)可能移除建议。已写入、已晋升、进入快照、实际送到模型和模型采用应分别计量。
+
+## 离线验收工具
+
+在仓库根目录运行[只读工具](../../scripts/audit_decisions.py)，把示例路径和 ID 替换为自己的已结束对局。两种写法等效，同一局只计一次。
+
+```bash
+python -m scripts.audit_decisions --sqlite /path/to/local.sqlite --match-id MATCH_A MATCH_B
+python scripts/audit_decisions.py --sqlite /path/to/local.sqlite --match-id MATCH_A --match-id MATCH_B
+```
+
+工具要求现行 SQLite 表结构、包含事件的终局主持人快照和持久化决策。它通过 `mode=ro`、`query_only` 和一致性读事务重算，不启动服务、不调用模型、不写回评分。标准输出只含 JSON 汇总，省略对局 ID、玩家名、发言、推理和事件正文。
+
+| 退出码 | 检查结果 | 下一步 |
+| ---: | --- | --- |
+| 0 | 规则重放与当次重算的规则报告一致，证据与视角核对通过，识别出的干预已排除 | 另外核对真实来源和任务审核 |
+| 1 | 发现差异 | 查看 `rule_replay.coverage`、`report_agreement`、`unverified_views` 和 `before_review` |
+| 2 | 参数、路径、数据库结构或终局数据有误 | 检查路径与对局状态，确认存在完整快照和决策 |
+
+`coverage` 以对应类型的决策数为分母，没有样本时为 `null`。公开票总数、1.5 票数量、票权和影响分还会独立核对。`observed_public_ballots` 统计各次决策视角中重复出现的票，不能直接与独立票数比较。
+
+`before_review.eligible_steps` 表示规则重算后、审核前可能进入抽取的步骤。`recorded_jobs` 按历史任务和报告记录汇总，不重新执行模拟来源检查、晋升或召回。仅凭旧计数无法知道后续使用情况，`subsequent_uses` 固定为 `null`。
+
+## 离线策略实验
+
+[策略实验模块](../../backend/eval/evolution.py)独立于日常赛后建议。`TournamentRunner.run_ab_tournament` 在调用模型前要求 20 个互不重复的整数种子，默认 1 到 20。默认执行器用每个种子分别跑一局基线和一局候选，共 40 局，把策略改动注入候选侧的目标角色。离线默认执行器设置 `game.pace_phases=False`，省去观众播放等待，模型调用、重试与存储仍可能发生。自定义执行器自行控制节奏，线上模型房不受此设置影响。
+
+默认对赛用 `compare_metrics` 汇总原始分数和胜场。最终判断与[策略演进循环](../../backend/eval/evolution.py)的 `ab_compare` 一样，使用 `compare_paired_seed_results`，按 `tournament_seed` 对齐基线和候选，计算目标角色分数变化和 Bootstrap 区间。空样本、数量不符、种子缺失或重复会报错。仅当两组都没有种子字段时，兼容历史记录按相同位置配对。目标阵营按当前角色确定，无法识别时按好人阵营计。比较前仍需检查席位、角色、模型版本和运行模式。两侧任一局缺少目标角色、泄漏计数、兜底计数，或同时缺少非法动作数与非法动作率时，种子进入 `incomplete_seeds`。该比较不能晋升，统计中的零值不能证明该局无违规。
+
+配对验收按候选侧绝对计数检查信息泄漏和非法动作。旧记录只提供正的非法动作率时，单独统计受影响的局数，不猜测动作总数。补丁引起、基础设施引起和未归因的兜底分开统计。补丁引起或来源不明的兜底都会阻止晋升。基线同样出现错误不能抵消候选侧违规。参见[配对统计回归](../../tests/test_track_c_evolution.py)。
+
+### 从数据库核对一次策略试验
+
+- 手动提取、批量生成和开局召回都通过[来源检查](../../backend/infrastructure/persistence/knowledge.py)。只有审核通过、允许发布、任务完成且学习状态为 completed 的对局可以作为来源。模拟决策、学习阻断原因和已记录的轨迹缺口都会排除该局。批量生成在最近 30 份允许发布的报告内筛选，不自动向更早的报告补足。
+- [研究接口](../../backend/interfaces/http/research.py)的 `POST /api/evolution/cycle` 可选择 `report_ids` 和 `seeds`。不传种子使用默认值，显式传入非数组、空数组、重复或非整数种子会在生成候选前返回 422。每个候选会触发 40 局，真实模型可能产生费用，勿在生产环境当作探活请求。
+- [持久化流程](../../backend/infrastructure/persistence/evolution.py)将候选修改传给候选组，基线组不携带该修改。核对 `comparison.paired` 中的种子、分差和不完整样本，再比对 `decision.status`、试验状态、补丁状态与汇总。晋升为 `promoted`，明确退回为 `rolled_back`，需要补测为 `needs_more_trials`。最后一种保留候选身份。单看旧字段 `accepted=false` 无法区分后两者。
+- 试验结论写入试验与补丁记录。在线召回仍独立检查建议来源，试验晋升不代表线上所有房间已采用。可用 `python -m pytest tests/test_evolution_cycle.py tests/test_track_c_recall.py -q` 在临时数据库核对以上分支，测试替换了模型推理，不能证明胜率提升。
+
+比较新旧策略时应保留未参与选择的独立种子集和人工标注集，分角色报告任务完成度、干预率、时延与不确定性。评审分、晋升状态和胜率分别回答不同问题。相关研究包括 [Werewolf Arena](https://arxiv.org/abs/2407.13943)、[评审偏差](https://arxiv.org/abs/2306.05685)、[多轮沟通博弈](https://arxiv.org/abs/2309.04658)与 [Reflexion](https://arxiv.org/abs/2303.11366)。来源数量、质量阈值和用语白名单均为项目实现选择。
+
+## 本地回归
+
+以下测试使用临时 SQLite、固定输入或测试客户端，无需真实模型。第一组覆盖规则证据、模拟局和异步幂等，第二组覆盖独立来源、任务状态与离线对赛。测试入口见[用例配置](../../tests/conftest.py)。
+
+```bash
+unset AIWEREWOLF_SQLITE_PATH
+python -m pytest tests/test_audit_decisions.py tests/test_decision_evidence.py tests/test_track_b_execution_evidence.py tests/test_per_step_scorer_coverage.py tests/test_review_display.py tests/test_review_metrics.py tests/test_api.py::test_post_game_analysis_is_async_persisted_and_idempotent --tb=short -rs
+python -m pytest tests/test_track_c_recall.py tests/test_track_c_evolution.py::test_tournament_does_not_wait_for_viewers tests/test_track_c_evolution.py::test_paired_tournament_rejects_role_task_degradation_despite_score_lift --tb=short
+```
+
+[执行证据反例](../../tests/test_track_b_execution_evidence.py)覆盖缺段与错序、错误引用、视角错配和重复理由。另有[跨两局的持久化测试](../../tests/test_decision_evidence.py)，覆盖重复执行不增加来源数、晋升、任务未完成时不可用，以及来源失败后不再进入新快照。
+
+## 历史复验记录
+
+2026 年 12 月 14 日以只读方式重放三局，分别有 46、35、50 条决策，没有调用外部模型或改写原库。下表只描述当时那批样本。
+
+| 指标 | `per-step-v3` | `per-step-v4` |
+| --- | ---: | ---: |
+| 规则分与规则报告一致 | 131 / 131 | 131 / 131 |
+| 1.5 票匹配 | 5 / 5 | 5 / 5 |
+| 达到亮点阈值的投票 | 8 | 7 |
+| 无选举语境却引用警徽票加分 | 2 | 0 |
+| 只因提到狼队或队友触发泄密风险 | 2 | 0 |
+| 已识别干预全部排除 | 13 / 13 | 13 / 13 |
+| 审核前可供抽取步骤 | 113 | 113 |
+
+v4 工具退出码为 0。独立公开票匹配 51 / 51，跨视角重复观测 864 次，未核实视角 0。发言匹配 54 / 54，技能匹配 21 / 21，另有 4 次跳过和 1 次传警徽。13 步干预包含 6 次策略覆写、1 次兜底、4 次改写和 2 次重复修复。三局没有多段发言，也未出现明确时间限定的票型冲突，这两类反例由构造测试覆盖。
+
+历史任务共记录 51 次写入、21 次晋升。三局均缺新版学习标记，归入 `unknown_learning`，没有可核实为学习通过的来源。上述数据可以检查规则一致性，无法说明当前模型胜率或人工标注准确率。
+
+当日专项回归 279 项通过、113 项跳过、62 条警告，架构与视角另有 12 项通过。跳过项涉及外部数据、训练产物、人工标注与可选依赖。该统计属于当时的扩大测试集，当前实际测试范围以上面的命令与运行结果为准。

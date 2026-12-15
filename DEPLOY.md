@@ -1,15 +1,35 @@
-# 部署 AI 狼人杀
+# 部署月隐村
 
-从仓库根目录执行。首次联调推荐先跑[无密钥演练](#无密钥演练)，一次验证浏览器入口、模型桌、复盘、消息投递和监控。已有数据库先读[迁移与回滚](docs/architecture/operations.md#迁移与回滚)。
+只想玩一局，直接打开[在线单机版](https://wxhfy.github.io/AIwerewolf/)。验证后台、消息和监控时，在仓库根目录运行[无密钥演练](#无密钥演练)。已有数据库先读[迁移与回滚](docs/architecture/operations.md#迁移与回滚)。
 
 | 运行方式 | 适合验证 | 数据位置 |
 | --- | --- | --- |
+| [GitHub Pages](docs/CI_CD.md#在线单机版) | 入座、旁观、断网续局、七人历史选段和演示视频 | 浏览器本地，没有后台服务 |
+| [GitHub Codespaces](#github-codespaces) | 单实例 API、对局和分析 Worker、模拟模型、评分与复盘 | 当前开发空间里的独立卷 |
 | 演练栈 | 两个 API、两组 Worker、模拟模型、Kafka、Grafana | 独立 Compose 项目和卷 |
 | 基础栈 | 真实模型、单机联调 | PostgreSQL 和 Redis 默认使用固定名称的卷 |
 | 宿主机开发 | 断点调试与前端热更新 | 复用基础栈的 PostgreSQL 和 Redis |
 | 离线回归 | 规则、测试、单局 CLI | 临时 SQLite |
 
-需要 Docker Engine 24+、BuildKit 及支持 `!reset` 和 `up --wait` 的新版 Docker Compose，建议 v2.24.4+。下文用 `docker compose`，若只安装了独立版，请改用 `docker-compose`。使用 Python 脚本需 Python 3.12，宿主机运行前端建议 Node.js 22 和 npm 10+。
+本机使用容器时需要 Docker Engine 24+、BuildKit 及支持 `!reset` 和 `up --wait` 的新版 Docker Compose，建议 v2.24.4+。下文用 `docker compose`，若只安装了独立版，请改用 `docker-compose`。使用 Python 脚本需 Python 3.12，宿主机运行前端建议 Node.js 22 和 npm 10+。
+
+## GitHub Codespaces
+
+1. 登录 GitHub，打开 [创建页](https://codespaces.new/wxhfy/AIwerewolf)，选主分支和 2 核机器。创建前在账户 Billing and licensing 检查个人剩余额度、付款和预算。按 [GitHub 计费说明](https://docs.github.com/en/billing/concepts/product-billing/github-codespaces)，个人 Free 每月含 120 核时和 15 GB·月存储，2 核约合 60 小时，所有空间共享。实际用量、组织限制和超额费用以账户为准。
+2. [开发容器配置](.devcontainer/devcontainer.json) 每次启动执行 [game.sh](.devcontainer/game.sh)。首次拉取镜像和安装依赖需联网。它从源码构建，使用 `moonspace` 项目，启动 Nginx、前端、PostgreSQL、Redis、迁移、API 和两类 Worker。只转发 **18080**，数据库和缓存不发布宿主机端口。默认不启 Kafka 和监控。
+3. 终端提示就绪后，从 Ports 面板打开 18080，保持 **Private**。选择「模型房」→「开始 AI 对局」→「确认开始」，到终局查看 AI1 和其余席位，再打开「查看复盘」。这是关闭认证的独立模拟环境，不要公开端口、导入真实数据或提供模型密钥。模拟分数用于验证显示，不能证明策略质量。
+4. 在 [Codespaces 列表](https://github.com/codespaces) 停止开发空间才会停止计算用量。停止后仍计存储，删除空间会丢失其中的数据。重建开发容器也可能清空嵌套 Docker 的卷。空间空闲时会挂起，不能用于常驻服务。
+
+已有本项目镜像且源码未变时，可以用 `bash .devcontainer/game.sh resume` 跳过构建。自动启动失败时，在开发空间的仓库根目录执行。先看 Docker 服务和构建日志，排除磁盘不足、网络中断或端口冲突后可重试。本地也可运行同一脚本，端口 18080 与下一节演练互斥。
+
+```bash
+bash .devcontainer/game.sh status
+bash .devcontainer/game.sh logs
+bash .devcontainer/game.sh start
+curl -fsS http://127.0.0.1:18080/api/v1/health/ready
+# 结束演练，保留当前 Docker 中的数据卷
+bash .devcontainer/game.sh stop
+```
 
 ## 无密钥演练
 
@@ -55,6 +75,8 @@ docker compose --env-file .env ps -a
 1. 在 `.env` 设置 `LLM_PROVIDER` 和对应模型、密钥。以硅基流动为例，填写 `siliconflow`、`SILICONFLOW_MODEL`、`SILICONFLOW_API_KEY`。模型权限、免费额度与速率以供应商账户为准。单模型测试请清空额外的 `MODEL_POOL` 配置。保留 `AIWEREWOLF_STRICT_MODE=true`、`ALLOW_FALLBACK=false`。不要把密钥放进前端、Git、日志或截图。避免对真实配置运行不带 `--quiet` 的 `config`。
 2. `POSTGRES_*` 决定新卷首次初始化。修改用户名、密码或数据库名时，同步修改 `COMPOSE_DATABASE_URL`，其中主机为 `postgres:5432`。Redis 使用 `COMPOSE_REDIS_URL`，主机为 `redis:6379`。已有卷不会随环境变量重建账户。基础栈默认使用 `werewolf-pg-data` 和 `werewolf-redis-data`，多套基础栈须另外设置 `PG_VOLUME`、`REDIS_VOLUME` 和端口，仅改项目名可能仍指向同一卷。
 3. 选用原始配置时，可用 `make deploy`、`make deploy-status`、`make deploy-logs`、`make deploy-down`。若基础栈也要启用监控，在所有 Compose 命令的子命令前加 `-f docker-compose.yml -f docker-compose.observability.yml`，Grafana 默认端口 3002。真实环境不要加载 exercise 文件。
+
+模型端点的并发槽有限时，按 Worker 进程分配 `LLM_MAX_CONCURRENT_REQUESTS`。例如双槽由一个对局进程独占时设为 2。另按实际延迟调整 `LLM_TIMEOUT_SECONDS` 和单席 `AGENT_DECISION_DEADLINE_MS`，详见[投票调度与运维](docs/architecture/operations.md)。
 
 默认入口 [游戏](http://127.0.0.1/) 与 [OpenAPI JSON](http://127.0.0.1/api/openapi.json) 由 Nginx 统一代理。也可访问 `/api/docs` 的 Swagger 页面。若页面找不到根路径的规范文件，直接读取上面的 JSON 或在宿主机开发时访问 FastAPI 的 `/docs`。
 
@@ -121,6 +143,6 @@ cd frontend && npm ci --legacy-peer-deps && npm run dev
 
 ## 运行边界
 
-该部署覆盖单机开发与多进程演练。公网部署还需要可信入口和 TLS、用户认证与授权、密钥管理、可回滚的数据库版本管理、备份恢复验证、跨节点高可用、告警投递及包含 SSE 和模型配额的容量测试。当前部署不能证明公司其他服务的可靠性或 3000 QPM 容量。详见[运维手册](docs/architecture/operations.md)与[生产规划](docs/archive/PRODUCTION_PLAN.md)。
+该部署覆盖单机开发与多进程演练。公网部署还需要可信入口和 TLS、用户认证与授权、密钥管理、可回滚的数据库版本管理、备份恢复验证、跨节点高可用、告警投递及包含 SSE 和模型配额的容量测试。当前部署不能证明公司其他服务的可靠性或 3000 QPM 容量。详见[运维手册](docs/architecture/operations.md)。
 
 镜像发布、生产环境变量、主机校验和手动部署见 [GitHub CI/CD](docs/CI_CD.md)。日常开发无需配置部署权限。

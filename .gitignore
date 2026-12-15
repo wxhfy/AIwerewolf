@@ -270,7 +270,8 @@ docs/wiki/
 local_delivery/
 
 # Internal dev docs (local-only)
-docs/archive/
+docs/archive/*
+!docs/archive/*.md
 docs/DEVELOPMENT_ISSUES.md
 docs/PROJECT_CLOSURE_FACTS.json
 docs/track_b_open_data_sources_manifest.yaml

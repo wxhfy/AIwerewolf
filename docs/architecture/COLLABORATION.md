@@ -1,50 +1,36 @@
 # 三方协作约定
 
-项目按前端、后端平台、智能体与评估三个责任域协作。当前单人开发阶段不要求跨域代码审核，但共享契约、数据库迁移和集成测试仍必须保持一致。
+遵循仓库 [工程约定](../../AGENTS.md)。前端、后端平台、智能体与评估各自维护实现。后端平台维护共享 HTTP、SSE、事件、智能体及数据库契约。跨模块变更先对齐输入、输出和失败行为，自动检查按实际改动选择。人工评审可选。
 
-## 前端责任域
+## 改动从哪里开始
 
-写入范围：`frontend/`。
+| 改动 | 负责实现 | 需要一起核对 |
+| --- | --- | --- |
+| 牌桌、动画、回放和断线提示 | [前端牌桌](../../frontend/components/table/) | 快速桌读取版本，模型桌读取快照游标。暂停播放、切速、回看只影响显示 |
+| 浏览器单机版 | [静态构建与存档](../../frontend/site/) | 复用 Python 快速桌。改规则依赖时核对打包白名单、旧存档重演和离线更新，不在 JavaScript 中另写裁决 |
+| 房间、任务、指令和投影 | [HTTP](../../backend/interfaces/http/) 与[应用层](../../backend/application/) | [成功点与错误响应](BACKEND_SKELETON.md)、调用者、角色可见性及重试后结果 |
+| 角色能力和胜负 | [规则引擎](../../backend/engine/) 与[角色适配](../../backend/domains/werewolf/) | 快速桌、模型桌、历史回放是否显示相同的已执行行为。计票与评分都要使用实际票权 |
+| 模型、提示词、记忆 | [Agent Harness](../../backend/agent_harness/) 与[应用适配器](../../backend/application/agents/) | 每席的 DecisionRequest、可见记忆、合法动作和预算。HarnessResult 表达提议，规则引擎决定是否采用 |
+| 评分、经验与报告 | [分析服务](../../backend/application/analysis/) 与[评估实现](../../backend/eval/) | 来源、评分版本、审核结论与学习状态分别可追溯，见[评分链路](track-b-c.md) |
+| 任务接管、数据和消息 | [存储实现](../../backend/infrastructure/persistence/) 与[后台进程](../../backend/workers/) | 持有者、领取轮次、去重标识、旧库兼容、失败重试、部署配置与回滚 |
 
-- 展示后端提供的公开或角色投影。
-- 使用 REST 提交带 `command_id` 和 `expected_seq` 的命令。
-- 按序消费 SSE，并使用 `Last-Event-ID` 恢复。
-- 只管理标签页、动画进度、表单等界面状态。
-- 不推断隐藏身份，不推进游戏阶段，不修复服务端事件顺序。
+## 共享契约变更
 
-## 后端平台责任域
+1. 写明触发入口、确认写入的事务和恢复依据。例如同一席投票，快速桌复用原 `revision` 与动作，模型桌恢复复用已提交的 `request_id`。`command_id` 属于模型任务控制，不能用作投票版本。
+2. 同步更新服务端类型、前端接收端、相关样例与[接口说明](BACKEND_SKELETON.md)。破坏性改动提供版本或功能开关，保留现有调用方的升级路径。不要靠客户端重排序、补全隐藏信息或改变门槛掩盖不一致。
+3. 涉及隐私时分别检查公开投影、主持人视角和模型最终输入。浏览器单机版的存档由用户控制，不得直接作为可信排名或学习来源。测试材料不含凭据、真实访客信息、私有日志或原始模型对话。
+4. 数据库结构、配置或部署发生变化时核对基础栈、演练覆盖文件和相应 Worker。说明旧库迁移、回滚条件、已发消息和在途请求的处理方式。
 
-写入范围：API、应用服务、游戏领域、持久化、Worker、部署和共享契约。
+## 按变更选回归
 
-- 维护 REST/SSE Schema 和兼容版本。
-- 强制认证、授权、可见性、幂等和乐观并发。
-- 保存命令、事件、快照、决策、角色记忆和发件箱。
-- 管理 Match Worker、Analysis Worker、lease 和失败恢复。
-- 维护 PostgreSQL、Redis、迁移、CI 和部署资产。
+从仓库根目录使用[隔离测试环境](../../DEPLOY.md#离线回归)。下列命令对应特定风险，合并与发布仍按 [CI/CD](../CI_CD.md) 执行。
 
-## 智能体与评估责任域
+| 风险 | 最小验证 |
+| --- | --- |
+| HTTP、命令和访客归属 | `python -m pytest tests/test_api.py tests/test_local_room.py tests/test_architecture.py` |
+| 旧版快速桌、投影和增量缺帧 | `python -m pytest tests/test_quick_table.py tests/test_table_projection.py tests/test_stream_frames.py`，再跑对应的[浏览器检查](../CI_CD.md#从失败位置排查) |
+| 投票并发、角色信息隔离 | `python -m pytest tests/test_vote_scheduling.py tests/test_visibility_final_agent_input.py tests/test_werewolf_harness_integration.py` |
+| 中断、续租和重复投递 | `python -m pytest tests/test_match_checkpoint.py tests/test_worker_transactions.py tests/test_queue_recovery.py`，再执行[多进程演练](operations.md#演练与验收) |
+| 静态包和断网 | 按[在线单机版](../CI_CD.md#在线单机版)构建子路径站点并执行 `npm test --prefix site`。额外检查变更影响的历史存档 |
 
-写入范围：智能体运行时、Prompt、角色记忆、模型适配器、评估和相关测试。
-
-- 只消费版本化 `DecisionRequest`。
-- 返回结构化 `HarnessResult`，不得直接修改游戏状态。
-- 角色记忆只能由角色可见信息更新。
-- 维护离线 Fake Model、质量测试和信息隔离测试。
-- 记录模型、Prompt 版本、动作、校验、Token 和时延元数据。
-
-## 契约变更流程
-
-1. 后端平台更新共享 Schema 和版本。
-2. 前端与智能体实现同步更新类型或 Fixture。
-3. 各责任域运行自己的单元测试。
-4. 集成测试验证完整信息流。
-5. 破坏性变更必须升级版本或使用明确功能开关。
-
-## 必要集成产物
-
-- REST OpenAPI 文档。
-- 命令、事件、快照和智能体契约的类型定义。
-- 公开视角、角色视角和主持人视角 Fixture。
-- 断线恢复与重复命令测试。
-- PostgreSQL、Redis、API、Worker 和前端的 Docker Compose 环境。
-- 压测场景与生产准备报告。
+记录所用提交、环境、模型来源、实测结果和未覆盖项。模拟模型通过说明服务可以流转，不能据此评估真实模型质量。跨进程接管需要独立 PostgreSQL 证据。

@@ -1,23 +1,60 @@
 # 月隐村交付范围与验收
 
-2026 年 12 月 14 日。本文件记录当前版本可验证的行为。玩法见[产品说明](prd.md)，部署见[运行指南](../../DEPLOY.md)。
+这份矩阵列出当前版本需要验证的行为和回归入口。实际通过情况以对应提交的测试记录为准。入口差异见[产品说明](prd.md)，规则与玩法见[快速桌指南](quick-table.md)。
 
-| 场景 | 成功信号 | 异常时应有的结果 | 回归入口 |
+## 先按入口验收
+
+| 场景 | 操作与成功信号 | 不能发生的情况 | 回归入口 |
 | --- | --- | --- | --- |
-| 快速桌 | 8、9、10、12 人四种配置。入座者可以完成选角、行动、发言、投票和结算，旁观可控制进度 | 非法行动拒绝，提交冲突刷新后重新决定 | tests/test_quick_table.py、quick-smoke.mjs |
-| 可见信息 | 未公开身份不出现在真人席，笔记只引用当时已见事件 | 复盘跳转不会暴露未来的票或身份 | quick-smoke.mjs |
-| 界面 | 模型局、快速桌、选段共用牌桌。昼夜和终局有全屏过场 | 可跳过，系统减弱动态时不阻断操作。手机按行显示，信息不只靠颜色 | quick-smoke.mjs、model-smoke.mjs |
-| 身份 | 同一浏览器和身份可续局。访客标识由服务端签发，认证模式使用服务端确认的主体 | 另一访客读取或修改他人房间、直播、报告、回放时得到 404 | tests/test_player_isolation.py、model-smoke.mjs |
-| 暂时断网 | 已准备离线资源的同一标签页可恢复画面、草稿和待确认动作 | 相同版本的同一操作最多推进一次。冲突时不覆盖新状态 | offline-smoke.mjs |
-| 模型局 | 7–12 席。从准备到开局，经任务领取、行动、快照到达终局 | 并发开局共用同一任务，旧持有者不能写回，新持有者核对历史前缀 | scripts/reliability_smoke.py、scripts/compose_smoke.py |
-| 评分 | 已执行动作能定位事件，报告与逐步规则评分一致 | 缺证据、干预动作或旧版学习标识不明均不得当作可复用经验 | tests/test_decision_evidence.py、tests/test_audit_decisions.py |
-| 经验 | 只取允许的脱敏建议，审核通过的独立对局至少两局 | 任一来源失效，新的快照不再采纳。已启动对局保持首次快照 | tests/test_track_c_recall.py |
-| 异步投递 | 终局和分析任务可追踪。开启 Kafka 后同一对局按完局、分析顺序投递 | ACK 不确定时按原 ID 重投，消费方去重。不能靠外部队列还原对局 | [演练与验收](../architecture/operations.md#演练与验收) |
-| 运维 | 检查 API、任务积压、租约、消息、日志、就绪状态 | Redis 故障降级，数据库不可用时 ready 返回 503。达到流量上限时返回 429 | [运维手册](../architecture/operations.md) |
+| 单机首次加载 | 在新浏览器打开 Pages，下载中可选桌。就绪后断网刷新、查验，再回村新开旁观局 | 只下载了引擎就显示可离线，或将视频也加入离线缓存 | [慢下载](../../frontend/site/slow-start.mjs) · [缓存中断与重试](../../frontend/site/cache-smoke.mjs) |
+| 单机存档 | 同一访客在两个标签页提交不同查验目标，先确认的结果保留。刷新可读，另一个浏览器打不开该局 | 后提交的动作覆盖原结果，或单机玩法调用后端 API | [单机流程](../../frontend/site/smoke.mjs) |
+| 画面与过场 | 桌面九人横排，手机分行。昼夜镜头不同，整桌底色与文字随之切换。可跳过、用 Esc 退出或开启减弱动态效果 | 动画阻塞行动、身份由画像泄露、票数或评分挤出席位 | [昼夜与窄屏](../../frontend/site/phase-smoke.mjs) · [快速桌](../../frontend/scripts/quick-smoke.mjs) |
+| 历史展示 | 七人选段可逐步、按章节或直达终局，终局展示 7 个历史分数。人工播放[演示视频](https://wxhfy.github.io/AIwerewolf/demo/)，核对九人入座切到另一局七人回放 | 提前出现后续转折说明，将历史分数标为本次快速桌或新模型的结果 | [选段数据](../../frontend/lib/demoReplayData.ts) · [选段页面](../../frontend/app/demo/replay/page.tsx) |
+| 大厅附加互动 | 离线仍可操作，在同一大厅关闭弹窗后可继续，普通入座与旁观可正常使用 | 需要额外网络请求或必须完成互动才能开局 | 单机版测试集，见下方命令 |
+| 快速桌行动 | 8、9、10、12 人配置与[人数表](quick-table.md#选哪张桌)一致。九人预言家只见自己的身份，确认后只有一条本人查验记录。旁观可见全员身份 | 伪造身份、提交未提供的目标、看到不属于自己的私人信息 | [快速桌规则](../../tests/test_quick_table.py) · [可见信息](../../tests/test_table_projection.py) |
+| 票型与回放 | 验证警长 1.5 票、放逐加赛、白痴翻牌、白狼王打断。结算后从点名发言和计票跳回原处，核对当时的人数和票数 | 把 12 号当成 2 号，回看前一轮却带出后续投票，或切换倍速重复解析全部点名记录 | [引擎](../../tests/test_engine.py) · [长局回放](../../frontend/scripts/replay-perf.mjs) |
+| 自托管断网 | 在生产构建中断网刷新已缓存的牌桌，保留草稿。模拟 429 和回执丢失，重连后动作只生效一次 | 待确认动作被当作已落库，重复发言或查验结果重复出现 | [离线与重试](../../frontend/scripts/offline-smoke.mjs) |
+| 模型房与恢复 | 7–12 名 AI 参赛。准备名单后确认开局。丢弃一帧再重连，画面应与完整快照一致。暂停播放后后端仍可推进 | 缺帧后拼错时间线，投票尚未收齐就公布部分结果 | [模型局](../../frontend/scripts/model-smoke.mjs) · [事件流](../../tests/test_stream_frames.py) · [投票调度](../../tests/test_vote_scheduling.py) |
+| 房间与访客 | 原访客可读，其他访客读房间、事件流、分析、报告和导出均得到 404。本机绑定只能领取一次 | 复制链接转移归属，旧房自动归给首位访客 | [跨访客](../../tests/test_player_isolation.py) · [本机绑定](../../tests/test_local_room.py) |
+| 模型终局与评分 | 对照终局、复盘状态接口和 HTML 报告的席位、姓名、分数。模拟局明确提示仅供演练，学习状态为 `blocked` | 把等待分析当成 0 分，把模拟局建议带入真实对局 | [模型局](../../frontend/scripts/model-smoke.mjs) · [报告显示](../../tests/test_review_display.py) · [经验准入](../../tests/test_track_c_recall.py) |
 
-## 不在当前保证范围
+## 快速桌接口核对
 
-- 多真人联机、模型房真人入座、游客跨设备找回、后台离线自动游玩。
-- 无人干预下的跨节点故障切换、模型计费恰好一次、下游消费证明、生产吞吐与延时承诺。
-- 模拟测试不证明模型推理质量。少量历史对局不能得出胜率、平衡性或新模型优劣结论。未附带的数据集需要单列跳过项。
-- 公网发布还需要身份接入、关键配置审查、数据备份与迁移演练、负载和告警验证。研究聚合、角色库与脱敏策略是平台级资源，若需组织间隔离，应另行划分数据范围。
+只适用于自托管。使用同一个客户端保留浏览器 Cookie。实现见 [HTTP 路由](../../backend/interfaces/http/tables.py)和[对局服务](../../backend/application/matches/table_service.py)。
+
+1. `POST /api/v1/tables` 传入 `mode`（`play` 或 `watch`）、`count` 和可选的 `role`。成功返回 201 和 `id`。服务端决定种子。九人局指定守卫应返回 422。
+2. `GET /api/v1/tables/{id}/stream` 返回一次有限的 SSE 快照，事件类型为 `table`。读取 `revision`、可见事件和 `prompt.options`。首个版本为 0，事件序号从 1 连续递增。未获授权的客户端得到 404。
+3. `POST /api/v1/tables/{id}/moves` 使用刚取得的 `revision`、选项 ID 作为 `option`，发言时另传 `speech`。成功返回版本，再读取快照。非法动作返回 422。同一版本同一动作可重试，返回当前版本。不同动作冲突返回 409。
+4. 对比操作前后的事件前缀。若规则变化导致旧历史无法一致重放，应拒绝覆盖并保留旧记录。Pages 在本机执行同类检查，冲突由页面提示，未发出上述 HTTP 请求。
+
+## 执行回归
+
+先按[项目首页](../../README.md)准备 Python 和前端依赖。在仓库根目录执行快速桌、角色和玩家隔离回归。使用测试临时库，勿指向正在游玩的存档。
+
+```bash
+env -u AIWEREWOLF_SQLITE_PATH .venv/bin/python -m pytest \
+  tests/test_role_registry.py tests/test_engine.py tests/test_quick_table.py \
+  tests/test_table_projection.py tests/test_player_isolation.py tests/test_local_room.py \
+  tests/test_stream_frames.py tests/test_vote_scheduling.py tests/test_review_display.py
+```
+
+以下浏览器命令从 `frontend/` 执行。先安装 Chromium。静态版使用已构建并提供 HTTP 访问的 Pages 目录，构建与服务路径见 [CI 工作流](../../.github/workflows/ci.yml)。自托管命令使用[无密钥演练](../../DEPLOY.md#无密钥演练)的独立实例。测试会创建对局，切勿指向线上服务。
+
+```bash
+npx playwright install chromium
+
+# 本机静态版，先按工作流安装 site 依赖并启动本地静态站点
+WEB=http://127.0.0.1:18789/AIwerewolf/ npm test --prefix site
+WEB=http://127.0.0.1:18789/AIwerewolf/ node scripts/replay-perf.mjs
+
+# 本机容器演练，使用生产构建和模拟模型
+WEB=http://127.0.0.1:18080 node scripts/quick-smoke.mjs
+WEB=http://127.0.0.1:18080 node scripts/offline-smoke.mjs
+WEB=http://127.0.0.1:18080 EXERCISE=fake node scripts/model-smoke.mjs
+```
+
+## 验收边界
+
+- 存档、重试和回放测试不覆盖多真人联机、匿名跨设备找回或永久存储。自托管断网检查不保证后台会停下。
+- 历史选段、模拟局和少量固定种子不能证明真实模型的推理质量、角色平衡或长期胜率。回放耗时只统计脚本定义的 React 更新区间。
+- 评分依据与跨局经验准入见[算法说明](../architecture/track-b-c.md)。持久化、任务恢复、事件投递和服务健康检查见[运维手册](../architecture/operations.md)。本机演练不能替代跨机容灾和容量验证。

@@ -1,0 +1,10 @@
+{
+  "name": "月隐村 · 无密钥演练",
+  "image": "mcr.microsoft.com/devcontainers/universal:linux",
+  "forwardPorts": [18080],
+  "portsAttributes": {
+    "18080": { "label": "月隐村", "onAutoForward": "notify", "protocol": "http" }
+  },
+  "otherPortsAttributes": { "onAutoForward": "ignore" },
+  "postStartCommand": "bash .devcontainer/game.sh start"
+}

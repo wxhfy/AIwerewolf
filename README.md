@@ -1,12 +1,16 @@
 ![月隐村 · AI 狼人杀](docs/assets/moon-village.jpg)
 
-**[进入月隐村，在线玩一局](https://wxhfy.github.io/AIwerewolf/)**　·　[看七人局选段](https://wxhfy.github.io/AIwerewolf/#/demo/replay)
+**[进入月隐村，在线玩一局](https://wxhfy.github.io/AIwerewolf/)**　·　[看 55 秒实机演示](https://wxhfy.github.io/AIwerewolf/demo/)　·　[看七人局选段](https://wxhfy.github.io/AIwerewolf/#/demo/replay)
 
 **三号说昨晚查验了你，五号却说自己才是预言家。天黑前，你把票投给谁？**
 
 在月隐村，你可以选个身份入座，也可以旁观一桌 AI 玩狼人杀。把牌局停在关键一轮，翻翻笔记，看看谁改了口、谁跟了票。
 
-**[开局与玩法](docs/game/quick-table.md)** · [无密钥容器演练](DEPLOY.md#无密钥演练) · [架构图](docs/architecture/README.md) · [评分与跨局经验](docs/architecture/track-b-c.md) · [构建与发布](docs/CI_CD.md)
+[![播放 55 秒实机演示，夜间查验、白天竞选与终局评分](docs/assets/demo.jpg)](https://wxhfy.github.io/AIwerewolf/demo/)
+
+[播放演示](https://wxhfy.github.io/AIwerewolf/demo/) · [下载 MP4](https://raw.githubusercontent.com/wxhfy/AIwerewolf/main/docs/assets/moon-village.mp4)　前 32 秒是九人单机入座，随后切到另一局七人历史回放。第 49 秒起可查看 AI1 到 AI7 的评分。无声，含中文字幕。
+
+**[开局与玩法](docs/game/quick-table.md)** · [在 Codespaces 演练模型房](https://codespaces.new/wxhfy/AIwerewolf) · [无密钥容器演练](DEPLOY.md#无密钥演练) · [架构图](docs/architecture/README.md) · [评分与跨局经验](docs/architecture/track-b-c.md) · [构建与发布](docs/CI_CD.md)
 
 | 入口 | 你能做什么 | 启动条件 |
 | --- | --- | --- |
@@ -22,9 +26,13 @@
 
 直接打开[在线版](https://wxhfy.github.io/AIwerewolf/)，选「九人」→「入座」→「预言家」。查验一位村民，听他白天如何发言。离开后在原浏览器的「对局簿」继续。单机版由浏览器运行同一套 Python 规则和本地策略，首次需下载约 10 MB 资源。清除站点数据会删除存档。七人选段来自一场历史对局。
 
+## 用 GitHub 体验模型房
+
+打开 [Codespaces 创建页](https://codespaces.new/wxhfy/AIwerewolf)，选择 main 和 2 核机器，确认账户额度后创建。等终端显示「月隐村已就绪」，在端口面板打开私有端口 **18080**，从「模型房」启动一桌七人局。模拟模型可以走完直播、终局、评分与复盘流程，不调用付费模型。体验后停止空间以结束计算用量，无需保留时删除空间。详见[额度与启动说明](DEPLOY.md#github-codespaces)。
+
 ## 在本机启动服务
 
-使用 Python 3.12 和 Node.js 22.13+ 的 22.x 版本。在仓库根目录打开两个终端。以下方式启动单机快速桌，连接本地 SQLite。若已配置数据库，请使用单独的开发目录。
+使用 Python 3.12 和 Node.js 22.13+ 的 22.x 版本。在仓库根目录打开两个终端。以下方式启动自托管快速桌，连接本地 SQLite。若已配置数据库，请使用单独的开发目录。
 
 ```bash
 python3.12 -m venv .venv
@@ -46,9 +54,11 @@ BACKEND_ORIGIN=http://127.0.0.1:8000 PORT=3001 npm start
 
 ## 让模型上桌
 
-先按[演练指南](DEPLOY.md)启动独立项目。使用测试模型可以跑完建房、开局、直播、终局、评分和复盘。要观察真实模型的发言，在基础栈配置服务端模型，选择「跟随服务端」。供应商计费和可用性以账户为准。请勿提交环境文件或在浏览器里粘贴密钥。
+先按[演练指南](DEPLOY.md#无密钥演练)启动独立项目。使用测试模型可以跑完建房、开局、直播、终局、评分和复盘。要观察真实模型的发言，在基础栈配置服务端模型，选择「跟随服务端」。供应商计费和可用性以账户为准。请勿提交环境文件或在浏览器里粘贴密钥。
 
-![七人模型局，终局亮牌与实际投票记录](docs/assets/review.jpg)
+下图为独立的模拟局。终局按座位列出分数，复盘榜按成绩排序，`AI1` 始终表示 1 号 AI 席位。
+
+![七人模拟模型局，终局亮牌、投票记录和分席评分](docs/assets/review.jpg)
 
 - **角色视角**。同一局里，观众能看到夜谈，村民只能看到自己的线索和公开发言。头像来自公开人设，和抽到的身份无关。
 - **决策评分 · Track B**。按行动者、阶段和目标核对实际事件，区分发言意向、投票记录与警长 1.5 票。用[只读审计工具](docs/architecture/track-b-c.md#离线验收工具)重放旧局。
@@ -74,6 +84,6 @@ AIWEREWOLF_SKIP_DOTENV=true DATABASE_URL='' AIWEREWOLF_SQLITE_PATH="$PWD/.venv/d
   .venv/bin/python -m backend.run_demo --provider fake --seed 7
 ```
 
-浏览器脚本、数据库恢复演练及夜间长测见 [CI/CD](docs/CI_CD.md)。本地多实例演练不覆盖跨机容灾或生产容量。更多信息见[文档导航](docs/README.md)、[需求与验收](docs/game/REQUIREMENTS.md)、[变更记录](CHANGELOG.md)。
+运行 `python -m scripts.check_docs` 可检查仓库文档的相对链接和标题锚点。浏览器脚本、数据库恢复演练及夜间长测见 [CI/CD](docs/CI_CD.md)。本地多实例演练不覆盖跨机容灾或生产容量。更多信息见[文档导航](docs/README.md)、[需求与验收](docs/game/REQUIREMENTS.md)、[变更记录](CHANGELOG.md)。
 
 项目采用 [Apache License 2.0](LICENSE)。书法字体许可见 [SIL OFL](frontend/public/moon/OFL.txt)。

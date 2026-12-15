@@ -1,35 +1,54 @@
 # 接口与状态变更
 
+本页描述自托管服务。Pages 单机版在浏览器内执行规则，见[数据流](README.md)。接口结构以当前服务的 OpenAPI 为准。直连 FastAPI 读取 `/openapi.json`，通过仓库 Nginx 读取 `/api/openapi.json`。
+
 ## 先识别访问者
 
-`GET /api/v1/me` 返回 user_id 和 kind。未配置认证的环境以随机 HttpOnly Cookie 区分访客，服务端按摘要解析身份。启用认证后主体来自认证上下文。浏览器调用需保持相同站点和 Cookie，脚本使用同一个 HTTP 客户端。新的无痕上下文应看不到原有对局。房间、直播、命令、分析和导出都检查归属。旧无主房由可信本机工具生成短期一次性绑定票，普通链接不会自动认领。
+- **模型房**。调用 `GET /api/v1/me` 查看 `user_id` 与 `kind`。关闭认证时由 HttpOnly Cookie `moon_visitor` 标记访客，服务端保存其摘要对应的主体。保持同一主机名和浏览器配置，脚本复用同一客户端。[归属检查](../../backend/interfaces/http/ownership.py)在处理房间、对局、分析、直播和导出前执行，越权访问返回 404。
+- **快速桌**。[归属键](../../backend/interfaces/http/tables.py)取当前认证主体和 `table_browser` 的组合摘要。关闭认证时该主体为开发环境的匿名身份。此时只核对 `/me` 无法判断快速桌归属。
+- **启用认证**。[中间件](../../backend/app.py)从 Bearer 凭据解析主体，私有视角参数 `show_private=true` 或 `moderator=true` 还要求 moderator 角色。当前观战页请求主持人视角。接入时需同时验证 API 与 SSE 的身份传递，原生 EventSource 不能自行设置 Authorization 请求头。
+- **历史模型房**。仅可信本机 SQLite 工具可为无主房生成[五分钟一次性绑定票](../../backend/application/matches/local_room.py)，由访客通过 `POST /api/v1/local-view` 兑换。绑定后无法用新票替换原主。普通链接不会自动认领。
 
-## 按顺序检查接口
+## 快速桌的版本
 
-| 入口 | 成功点 | 重试或重连 |
-| --- | --- | --- |
-| POST /api/v1/tables | 保存种子、模式、初始投影，服务端绑定浏览器与主体 | 创建新局与重放动作是两种操作 |
-| POST /api/v1/tables/{id}/moves | 按 revision 校验选项后条件更新 | 同一版本同一操作返回已确认结果。不同操作 409，非法选项 422 |
-| GET /api/v1/tables/{id}/stream | 返回当前访问者的一帧 SSE 投影 | 有限响应，下一次操作后重新读取 |
-| POST /api/rooms | 持久化模型房，确认拥有者 | 只支持 AI 模式，重复创建可能得到多个房间 |
-| POST /api/rooms/{id}/prepare | 确定出场角色，写初始状态和检查点 | 同一房间并发准备返回同一局 |
-| POST /api/rooms/{id}/start | 提交可领取的对局任务 | 同一局重复启动不新增执行任务。返回成功时尚未完局 |
-| GET /api/matches/{id}/stream?table=true | 按序读取持久化快照 | 取 Last-Event-ID 和 after_seq 较大值之后的记录。先读完尾帧再结束 |
-| POST /api/v1/matches/{id}/commands | 校验调用者、指令 ID、期望序号和控制状态 | 重发原请求沿用 command_id，改变内容必须重新决定 |
-| GET /api/v1/matches/{id}/analysis | 返回任务状态、评分覆盖、版本、层级和学习标记 | 分别检查 job.status、trace_gaps、learning_status |
-| GET /api/games/{id}/reviews/status 或 /reviews/html | 前者返回可用性和审核状态，后者展示报告 | 生成延迟时查看任务重试时间。能查看报告不表示学习通过 |
+| 请求 | 确认点 |
+| --- | --- |
+| `POST /api/v1/tables` | `mode` 为 `play` 或 `watch`，`count` 支持 8、9、10、12，默认 9。返回 201 与新桌 `id`。重复创建会另开一桌 |
+| `GET /api/v1/tables/{id}/stream` | 返回一条 `table` SSE 消息后关闭。消息 ID 为 `revision`，内容含当前视角和可选动作 |
+| `POST /api/v1/tables/{id}/moves` | 提交 `revision`、`option` 及可选的 `speech`。条件更新成功后返回当前版本，再读一帧确认画面 |
+
+回执丢失时按原版本和原内容重试。[服务层](../../backend/application/matches/table_service.py)发现该位置的操作相同会返回最新版本，即使后续已有其他行动。不同选择或过期操作返回 409，非法选项返回 422。若错误码为 `table_version`，当前规则无法重现旧历史，应保留记录并新开桌。429 时按 `Retry-After` 等待。
+
+## 模型房的任务与命令
+
+| 请求 | 确认点与重试 |
+| --- | --- |
+| `POST /api/rooms` | 保存房间和拥有者，返回房间 `id`。接受 `llm` 或 `cognitive`，真人席暂未开放。重复创建可能产生多个房间 |
+| `POST /api/rooms/{id}/prepare` | 确定出场角色，写入初始状态与检查点。同房并发准备指向同一局 |
+| `POST /api/rooms/{id}/start` | 可直接准备并提交任务，用返回的 `match_id` 查询。同一局重复启动不新增任务。成功返回时可能仍在排队 |
+| `GET /api/v1/matches/{id}` | 查看任务、`latest_seq`、公开快照和检查点摘要。对局 ID 与房间 ID 分开使用 |
+| `POST /api/v1/matches/{id}/commands` | `pause`、`resume` 更新控制状态。枚举中的 `cancel` 尚未实现，返回 501 |
+
+[命令](../../backend/application/commands/contracts.py)需要 8 至 128 个字符的 `command_id` 和 `type`。传入 `expected_seq` 时与最新快照序号比较，冲突返回 409。相同 ID 重试时，调用者、对局、类型、期望序号和 `payload` 都需一致。[处理器](../../backend/application/commands/repository.py)先查已确认结果，再做新命令的序号校验。变更内容请先刷新状态，再以新 ID 提交。控制状态、命令结果和本地审计事件一同提交，审计事件标为 `recorded`，不会交给 Kafka。
+
+暂停本地回放只改变播放进度。服务端暂停在 Worker 检查控制状态时生效，已发出的模型请求可能先返回。正在执行的任务保留租约。
 
 ## 订阅模型牌桌
 
-默认每条 `snapshot` 都是完整快照。使用 `table=true&delta=true` 可选择增量传输。每次建立连接时，首条数据仍为完整快照。只有同一对局的序号连续且已发送的事件前缀完全一致，下一条才使用 `delta`。此时 `events` 只含新增事件，其余字段直接替换。前缀改变时自动回到完整帧。
+[直播](../../backend/interfaces/http/match_stream.py)使用 `GET /api/matches/{id}/stream?table=true&delta=true&after_seq=0`。起始游标取 `Last-Event-ID` 与 `after_seq` 的较大值，返回严格大于游标的快照。默认是公开视角。增量可选，需同时传 `table=true` 与 `delta=true`。
 
-接收方检查对局、SSE 的 `id`、`base_seq` 与已应用的游标，再校验新序号和事件顺序。缺帧或终局游标不一致时，关闭原连接，带最后成功应用的 `after_seq` 请求完整帧。不同访客、对局、视角及连接之间不共用事件前缀。游标只定位进度，服务仍要检查归属。
+1. 每条连接的第一条数据为完整 `snapshot`。仅同局、序号连续且上一帧事件前缀完全匹配时才发送 `delta`。其 `events` 仅含新增事件，其余字段替换原值。
+2. [接收端](../../frontend/hooks/useRoomStream.ts)核对对局 ID、SSE 消息 ID 和帧 `seq`，增量再检查 `base_seq` 与新增事件顺序。缺帧时关闭旧连接，使用最后成功应用的游标重新读取完整帧。不要把画面里已显示的事件条数当作快照游标。
+3. 已提交尾帧读完后收到 `complete` 或 `failed`。核对终局对局 ID 和游标。心跳注释不推进进度。另一个接口 `GET /api/matches/{id}/events` 分页返回公开事件，私有事件经筛选后序号可以不连续。
 
-## 提交与失败窗口
+## 终局与复盘
 
-1. Match Worker 通过数据库竞争领取，领取轮次递增。对局进程使用当前角色可见信息获取动作，校验后将该步的记录与记忆一起提交。写回时校验持有者、轮次及租约。快照、事件和检查点按批提交后才唤醒读者。
-2. 终局事务同时更新房间、胜负、任务、分析调度和内部 Outbox。分析进程可核对漏调度，在独立领取令牌下执行。临时故障按 retry_at 退避，达到上限后保留失败记录。配置错误需先修复原因。
-3. Kafka Relay 可选。完局和分析事件以对局分区，外部确认后才标为已发布。进程在 ACK 后退出可能造成重复投递。消费者按 event_id 去重。
-4. 快照是按权限投影得到的结果。玩家、旁观者、模型角色、离线审计工具看到的内容不同。不能把主持人原始记录直接当作 Agent 输入或离线公开资源。
+[分析接口](../../backend/interfaces/http/analysis_api.py)使用对局 ID。先读 `GET /api/v1/matches/{id}/analysis`，核对 `job.status`、`evaluation_coverage`、`trace_gaps`、`review_status` 与 `learning_status`。需要逐步查证时，在同一对局路径下读取 `decisions` 和 `decision-evaluations`，按决策 ID 对齐。两者均支持 `offset`，默认每页 100 条，上限 500 条。
 
-[运行与故障手册](operations.md) · [验收矩阵](../game/REQUIREMENTS.md) · [CI/CD](../CI_CD.md)
+[报告状态](../../backend/interfaces/http/reviews.py)通过 `GET /api/games/{id}/reviews/status` 返回。生成期间也可能是 HTTP 200，先看 `hasHtml` 再访问 `/api/games/{id}/reviews/html`。`publishAllowed` 表示报告审核结果，学习资格需另查分析接口。人工重跑与冲突处理见[运维手册](operations.md#重试和人工处理)。
+
+[协作与验证](COLLABORATION.md) · [评分和学习](track-b-c.md) · [验收矩阵](../game/REQUIREMENTS.md)
+
+## 研究接口
+
+策略试验与普通对局的异步分析分开运行。手动提取、批量生成和开局召回共用来源检查。试验提交的种子格式、候选对照、费用和状态持久化见[策略试验核对步骤](track-b-c.md#从数据库核对一次策略试验)。旧报告可能允许展示但无法用于学习。

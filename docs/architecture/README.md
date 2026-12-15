@@ -1,57 +1,52 @@
 # 月隐村系统架构
 
-[在线单机版](https://wxhfy.github.io/AIwerewolf/) 复用快速桌和牌桌组件。它在浏览器内通过 Worker 运行 Python 规则，使用 IndexedDB 在本机确认存档，不连接以下服务。详见[静态构建和验证](../CI_CD.md#在线单机版)。
+从[玩法](../game/quick-table.md)进入，先确认对局运行在哪里。同一套[牌桌组件](../../frontend/components/table/MatchBoard.tsx)可以连接三种不同的数据源。下载[交互图](system-architecture.html)并用浏览器打开，可逐步查看断线、投票和赛后处理。
 
-自托管服务有两种推进方式，共用牌桌和规则。快速桌由一次 HTTP 操作推进到下一个选择点，模型桌由独立进程持续推进。两者都由服务端裁定胜负。打开[离线交互图](system-architecture.html)可切换查看快速桌、模型房、复盘学习和故障接管。
+| 入口 | 谁推进游戏 | 进度在哪里确认 | 网络中断时 |
+| --- | --- | --- | --- |
+| [Pages 单机版](https://wxhfy.github.io/AIwerewolf/) | 浏览器 Worker 用 Pyodide 运行 Python 快速桌 | 本浏览器 IndexedDB，保留最近创建的 20 局 | 离线资源就绪后可以继续开局和操作。清站点数据可能丢失存档 |
+| 自托管快速桌 | FastAPI 收到操作后用本地策略重演，推进到下个选择点或终局 | 数据库中的种子、策略版本、动作、当前投影和版本号 | 暂存操作和草稿，恢复连接并核对服务器版本后再继续 |
+| 自托管模型桌 | Match Worker 逐步请求模型，规则引擎判定动作和胜负 | 数据库任务、决策、事件、快照与检查点 | 关闭浏览器不停止任务。重连后从已应用的快照序号继续 |
+
+快速桌支持一位真人入座或旁观。模型房当前只支持 AI 对局。演练栈使用模拟响应，连接实际模型需要单独配置。[七人回放选段](https://wxhfy.github.io/AIwerewolf/#/demo/replay)读已整理的历史数据，[演示视频](https://wxhfy.github.io/AIwerewolf/demo/)按需加载。两者都不创建模型任务。
+
+## 自托管的数据流
 
 ```mermaid
 flowchart TD
   UI[Next.js 牌桌] -->|REST| A[FastAPI 身份和命令]
-  A --> Q[快速桌服务]
-  Q --> R[规则引擎与投影]
-  A -->|准备和开局| PG[(PostgreSQL)]
-  Q -->|版本与已确认记录| PG
-  PG -->|领取任务| M[Match Worker]
-  M -->|请求角色决策| H[Agent Harness]
-  H -->|角色视角| L[模型服务]
+  A --> Q[快速桌]
+  Q --> R[规则引擎与可见性]
+  Q -->|按版本写入| PG[(PostgreSQL)]
+  A -->|准备房间和提交任务| PG
+  PG -->|领取对局并冻结建议| M[Match Worker]
+  M -->|每席可见请求| H[Agent Harness]
+  H <-->|推理| L[模型服务]
+  H -->|动作提议| M
   M --> R
-  M -->|行动与检查点| PG
-  PG -->|快照与事件| A
-  A -->|按游标 SSE| UI
-  A --- D[(Redis 限流与通知)]
-  PG -->|赛后任务| B[Analysis Worker]
+  M -->|决策 检查点 终局| PG
+  PG -->|按视角取快照| A
+  A -->|SSE| UI
+  A --- D[(Redis 限流与唤醒)]
+  M -->|提交后唤醒| D
+  PG -->|领取赛后任务| B[Analysis Worker]
   B -->|评分 报告 建议| PG
-  PG -->|可选 Outbox| K[Relay 与 Kafka]
-  PG -->|首次领取时冻结建议| H
+  PG -->|可选生命周期事件| K[Kafka Relay]
+  K --> Broker[(Kafka)]
 ```
 
-图中建议读取由 Match Worker 首次领取事务完成，经角色适配后进入 Harness。Redis 只作协调。Kafka 只传递外部订阅所需的事实，游戏推进不等待外部消费。生产运行使用 PostgreSQL，本机单进程演示也可选 SQLite。
+PostgreSQL 保存服务端可恢复状态。本机预览可以用 SQLite。图中的 Redis、Kafka 和后台进程均不参与 Pages 单机版。Redis 唤醒失败时订阅者仍能读取数据库。Kafka 不可用时保留待发布事件，游戏和赛后任务仍可推进。
 
-## 读取和推送
+## 按一次操作找实现
 
-- [模型桌读取](../../backend/infrastructure/persistence/match_feed.py)在同一条 SQL 中取对局状态和指定视角的快照，推送每批最多读取 64 帧。归还数据库连接后，用 pydantic-core 的 Rust 实现解析 JSON。查询、牌桌投影和编码在线程中执行，主事件循环负责推送。[增量协议](BACKEND_SKELETON.md#订阅模型牌桌)只在单条连接内保留前一帧。
-- [快速桌](../../backend/application/matches/quick.py)重放一次操作时，依次投影新事件，公开记录共用，私有记录按接收人分开。每次重演从空记录开始，结束后释放。服务重启仍由已确认的操作和种子恢复。
+1. **入座和投票**。[前端](../../frontend/components/table/useTable.ts)提交操作，静态构建换用[本机存档](../../frontend/site/store.js)与[浏览器 Worker](../../frontend/site/worker.js)，服务版使用 [HTTP](../../frontend/components/table/transport.ts) 与[快速桌服务](../../backend/application/matches/table_service.py)。两端都用 [QuickTable](../../backend/application/matches/quick.py) 重建历史。旧事件前缀不一致时保留原记录并拒绝写入。
+2. **模型行动**。[对局进程](../../backend/application/matches/executor.py)按[任务租约](../../backend/application/matches/repository.py)推进。[引擎](../../backend/engine/game.py)先固定同轮投票各席视角，再由[运行时](../../backend/application/agents/harness_runtime.py)按模型地址限制并发。返回顺序不改变记录顺序。已确认决策可重放，外部模型返回后、提交前中断仍可能重复计费。
+3. **观看和续读**。[查询层](../../backend/infrastructure/persistence/match_feed.py)用同一条 SQL 读取任务对应的对局状态和指定视角的快照。直播每页最多 64 帧，归还连接后解析 JSON。[推送层](../../backend/interfaces/http/match_stream.py)在线程里查询、投影和编码，主事件循环发送数据。[接收方](../../frontend/hooks/useRoomStream.ts)只在同一条连接内拼接增量。
+4. **赛后处理**。[终局事务](../../backend/infrastructure/persistence/completion.py)同时确认胜负和分析调度。[分析服务](../../backend/application/analysis/service.py)执行评分、报告和学习检查。报告能打开不代表建议已获采用。下一局首次领取时冻结可用建议，重试沿用原快照。
+5. **外部通知**。[Outbox](../../backend/infrastructure/persistence/outbox.py)保存事件 ID 和发布状态。消息确认与数据库提交分开，允许重复投递。消费方应在本地事务内按事件 ID 去重并写入业务结果。参考 [Transactional Outbox](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html)。
 
-## 状态归谁
+## 部署与验证边界
 
-| 数据 | 唯一确认方 | 可恢复的副本与限制 |
-| --- | --- | --- |
-| 访客与房间归属 | API 确认主体，房间记录持有 owner_id | 浏览器保留 HttpOnly Cookie。URL 和显示用短 ID 不能授权 |
-| 动作与胜负 | 规则引擎校验，应用事务落库 | 牌桌只渲染当前视角，暂存的草稿不影响计票 |
-| 对局任务 | 数据库租约、持有者和领取轮次 | Worker 重启后从检查点和已确认决策恢复，过期持有者写回会被拒绝 |
-| 赛后结论 | 评分、报告审核、学习标记分别落库 | 记录存在不保证通过审核，历史学习标记缺失时禁止作为来源 |
-| 对外事件 | Outbox 记录和原始事件 ID | ACK 后标发布，允许重投。消费方持久化去重 |
-| 运行信号 | 各实例指标、业务结构化日志 | Prometheus 和 Loki 提供观察，Grafana 用 match_id 关联，不替代数据库 |
+[部署指南](../../DEPLOY.md)负责搭建环境。[接口与状态](BACKEND_SKELETON.md)列出身份、请求和确认点。[运维手册](operations.md)覆盖租约、限流、监控、故障演练和回滚。[评分与经验回流](track-b-c.md)解释哪些记录能进入后续对局。[协作约定](COLLABORATION.md)列出改动入口及回归用例。
 
-## 修改入口
-
-- [前端牌桌](../../frontend/components/table/MatchBoard.tsx)统一布局、席位和回放。[快速桌](../../frontend/components/table/useTable.ts)处理版本和待同步指令，[模型桌](../../frontend/hooks/useRoomStream.ts)处理 SSE。组件可控制播放速度，不能更改游戏状态机。
-- [HTTP](../../backend/interfaces/http)解析请求、身份和视角，[应用层](../../backend/application)负责命令、房间、任务、查询和跨局快照。[引擎](../../backend/engine)与[领域适配](../../backend/domains/werewolf)确定合法动作与可见记录。
-- [持久化实现](../../backend/infrastructure/persistence)按任务、快照、终局、报告和消息拆分。[Worker](../../backend/workers)负责轮询、领取、续租和重试。旧导入路径保留兼容，新增逻辑放到对应的实现模块。
-- [角色决策、评分和学习](track-b-c.md)记录样本选择依据。[接口契约](BACKEND_SKELETON.md)描述写入顺序。[运维手册](operations.md)列出重试条件、容量约束、故障演练及迁移路径。
-
-## 取舍与边界
-
-快桌保留种子和动作，短局可以重建。升级规则导致历史前缀改变时拒绝继续写入。模型桌外部推理有成本，恢复会重用已确认记录，提交前的外部调用仍可能重复。消息投递与业务提交解耦，参考 [Transactional Outbox](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html) 与[幂等重试](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/)。
-
-同机多进程验证覆盖竞争、失联和重启，未验证跨机主从切换、网络分区和全局配额。平台研究统计、公开人设与批准后的脱敏经验仍是共享资源。面向独立组织交付前须明确隔离策略。
+单机多实例演练不能证明跨机容灾、数据库自动切换或集群全局模型配额。当前按房间校验对局归属，平台统计、公开人设和获准复用的经验仍可共享。对外提供多租户服务前需单独评估隔离范围。Grafana 观察接入本项目的实例，无法据此判断外部模型或公司其他系统的内部状态。

@@ -1,0 +1,6 @@
+# Only the site gateway should be forwarded from a codespace.
+services:
+  postgres:
+    ports: !reset []
+  redis:
+    ports: !reset []

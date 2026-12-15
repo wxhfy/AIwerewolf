@@ -1,32 +1,53 @@
 # 月隐村脚本导航
 
-日常启动见[项目首页](../README.md)。这里保留容器、CI、应用和验收用例直接调用的入口。其余工具按用途分目录，以下命令从仓库根目录运行。
+从仓库根目录运行，先按[部署指南](../DEPLOY.md)准备 Python 环境。普通玩家可直接[在线开局](https://wxhfy.github.io/AIwerewolf/)。浏览器单机版的 Worker 与构建脚本在 [frontend/site](../frontend/site/)，不需要启动这里的服务脚本。
 
-## 常用入口
+## 核对现有记录
 
-| 任务 | 入口 | 注意事项 |
+- [审计已结束对局](audit_decisions.py)用只读 SQLite 连接核对决策、执行事件、票权和评分。将路径与完整对局 ID 换成同一份数据库中的实际值，多个 ID 用空格分开。该脚本不能直接读取 Pages 的 IndexedDB。
+- [查看本机历史房](view_local_room.py)使用房间 UUID。只用于 SQLite 预览，需与正在运行的本机 API 使用同一个 `AIWEREWOLF_SQLITE_PATH`，并留空 `DATABASE_URL`。未绑定的房间会**写入一次性绑定票**，五分钟内用目标浏览器打开。已绑定的房间要沿用原访客。
+
+```bash
+python scripts/audit_decisions.py --sqlite "$DB_PATH" --match-id "$MATCH_ID"
+python -m scripts.view_local_room "$ROOM_ID" --port 3001
+```
+
+## 运行验收
+
+| 任务 | 入口和前提 | 实际影响 |
 | --- | --- | --- |
-| 查看本地历史局 | `python -m scripts.view_local_room --help` | 首次绑定和再次打开使用同一浏览器 |
-| 本机单局 | `python -m scripts.siliconflow_match --help` | 实际开局涉及外部模型，请先核对账户价格 |
-| 检查存档评分 | `python scripts/audit_decisions.py --help` | 只读 SQLite，核对执行事件、票权和评分 |
-| 容器联调 | `python -m scripts.compose_smoke --help` | 仅用于[隔离演练](../DEPLOY.md)，会创建一局 |
-| 并发与恢复 | [reliability_smoke.py](reliability_smoke.py) | 在专用 PostgreSQL 测试实例执行，见[验收说明](../docs/CI_CD.md) |
-| 镜像启动和部署 | [docker-entrypoint.sh](docker-entrypoint.sh) · [deploy_remote.sh](deploy_remote.sh) | 由容器或部署工作流调用 |
+| 文档一致性 | [check_docs.py](check_docs.py)，在仓库根目录运行 `python -m scripts.check_docs` | 离线检查相对链接、Markdown 标题和历史文件标识，不校验外部网站 |
+| 本机模型房流程 | [e2e_smoke.py](e2e_smoke.py)，按[离线回归](../DEPLOY.md#离线回归)运行 | 拉起临时 API 和 Match Worker，用 SQLite 及模拟响应验证建房至终局 |
+| 容器联调 | 按[无密钥演练](../DEPLOY.md#无密钥演练)启动后运行 `python -m scripts.compose_smoke --port 18080 --grafana-port 13002 --expected-apis 2` | 写入新局，检查直播续接、评分、报告、采集目标和消息确认 |
+| 保留进度重建 | [compose_smoke.py](compose_smoke.py) 增加 `--restart-check`，按[恢复演练](../docs/architecture/operations.md#演练与验收)分两个终端操作 | 暂停等待手工重建，再读取同一局。自动重建参数 `--recreate-ci` 专供隔离的 wolfci 项目 |
+| PostgreSQL 接管 | [reliability_smoke.py](reliability_smoke.py)，仅向 `RELIABILITY_DATABASE_URL` 提供本机独立测试实例 | 创建临时库、启动多进程并模拟故障，正常结束后清理。使用模拟消息确认，不连接真实 Kafka |
+| 前端断网和页面验证 | [浏览器脚本](../frontend/scripts/)与[静态版验收](../docs/CI_CD.md#在线单机版) | 服务版需要对应的演练栈。静态版使用独立子路径站点，检查离线资源和存档 |
 
-## 离线研究工具
+旧的 [human_smoke.py](human_smoke.py)针对真人模型房。当前模型房禁用真人席，测试真人入座请走快速桌与 [quick-smoke.mjs](../frontend/scripts/quick-smoke.mjs)。
 
-| 目录 | 用途 | 从哪里开始 |
-| --- | --- | --- |
-| [evaluation](evaluation/) | 抽取决策机会、标注、重算、检查评分链路 | `python scripts/evaluation/run_pipeline.py --list` 列出九个阶段 |
-| [experiments](experiments/) | 对局实验、角色统计、消融、策略对照 | `python scripts/experiments/run_game_experiment.py --help` |
-| [reports](reports/) | 汇总对局、排行榜、复盘和静态页面 | [汇总输入和输出](reports/leaderboard_common.py) |
-| [retrieval](retrieval/) | 检索、重排和命中分析 | [检索评估](retrieval/eval_retrieval.py) |
-| [strategy](strategy/) | 策略采集、翻译、补充、知识库管理 | `python scripts/strategy/manage_knowledge.py --help` |
-| [training](training/) | 历史向量模型微调实验 | 先核对脚本内的本地模型路径、GPU 和输出位置 |
-| [legacy](legacy/) | 已替代的晋升工具、旧版基准、一次性修复和演示材料 | 仅用于复现历史流程。当前策略维护入口为 [promote.py](promote.py) |
+## 连接外部服务
 
-## 更新旧命令
+以下命令只显示参数。实际执行前核对供应商、价格、数据范围与输出路径，避免把密钥放进命令行或日志。
 
-例如，评分流程入口 `run_pipeline.py` 现位于 `scripts/evaluation/run_pipeline.py`。文件名和数据目录沿用原有约定。找不到旧工具时可运行 `find scripts -name run_pipeline.py`，替换最后的文件名即可。
+```bash
+python -m scripts.siliconflow_match --help
+python -m scripts.real_llm_probe --help
+```
 
-部分研究脚本会访问外部服务、生成训练材料或改写本机数据。先核对所需数据和输出路径。部分历史实验依赖未随仓库发布的模型、样本或脚本，详情见[评分与经验回流](../docs/architecture/track-b-c.md)。日常验收从上方常用入口开始，无需运行全部历史工具。
+- [单局启动器](siliconflow_match.py)固定使用硅基流动 `Qwen/Qwen2.5-7B-Instruct`，可选 7 至 12 人，默认 9 人。其可用性和计费以[供应商](https://www.siliconflow.cn/pricing)为准。脚本先发送真实探测请求，通过后创建本机房间、自行领取该局并执行复盘。与历史房工具共用 SQLite 要求，避免其他 Worker 抢先领取。`--no-open` 仅关闭自动打开浏览器。
+- [模型探测](real_llm_probe.py)会调用指定供应商并生成结果文件。使用 `--output` 指向仓库外可写位置，避免提交本机实验输出。
+- [容器入口](docker-entrypoint.sh)供镜像启动和迁移使用。[远程部署](deploy_remote.sh)由[部署流程](../docs/CI_CD.md#配置部署)调用，会更换运行中的服务，不能当作本地检查脚本。
+
+## 离线研究与历史工具
+
+| 路径 | 用途与当前入口 |
+| --- | --- |
+| [evaluation](evaluation/) | `python scripts/evaluation/run_pipeline.py --list` 列出九个阶段。省略参数默认执行整条离线流水线，可能改写 `data/health` 中的产物 |
+| [experiments](experiments/) | `python scripts/experiments/run_game_experiment.py --help` 查看对局实验参数，核对模型和数据源再运行 |
+| [reports](reports/) | [排行榜公共逻辑](reports/leaderboard_common.py)、离线汇总和静态报告。在线复盘由 Analysis Worker 生成 |
+| [retrieval](retrieval/) | 从[检索评估](retrieval/eval_retrieval.py)了解检索、重排和命中分析 |
+| [strategy](strategy/) | `python scripts/strategy/manage_knowledge.py --help` 查看知识管理操作。采集、翻译、导入可能访问外部服务或写入数据 |
+| [promote.py](promote.py) | 策略维护工具。先查看 `python -m scripts.promote --help`。默认预演，显式 `--apply` 才执行相应变更 |
+| [training](training/) · [legacy](legacy/) | 历史模型微调、旧晋升流程、一次性修复与演示材料。复现前核对当时的样本、依赖、硬件和路径 |
+
+历史笔记中出现旧命令时，可用 `find scripts -name run_pipeline.py` 按文件名查当前位置。部分样本与模型没有随仓库发布，详见[评分与经验回流](../docs/architecture/track-b-c.md)。离线训练、报告及人工标注不会随普通开局自动执行。
