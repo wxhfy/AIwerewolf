@@ -100,6 +100,7 @@ test-visibility:
 	fi
 
 lint:
+	sh scripts/check_ark_keys.sh
 	$(PYTHON) -m ruff check backend/ tests/ configs/ scripts/
 	$(PYTHON) -m ruff format --check backend/ tests/ configs/ scripts/
 

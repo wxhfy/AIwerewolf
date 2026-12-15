@@ -10,6 +10,12 @@
 | 每日北京时间 02:30 或手动运行 Acceptance Evaluation | 长耗时 Track B/C、证据匹配、只读审计、经验召回、报告显示 | 仓库只读 |
 | 在 main 手动触发 Deploy Production | 核实目标版本属于当前 main 的历史，进入 production 环境并走 SSH 部署 | 读取仓库和 Packages |
 
+## 方舟密钥防护
+
+- 本地用 `pre-commit install` 启用提交检查，或在 `git add` 后运行 [`sh scripts/check_ark_keys.sh`](../scripts/check_ark_keys.sh)。检查范围是 Git 暂存快照，包含只暂存了部分修改的文件。`make lint` 和 CI 的首个检查使用相同规则。CI 只能阻止后续构建和发布，无法收回已经推送的内容。
+- 后端豆包客户端可读取 `DOUBAO_API_KEY` 或 `ARK_API_KEY`，训练与检索验证脚本读取 `DSV4FLASH_API_KEY`。按实际调用方注入环境变量。只提交空值或占位符模板，禁止把密钥写入前端、日志、工单或测试样例。
+- 如已推送，在火山方舟撤销泄露的密钥，核查异常用量和账单。仍有调用时，单独配置新密钥并重启使用它的服务。确认旧密钥失效后，在 GitHub 的 Secret scanning 中以 Revoked 关闭对应告警。删除当前文件或分支后，历史提交和已有副本仍可能含有旧值。
+
 ## 从失败位置排查
 
 1. **静态检查**。Python 3.12、Ruff 0.17.7。执行 `python -m scripts.check_docs` 验证仓库内文档引用、[现行模块导航](README.md)和[历史索引](archive/README.md)，再执行 `make lint`、`bash -n scripts/deploy_remote.sh` 和 `go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.9 -shellcheck=""`。Go 使用 1.25。前端在 Node.js 22 执行 `npm ci --legacy-peer-deps`、`npm run lint` 和 `npm run build`。

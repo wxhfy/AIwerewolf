@@ -27,6 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - name: Check for VolcEngine Ark keys
+        run: sh scripts/check_ark_keys.sh
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"

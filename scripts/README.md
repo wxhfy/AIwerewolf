@@ -16,6 +16,7 @@ python -m scripts.view_local_room "$ROOM_ID" --port 3001
 
 | 任务 | 入口和前提 | 实际影响 |
 | --- | --- | --- |
+| 方舟密钥检查 | 在 Git 仓库根目录运行 `sh scripts/check_ark_keys.sh` | 只扫描暂存快照，不输出匹配行。发现泄露时按[处置步骤](../docs/CI_CD.md#方舟密钥防护)处理 |
 | 文档一致性 | [check_docs.py](check_docs.py)，在仓库根目录运行 `python -m scripts.check_docs` | 离线检查相对链接、标题、导航和历史文件标识。工作区按 Git 文件清单检查，包含未忽略的新文档。源码包可脱离 Git 运行。不校验外部网站 |
 | 本机模型房流程 | [e2e_smoke.py](e2e_smoke.py)，按[离线回归](../DEPLOY.md#离线回归)运行 | 拉起临时 API 和 Match Worker，用 SQLite 及模拟响应验证建房至终局 |
 | 容器联调 | 按[无密钥演练](../DEPLOY.md#无密钥演练)启动后运行 `python -m scripts.compose_smoke --port 18080 --grafana-port 13002 --expected-apis 2` | 写入新局，检查直播续接、评分、报告、采集目标和消息确认 |
