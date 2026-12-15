@@ -252,3 +252,53 @@ def test_speaking_task_reaches_client_with_phase_specific_goal_and_no_extra_call
     task = json.loads(user["content"].split("\n", 1)[1])["decision_context"]["current_task"]
     assert objective in task["decision_frame"]["objective"]
     assert task["discussion"]["speeches"][0]["text"] == "我坚持之前的判断。"
+
+
+@pytest.mark.parametrize("role", ["Werewolf", "WhiteWolfKing"])
+def test_public_wolf_speech_omits_night_log_and_its_memory_copies(role):
+    marker = "private attack target"
+    req = request(
+        event(2, "PRIVATE_INFO", "NIGHT_WOLF_ACTION", visibility="private", message=marker),
+        talk(3, "id3", "先讨论警徽。"),
+        role=role,
+    )
+    memory = {
+        "working_memory": [marker],
+        "retrieved_episodes": [{"source": "private", "phase": "NIGHT_WOLF_ACTION", "content": marker}],
+        "confirmed_private_facts": [{"event_seq": 1, "summary": marker}],
+        "last_action": {"phase": "NIGHT_WOLF_ACTION", "response": {"speech": marker}},
+    }
+    req = replace(req, information_state=replace(req.information_state, private_memory=(memory,)))
+    public = LLMActionPlanner._prompt_payload(req, CTX)
+    assert marker not in str(public["decision_context"])
+    assert "先讨论警徽" in str(public["decision_context"])
+    assert public["decision_context"]["confirmed_private_facts"][0]["role"] == role
+    night = replace(req, decision_point=DecisionPoint(kind="werewolf.attack", sequence=3))
+    assert marker in str(LLMActionPlanner._prompt_payload(night, CTX)["decision_context"])
+    for text in ("根据昨晚的投票，2号选择了1号作为目标。", "狼人团队的选择是基于昨晚的投票结果。"):
+        assert "wolf_private_perspective" in audit_public_speech(req, text).violations
+    assert audit_public_speech(req, "2号所谓的昨晚投票根本不是公开事实。").accepted
+
+
+def test_recovered_speech_does_not_display_unfinished_json_punctuation():
+    result = LLMActionPlanner._partial_selection(
+        '{"option_id":"talk","response":{"speech":"我更怀疑3号。”}, "reasoning'
+    )
+    assert result.response["speech"] == "我更怀疑3号。"
+
+
+@pytest.mark.parametrize("round_name", ["警长选举", "选举警长", "警徽竞选"])
+def test_election_wording_is_grounded_only_in_public_election_ballots(round_name):
+    from backend.eval.speech_signals import speech_signals
+
+    players = [{"id": "p1", "seat": 1}, {"id": "p2", "seat": 2}]
+    ticket = {
+        "id": "public",
+        "phase": "DAY_BADGE_ELECTION",
+        "day": 1,
+        "payload": {"voter_id": "p1", "target_id": "p2"},
+    }
+    text = f"{round_name}时，1号投给了2号"
+    assert speech_signals(text + "。", "p1", players, [ticket], day=1)["grounded_event_ids"] == ["public"]
+    assert not speech_signals(text + "吗？", "p1", players, [ticket], day=1)["grounded_event_ids"]
+    assert not speech_signals(text, "p1", players, [{**ticket, "phase": "DAY_VOTE"}], day=1)["grounded_event_ids"]

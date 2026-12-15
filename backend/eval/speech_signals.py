@@ -53,7 +53,7 @@ def _check_vote(sentence: str, voter: str, target: str, day: int, ballots: list[
     """Return a supporting or contradicting public event. Abstain when scope is ambiguous."""
     if re.search(r"\?|吗|是否|如果|假如|要是|可能|听说|据说|好像|不是|并非", sentence):
         return "", ""
-    election = bool(re.search(r"警徽|竞选|选警长|上警", sentence))
+    election = bool(re.search(r"警徽|竞选|选警长|上警|警长选举|选举警长", sentence))
     if "选择了" in sentence and not election and "投" not in sentence:
         return "", ""
     yesterday = "昨天" in sentence

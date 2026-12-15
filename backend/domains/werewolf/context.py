@@ -32,6 +32,23 @@ def build_decision_context_v1(
     )
     public_events = [event for event in ordered_history if event.get("visibility") == "public"]
     private_events = [event for event in ordered_history if str(event.get("visibility") or "") == "private"]
+    # The public speaker needs its own camp and allies, not a transcript of
+    # the previous wolf meeting. Filter the derived copies as well as events.
+    # Keep the original memory intact for subsequent private actions.
+    if request.decision_point.kind in SPEAKING_TURNS and str(request.domain_metadata.get("role")).lower() in {
+        "werewolf",
+        "whitewolfking",
+    }:
+        private_events = []
+        memory = {
+            **memory,
+            "working_memory": [],
+            "confirmed_private_facts": [],
+            "last_action": {},
+            "retrieved_episodes": [
+                item for item in memory.get("retrieved_episodes") or [] if item.get("source") == "public"
+            ],
+        }
     timeline = [
         item
         for item in (_public_event(event, names) for event in public_events[-limits["public_timeline"] :])
