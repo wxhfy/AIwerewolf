@@ -44,6 +44,7 @@
         <h1>月隐村 · 实机演示</h1>
         <a href="../">入村试玩 →</a>
       </header>
+      <p><a id="other" href="?film=council">换一段　狼队密议与白天追问 · 45 秒</a></p>
       <video controls playsinline preload="none" poster="../moon/nightfall.webp" src="moon-village.mp4"
         aria-label="九人单机入座与七人历史回放，55 秒，无声，含中文字幕"></video>
       <nav aria-label="跳到演示片段">
@@ -53,7 +54,7 @@
         <button data-at="31.92">00:32　回放</button>
         <button data-at="49.12">00:49　评分</button>
       </nav>
-      <p>前半段在九人单机局扮演预言家，其他席位由本地策略控制。后半段换到另一场七人模型局的历史选段，按章节回看线索与终局评分。全片无声，附中文字幕。</p>
+      <p id="intro">前半段在九人单机局扮演预言家，其他席位由本地策略控制。后半段换到另一场七人模型局的历史选段，按章节回看线索与终局评分。全片无声，附中文字幕。</p>
       <p role="status" hidden>当前浏览器未能播放，请下载 MP4 后观看。</p>
       <footer>
         <a href="../#/demo/replay">亲自回看七人局</a>
@@ -63,6 +64,25 @@
     </main>
     <script>
       const film = document.querySelector("video");
+      if (new URLSearchParams(location.search).get("film") === "council") {
+        document.title = document.querySelector("h1").textContent = "月隐村 · 夜谈与追问";
+        const other = document.getElementById("other");
+        other.href = "./";
+        other.textContent = "换一段　预言家入座与七人历史回放 · 55 秒";
+        film.src = "council.mp4";
+        film.style.aspectRatio = "1440 / 1088";
+        film.setAttribute("aria-label", "九人快速桌，狼队密议与多轮追问，45 秒，无声，含中文字幕");
+        document.querySelector("[download]").href = "council.mp4";
+        document.getElementById("intro").textContent =
+          "两局九人快速桌实录。先当狼人，约好让 6 号悍跳预言家。约 20 秒时切换到另一局，作为村民劝 5 号改票，再找 3 号评理。全片无声，附中文字幕。";
+        const chapters = [[0,"密议"],[8.3,"悍跳安排"],[15.6,"天亮"],[20.05,"换局"],[28.5,"追问"],[39.6,"开票"]];
+        document.querySelector("nav").replaceChildren(...chapters.map(([time, name]) => {
+          const button = document.createElement("button");
+          button.dataset.at = time;
+          button.textContent = "00:" + String(Math.floor(time)).padStart(2, "0") + "　" + name;
+          return button;
+        }));
+      }
       const statusLine = document.querySelector('[role="status"]');
       film.addEventListener("error", () => { statusLine.hidden = false; });
       film.addEventListener("playing", () => { statusLine.hidden = true; });

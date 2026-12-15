@@ -47,6 +47,7 @@ const digest = file => "sha256-" + createHash("sha256").update(readFileSync("dis
 await build({
     entryPoints: ["worker.js"],
     outfile: "dist/worker.js",
+    charset: "utf8",
     bundle: true,
     minify: true,
     platform: "browser",
@@ -108,4 +109,6 @@ console.log("Pages", version, files.length, "assets");
 // and keep the game cache version independent of edits to the recording.
 mkdirSync("dist/demo");
 cpSync("demo/index.html", "dist/demo/index.html");
-cpSync("../../docs/assets/moon-village.mp4", "dist/demo/moon-village.mp4");
+for (const film of ["moon-village", "council"]) {
+    cpSync("../../docs/assets/" + film + ".mp4", "dist/demo/" + film + ".mp4");
+}

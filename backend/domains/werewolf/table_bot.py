@@ -8,6 +8,8 @@ from random import Random
 
 from backend.agent_harness.contracts import ActionOption
 from backend.agent_harness.contracts import DecisionRequest
+from backend.domains.werewolf.table_roleplay import Temperament
+from backend.domains.werewolf.table_roleplay import numbers
 
 # 只认句首或分句开头的直接表态，避免把“不投 3 号”“聊聊投 4 号的事”算作指控。
 _STANCE = re.compile(
@@ -38,9 +40,9 @@ class _Debate:
         self.spoken: set[str] = set()
         self.my_pledge: str | None = None
 
-    def hear(self, event, day, me, by_seat):
+    def hear(self, event, day, me, by_seat, text=None):
         data = event["payload"]
-        speaker, text = data["actor_id"], data["speech"]
+        speaker, text = data["actor_id"], data["speech"] if text is None else text
         current = event["day"] == day
         if current:
             self.spoken.add(speaker)
@@ -175,7 +177,8 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
     promised = None
     version = request.domain_metadata.get("bot_version", 2)
     debate = _Debate() if version >= 3 else None
-    pledge = options[0].action_type == "pledge"
+    personality = Temperament(me["seat"], info.visible_history, day) if version >= 5 else None
+    pledge = options[0].action_type in {"pledge", "retort"}
     legacy = request.domain_metadata.get("bot_version") == 1
     revealed = None if legacy else request.domain_metadata.get("revealed_idiot")
     for event in info.visible_history:
@@ -216,8 +219,10 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
                     if speaker != me["id"] and event["day"] == day:
                         recent.append((speaker, accused))
             continue
+        if personality:
+            text = numbers(text)
         if debate:
-            debate.hear(event, day, me["id"], by_seat)
+            debate.hear(event, day, me["id"], by_seat, text)
         claims_seer = "我是预言家" in text or "我跳预言家" in text
         if claims_seer:
             claims.add(speaker)
@@ -227,6 +232,8 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
             accused = by_seat.get(int(number))
             if accused not in seats or speaker == accused:
                 continue
+            if personality:
+                personality.remember(speaker, accused, event["day"])
             pressure[accused] += 1.0 if event["day"] == day else 0.3
             if verb == "查杀":
                 pressure[accused] += 1.6
@@ -259,6 +266,8 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
                 scores[pid] -= 3.5
         if debate:
             scores[pid] = debate.adjust(scores[pid], pid, me, pack)
+            if personality:
+                scores[pid] += personality.bias(pid, pressure[pid], debate)
         if pid in checks:
             scores[pid] += 20 if checks[pid] else -10
         if pid in pack:
@@ -272,6 +281,13 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
         scores[revealed] = float("-inf")
     target = max(others, key=scores.get) if others else me["id"]
     challenged = debate and target in debate.accusers.get(me["id"], ()) and target not in pack
+    if personality and options[0].action_type == "retort":
+        seat, line = personality.retort(
+            promised or target, others, debate, votes, checks, suspects, claims, pack, revealed
+        )
+        if not personality.calls:
+            line += f"我投{seat}号。"
+        return next(o for o in options if o.parameters["target_id"] == seat), line
     if pledge and debate:
         if (
             promised in others
@@ -285,6 +301,9 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
         return choice, debate.answer(rng, me["id"], target, seats, checks, votes, suspects, promised)
     if challenged and kind == "VOTE":
         promised = target
+    if personality and personality.position and view["phase"] != "DAY_PK_SPEECH":
+        # The last reply guides the vote. The original pledge remains in the audit.
+        debate.my_pledge = personality.position
     if debate and debate.my_pledge in others:
         my_pledge = debate.my_pledge
         # A subsequent accusation or a new lead can break a promise. A wolf under
@@ -301,9 +320,16 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
         promised = target
     if options[0].action_type == "talk":
         if debate and kind == "TALK" and view["phase"] == "DAY_SPEECH":
+            if personality and not checks:
+                line = personality.speak(target, others, claims, pack, debate, votes, suspects, recent)
+                if line and not any(
+                    e["day"] == day and _signature(e["payload"].get("speech", "")) == _signature(line)
+                    for e in info.visible_history
+                ):
+                    return options[0], line
             if challenged and not checks:
                 n = seats[target]
-                if pack and not (pack & claims) and rng.random() < 0.65:
+                if pack and not (pack & claims) and not (personality and personality.plan) and rng.random() < 0.65:
                     return options[0], f"{n}号先别急着要我的命。我跳预言家，查杀{n}号。今天就在我们俩里选。"
                 line = rng.choice(_LINES["deny"]).format(n=n)
             else:
@@ -313,7 +339,9 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
                 for e in info.visible_history
             ):
                 return options[0], line
-        return options[0], _speak(request, rng, target, seats, checks, votes, claims, pack, suspects, recent)
+        return options[0], _speak(
+            request, rng, target, seats, checks, votes, claims, pack, suspects, recent, personality
+        )
     targets = [o for o in options if o.parameters.get("target_id")]
     if not targets:
         return options[0], ""
@@ -334,6 +362,10 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
         targets = [o for o in targets if o.parameters["target_id"] != revealed] or targets
         targets = [o for o in targets if o.parameters["target_id"] not in checks] or targets
     elif kind == "WOLF_TEAM_VOTE":
+        if personality and personality.intent:
+            agreement = next((o for o in targets if o.parameters["target_id"] == personality.intent), None)
+            if agreement:
+                return agreement, ""
         proposal = request.domain_metadata.get("pack_proposal")
         if proposal and rng.random() < (0.86 if proposal in claims else 0.58):
             agreement = next((o for o in targets if o.parameters["target_id"] == proposal), None)
@@ -375,7 +407,7 @@ def _signature(text: str) -> str:
     return re.sub(r"\d+", "#", text)
 
 
-def _speak(request, rng, target, seats, checks, votes, claims, pack, suspects, recent):
+def _speak(request, rng, target, seats, checks, votes, claims, pack, suspects, recent, personality):
     info = request.information_state
     view = info.observation
     me = view["player_id"]
@@ -445,7 +477,7 @@ def _speak(request, rng, target, seats, checks, votes, claims, pack, suspects, r
             ]
         )
     if kind == "BADGE_SPEECH":
-        if pack and not (pack & claims) and rng.random() < 0.55:
+        if pack and not (pack & claims) and not (personality and personality.plan) and rng.random() < 0.55:
             if request.domain_metadata.get("bot_version") == 1:
                 return f"我跳预言家，昨晚验到{n}号是狼。警徽给我，明晚再验一个。"
             return f"我跳预言家，查杀{n}号。警徽给我，明晚再验一个。"

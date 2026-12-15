@@ -26,7 +26,14 @@ export const boards = [
   },
 ] as const;
 export type Board = (typeof boards)[number];
-export type Player = { seat: number; name: string; known?: boolean; role?: Role };
+export type Player = {
+  seat: number;
+  name: string;
+  style?: string;
+  habit?: string;
+  known?: boolean;
+  role?: Role;
+};
 export type Turn = {
   seq: number;
   day: number;
@@ -34,6 +41,8 @@ export type Turn = {
   kind: string;
   weight?: number;
   pledge?: number;
+  retort?: number;
+  addressed?: number;
   actor: number | null;
   target: number | null;
   text: string;

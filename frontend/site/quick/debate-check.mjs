@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { playTurn } from "./game.js";
 
 function firstDay(seed, speech) {
-    const game = { seed, count: 9, mode: "play", role: "Villager", bot_version: 4, moves: [] };
+    const game = { seed, count: 9, mode: "play", role: "Villager", bot_version: 5, moves: [] };
     let spoke = false;
     for (let step = 0; step < 24; step++) {
         const { events, prompt, winner } = playTurn(game);

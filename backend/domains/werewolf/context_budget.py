@@ -158,6 +158,8 @@ class ContextTokenBudgetManager:
             # Keep at least one attributed voice and ballot ahead of duplicate
             # timeline entries. On tiny budgets they too are optional.
             discussion = task.get("discussion") or {}
+            if discussion.get("prior_reply"):
+                candidates.append((("decision_context", "current_task", "discussion", "prior_reply"), "discussion", 70))
             for key in ("speeches", "ballots"):
                 items = discussion.get(key) or []
                 if items:

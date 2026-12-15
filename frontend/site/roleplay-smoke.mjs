@@ -1,0 +1,131 @@
+// Real UI and IndexedDB. Only the shuffle seed is pinned; the outcome is played, not injected.
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+
+const url = process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/";
+const browser = await chromium.launch();
+async function play(seed, role, width) {
+    const page = await browser.newPage({ viewport: { width, height: 850 }, reducedMotion: "reduce" });
+    page.setDefaultTimeout(Number(process.env.WEB_TIMEOUT_MS) || 20000);
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.addInitScript((value) => {
+        const random = crypto.getRandomValues.bind(crypto);
+        crypto.getRandomValues = (values) =>
+            values instanceof Uint32Array && values.length === 1 ? values.fill(value) : random(values);
+    }, seed);
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const click = (name) => button(name).click();
+    const seat = (n) =>
+        page
+            .locator(".seat")
+            .nth(n - 1)
+            .click();
+    const confirm = () => page.locator(".actionBtns .goldBtn:enabled").click();
+    const draft = page.locator("#talk:enabled");
+    const log = page.locator(".logBody");
+    const fit = async () => assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    async function reach(selector) {
+        for (let i = 0; i < 90; i++) {
+            await page
+                .locator(".skip:enabled, .seat.legal:enabled, #talk:enabled, .actionBtns :enabled, .ending, .issue")
+                .first()
+                .waitFor();
+            if (await page.locator(selector).count()) return;
+            if (await page.locator(".skip:enabled").count()) await page.locator(".skip").click();
+            else if (await draft.count()) {
+                await draft.fill("过。");
+                await click("结束发言");
+            } else if (await button("不上警").count()) await click("不上警");
+            else if (await page.locator(".seat.legal:enabled").count()) {
+                await page.locator(".seat.legal:enabled").first().click();
+                await confirm();
+            } else assert.fail("未能推进到 " + selector);
+        }
+        assert.fail("超出行动次数");
+    }
+    await page.goto(url);
+    await page.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes");
+    for (const name of ["入座", role, "确认入座", "开始"]) await click(name);
+    if (role === "狼人") {
+        await reach(".council");
+        const target = page.getByLabel("密议目标");
+        await target.selectOption("plot:2");
+        await click("听听队友");
+        await reach(".council");
+        assert.equal(await log.locator(".whisper").count(), 3);
+        await click("安排悍跳");
+        await page.getByLabel("悍跳队友").selectOption("6");
+        await target.selectOption("bluff:6:3");
+        await fit();
+        await click("约定战术");
+        await reach(".seat.legal:enabled");
+        assert.equal(await log.locator(".whisper.personal").count(), 5);
+        assert.equal(await log.getByText("提议夜袭", { exact: true }).count(), 0);
+        await page.context().setOffline(true);
+        await page.reload();
+        await page.locator(".seat.legal:enabled").first().waitFor();
+        assert.equal(await page.locator(".council").count(), 0);
+        assert.equal(await log.locator(".whisper.personal").count(), 5);
+        await seat(2);
+        await confirm();
+        await reach("#talk:enabled");
+        assert.match(await log.innerText(), /狼队决定夜袭 2 号/);
+        await draft.fill("过。");
+        await click("结束发言");
+        await reach(".turnRow");
+        assert.match(await log.innerText(), /我跳预言家，查杀3号/);
+        assert.equal(await log.locator(".line.speech").filter({ hasText: "狼队密议" }).count(), 0);
+    } else {
+        await reach("#talk:enabled");
+        await click("笔记");
+        await page.getByLabel("查阅座位").selectOption("4");
+        assert.match(await page.locator(".habit").innerText(), /记仇/);
+        await click("记事");
+        await seat(5);
+        await click("问 5 号投谁");
+        await reach(".followUp");
+        await page.getByText("5 号报票 2 号", { exact: true }).waitFor();
+        await draft.fill("别投２号，改投四号。");
+        await fit();
+        await click("继续追问");
+        await reach(".followUp");
+        assert.match(await page.locator(".announcement p").innerText(), /我改投4号/);
+        await click("跟票");
+        assert.match(await draft.inputValue(), /跟5号，今天投4号/);
+        await draft.fill("");
+        const recipient = page.getByLabel("追问对象");
+        await recipient.selectOption("3");
+        await click("请他评理");
+        await page.context().setOffline(true);
+        await page.reload();
+        await draft.waitFor();
+        assert.equal(await recipient.inputValue(), "3");
+        assert.match(await draft.inputValue(), /你同意5号/);
+        await click("继续追问");
+        await reach("#talk:enabled");
+        assert.match(await page.locator(".announcement p").innerText(), /5号.*4号/);
+        assert.equal(await page.locator(".followUp").count(), 0);
+        await draft.fill("过。");
+        await click("结束发言");
+        await reach(".turnRow");
+        await seat(4);
+        await confirm();
+    }
+    await reach(".ending");
+    if (role === "村民") {
+        assert.equal(await log.locator(".whisper").count(), 0);
+        await click("票型");
+        assert.match(await page.locator(".pledgeProof").innerText(), /5 号报票 2 号.*改投 4 号/);
+    }
+    await fit();
+    assert.deepEqual(errors, []);
+    console.log("PASS", role, width, await page.locator(".announcer").innerText());
+    await page.close();
+}
+try {
+    await play(6, "狼人", 390);
+    await play(1, "村民", 1366);
+} finally {
+    await browser.close();
+}

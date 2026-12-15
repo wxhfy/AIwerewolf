@@ -44,9 +44,9 @@ try {
     await draft.fill("我有个疑问。");
     await seat(3);
     await press("问 3 号投谁");
-    await page.getByText("3 号报票 2 号", { exact: true }).waitFor();
+    await page.getByText("3 号报票 9 号", { exact: true }).waitFor();
     const response = await page.locator(".announcement p").textContent();
-    assert.match(response, /我投2号/);
+    assert.match(response, /我投9号/);
     await page.context().setOffline(true);
     await page.reload();
     await draft.waitFor();
@@ -64,14 +64,14 @@ try {
     await press("记事");
     assert.match(await page.locator(".logBody").textContent(), /你说投3号，最后却投了4号/);
     await press("票型");
-    assert.match(await page.locator(".pledgeProof").innerText(), /3 号报票 2 号.*如约投出/);
+    assert.match(await page.locator(".pledgeProof").innerText(), /3 号报票 9 号.*如约投出/);
     await press("听原话");
     assert.equal(await page.locator(".announcement p").textContent(), response);
     assert.equal(await page.locator(".pledgeProof").count(), 0);
     assert.equal(await page.locator(".seat small:empty").count(), 8);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.deepEqual(errors, []);
-    console.log("PASS 点名问票、断网刷新、接话草稿、改票追问、加赛、结算回听不提前显示票型");
+    console.log("PASS 点名问票、断网刷新、接话草稿、改票追问、结算回听不提前显示票型");
 } finally {
     await browser.close();
 }

@@ -114,6 +114,7 @@ export function useTable(id: string) {
             if (original) saveSession(draft + next.revision, original);
           }
           saveSession(draft + command.revision);
+          saveSession(draft + command.revision + ".to");
           clearCommand();
         }
       } catch (e) {

@@ -99,6 +99,7 @@ export const Journal = memo(function Journal({
         (e) =>
           e.actor === seat ||
           e.target === seat ||
+          e.addressed === seat ||
           (e.kind === "speech" && e.text.split(seatNumber).some((part) => namesSeat(part, seat))),
       )
     : visible;
@@ -144,6 +145,11 @@ export const Journal = memo(function Journal({
                 {value}
               </button>
             ))}
+          {players[seat - 1].style && (
+            <p className="habit">
+              <b>{players[seat - 1].style}</b> · {players[seat - 1].habit}
+            </p>
+          )}
           <small>{canMark ? "标记仅自己可见，再点一次取消。" : "按时间查阅发言、他人点名和票型。"}</small>
         </div>
       )}
@@ -194,13 +200,21 @@ const JournalLine = memo(function JournalLine({
 }) {
   return (
     <div className={"line " + e.kind + (firstVote ? " firstVote" : "") + (e.private ? " personal" : "")}>
-      {e.kind === "speech" ? (
+      {e.kind === "speech" || e.kind === "whisper" ? (
         <>
           <b>
             {e.actor} 号 {players[e.actor! - 1].name}
             <small>
-              {seat && "第 " + e.day + " 天 · "}
-              {e.pledge ? `当面报票 · ${e.pledge} 号` : phaseText[e.phase]}
+              {seat && "第 " + e.day + (e.kind === "whisper" ? " 夜 · " : " 天 · ")}
+              {e.kind === "whisper"
+                ? "狼队密议"
+                : e.addressed
+                  ? `问 ${e.addressed} 号`
+                  : e.retort
+                    ? "回应追问"
+                    : e.pledge
+                      ? `当面报票 · ${e.pledge} 号`
+                      : phaseText[e.phase]}
             </small>
           </b>
           <p>
@@ -224,7 +238,9 @@ const JournalLine = memo(function JournalLine({
               第 {e.day} {e.phase.startsWith("NIGHT") ? "夜" : "天"}
             </small>
           )}
-          {e.private && human && <small>仅自己可见</small>}
+          {e.private && human && (
+            <small>{e.phase === "NIGHT_WOLF_ACTION" ? "仅狼队可见" : "仅自己可见"}</small>
+          )}
           {describe(e, players)}
         </>
       )}

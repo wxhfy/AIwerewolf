@@ -50,6 +50,8 @@ def project_timeline(source: Iterable[dict], seats: dict[str, int], viewer: int 
             kind, target = "check", data["target_id"]
             actor = recipients[0] if recipients else None
             text = "狼人" if data["is_wolf"] else "好人"
+        elif kind == "PRIVATE_INFO" and private and data.get("kind") in {"plot", "assign", "intent", "bluff", "cover"}:
+            kind, actor, target, text = "whisper", data["actor_id"], data["target_id"], data["speech"]
         elif kind == "PRIVATE_INFO" and data.get("kind") == "wolf_attack_tally":
             kind, target, text = "skill", data["target_id"], "狼队决定夜袭"
         elif kind == "HUNTER_SHOT":
@@ -84,6 +86,17 @@ def project_timeline(source: Iterable[dict], seats: dict[str, int], viewer: int 
                     if kind == "speech" and data.get("kind") == "pledge"
                     else {}
                 ),
+                **(
+                    {"addressed": seats[str(data["target_id"])]}
+                    if kind == "speech" and data.get("kind") == "question"
+                    else {}
+                ),
+                **(
+                    {"retort": seats[str(data["target_id"])]}
+                    if kind == "speech" and data.get("kind") == "retort"
+                    else {}
+                ),
+                **({"order": data["kind"]} if kind == "whisper" else {}),
                 **({"weight": data.get("vote_weight", 1)} if kind == "vote" else {}),
             }
         )

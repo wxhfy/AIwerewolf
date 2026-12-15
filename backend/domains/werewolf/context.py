@@ -224,6 +224,33 @@ def _profile_behavior_v1(persona: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _coordination(request: DecisionRequest) -> str:
+    """Use the same role-safe live roster at night and day, never a copied night transcript."""
+    if request.decision_point.kind not in {"werewolf.wolf_team_vote", "werewolf.talk", "werewolf.badge_speech"}:
+        return ""
+    if request.domain_metadata.get("role") not in {"Werewolf", "WhiteWolfKing"}:
+        return ""
+    info = request.information_state
+    wolves = sorted(
+        (p for p in info.observation.get("known_wolves", []) if p.get("alive") and p.get("seat")),
+        key=lambda p: p["seat"],
+    )
+    if len(wolves) < 2 or request.actor.actor_id not in {p["id"] for p in wolves}:
+        return ""
+    # Prefer an existing public claimant. Otherwise use a single spokesperson.
+    claims = [
+        item.get("speaker_id")
+        for item in (info.private_memory or ({},))[0].get("recent_claims", [])
+        if item.get("kind") == "role_claim" and item.get("value") == "Seer" and not item.get("retracted")
+    ]
+    lead = next((w for w in wolves if w["id"] in claims), wolves[0])
+    if lead["id"] == request.actor.actor_id:
+        if lead["id"] in claims:
+            return "已公开自称预言家，核对自己之前的说法。若被质疑，解释矛盾或主动撤回。"
+        return "若还没有同伴跳预言家，你可尝试悍跳。先找能解释的公开分歧，风险太大就隐藏身份。"
+    return "不要重复跳预言家。若同伴受质疑，只用公开发言或真实明票反驳一处漏洞，不要盲目担保。"
+
+
 def _decision_frame(request: DecisionRequest) -> dict[str, Any]:
     kind = request.decision_point.kind
     common = {
@@ -236,8 +263,17 @@ def _decision_frame(request: DecisionRequest) -> dict[str, Any]:
             "Prefer a coherent stance supported by one or two relevant observations over listing the whole context.",
         ],
     }
+    coordination = _coordination(request)
+    tactic = {"coordination": coordination} if coordination else {}
     if kind in SPEAKING_TURNS:
-        return {"objective": SPEAKING_TURNS[kind]}
+        return {"objective": SPEAKING_TURNS[kind], **tactic}
+    if kind == "werewolf.wolf_team_vote":
+        return {
+            "objective": "在合法目标中决定今晚夜袭谁。对照已有提议与公开发言，决定跟随还是提出替代人选。白天只用公开理由，绝不能复述内部安排。",
+            "proposals": request.information_state.observation.get("pack_proposals", []),
+            **tactic,
+        }
+
     if kind in {"werewolf.vote", "werewolf.badge_election"}:
         return {
             **common,

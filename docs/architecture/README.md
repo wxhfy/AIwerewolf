@@ -39,7 +39,7 @@ PostgreSQL 保存服务端可恢复状态。本机预览可以用 SQLite。图�
 
 ## 按一次操作找实现
 
-1. **入座和投票**。[前端](../../frontend/components/table/useTable.ts)提交操作，静态构建换用[本机存档](../../frontend/site/store.js)与[浏览器 Worker](../../frontend/site/worker.js)，服务版使用 [HTTP](../../frontend/components/table/transport.ts) 与[快速桌服务](../../backend/application/matches/table_service.py)。两端都用 [QuickTable](../../backend/application/matches/quick.py) 重建历史。旧事件前缀不一致时保留原记录并拒绝写入。
+1. **入座和投票**。[前端](../../frontend/components/table/useTable.ts)提交操作，静态构建换用[本机存档](../../frontend/site/store.js)与[浏览器 Worker](../../frontend/site/worker.js)，服务版使用 [HTTP](../../frontend/components/table/transport.ts) 与[快速桌服务](../../backend/application/matches/table_service.py)。两端都用 [QuickTable](../../backend/application/matches/quick.py) 重建历史。旧事件前缀不一致时保留原记录并拒绝写入。第五版的[性格表](../../backend/domains/werewolf/table_roleplay.json)由两个运行时共用。[快速桌策略](../../backend/domains/werewolf/table_roleplay.py)从该角色可见的事件还原旧票、争论和当日战术，私语只发给当夜存活的狼队成员。模型房沿用独立的[决策上下文](../../backend/domains/werewolf/context.py)，夜间仅传已确认提议的双方座号，公开发言不附夜谈内容。
 2. **模型行动**。[对局进程](../../backend/application/matches/executor.py)按[任务租约](../../backend/application/matches/repository.py)推进。[引擎](../../backend/engine/game.py)先固定同轮投票各席视角，再由[运行时](../../backend/application/agents/harness_runtime.py)按模型地址限制并发。返回顺序不改变记录顺序。已确认决策可重放，外部模型返回后、提交前中断仍可能重复计费。
 3. **观看和续读**。[查询层](../../backend/infrastructure/persistence/match_feed.py)用同一条 SQL 读取任务对应的对局状态和指定视角的快照。直播每页最多 64 帧，归还连接后解析 JSON。[推送层](../../backend/interfaces/http/match_stream.py)在线程里查询、投影和编码，主事件循环发送数据。[接收方](../../frontend/hooks/useRoomStream.ts)只在同一条连接内拼接增量。
 4. **赛后处理**。[终局事务](../../backend/infrastructure/persistence/completion.py)同时确认胜负和分析调度。[分析服务](../../backend/application/analysis/service.py)执行评分、报告和学习检查。报告能打开不代表建议已获采用。下一局首次领取时冻结可用建议，重试沿用原快照。

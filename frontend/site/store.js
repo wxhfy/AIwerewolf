@@ -130,7 +130,7 @@ export async function post(path, payload) {
       count,
       role,
       seed: crypto.getRandomValues(new Uint32Array(1))[0],
-      bot_version: 4,
+      bot_version: 5,
       moves: [],
     };
     const table = await simulate(game);

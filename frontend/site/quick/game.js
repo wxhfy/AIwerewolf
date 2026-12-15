@@ -1,5 +1,6 @@
 // Browser implementation of the QuickTable replay contract. No mutable match
 // state survives a call. parity.py exercises the same command log in Python.
+import { profile, council, numbers } from "./roleplay.js";
 import { Random } from "./rng.js";
 import { chooseMove, digits } from "./bot.js";
 import { optionsFor } from "./options.js";
@@ -78,7 +79,7 @@ class Table {
         const move = this.moves[this.cursor++];
         const option = options.find(item => item.id === move.option);
         const speech = (move.speech ?? "").trim();
-        if (!option || (option.type === "talk") !== Boolean(speech)) throw new Error("Illegal move");
+        if (!option || ["talk","press"].includes(option.type) !== Boolean(speech) || [...speech].length > 140) throw new Error("Illegal move");
         return { option, speech };
     }
 
@@ -106,17 +107,28 @@ class Table {
     discussionTurn(options) {
         const ask = this.alive.filter(p => p.seat !== this.human && p.seat !== this.state.revealed)
             .map(({ seat }) => ({ id: "ask:" + seat, type: "ask", target: seat }));
-        const move = this.select("TALK", [...options, ...ask]);
-        const match = /^(\p{Nd}{1,2})\s*号[，,、 ]*你?(?:这轮|今天)?(?:打算|准备|想|会)?(?:投|票给|出)谁[?？。！!]*$/u.exec(move.speech);
-        const seat = move.option.target ?? (match && ask.find(o => o.target === Number(digits(match[1])))?.target);
+        const press = this.version >= 5 ? ask.map(o => ({ id: "press:" + o.target, type: "press", target: null })) : [];
+        const move = this.select("TALK", [...options, ...ask, ...press]);
+        const match = /^(\p{Nd}{1,2})\s*号[，,、 ]*你?(?:这轮|今天)?(?:打算|准备|想|会)?(?:投|票给|出)谁[?？。！!]*$/u.exec(this.version >= 5 ? numbers(move.speech) : move.speech);
+        const seat = move.option.type === "press" ? Number(move.option.id.split(":")[1]) : move.option.target ?? (match && ask.find(o => o.target === Number(digits(match[1])))?.target);
         if (!seat) return move;
+        this.exchange(move, seat, "pledge");
+        for (let i = 0; press.length && i < 2; i++) {
+            const next = this.select("TALK", [...options, ...press]);
+            if (next.option.type === "talk") return next;
+            this.exchange(next, Number(next.option.id.split(":")[1]), "retort");
+        }
+        return this.select("TALK", options);
+    }
+
+    exchange(move, seat, kind) {
         this.emit("speech", this.human, null, move.speech || `${seat}号，你今天打算投谁？`);
+        if (move.option.type === "press") this.history.at(-1).event.addressed = seat;
         const candidates = this.alive.filter(p => p.seat !== seat)
-            .map(p => ({ id: "pledge:" + p.seat, type: "pledge", target: p.seat }));
+            .map(p => ({ id: kind + ":" + p.seat, type: move.option.type === "press" ? "retort" : "pledge", target: p.seat }));
         const answer = this.bot("TALK", this.player(seat), candidates);
         this.emit("speech", seat, null, answer.speech);
-        this.history.at(-1).event.pledge = answer.option.target;
-        return this.select("TALK", options);
+        this.history.at(-1).event[kind] = answer.option.target;
     }
 
     kill(seat, reason) {
@@ -145,6 +157,44 @@ class Table {
         this.emit("badge", former, next, next ? "移交警徽" : "撕毁警徽");
     }
 
+    consult(player, pack) {
+        const kind = "WOLF_TEAM_VOTE";
+        const options = optionsFor(kind, player, this.players, this.state);
+        const targets = options.map(o => o.target).filter(Boolean);
+        const claims = targets.filter(p => this.visible(player.seat).some(e => e.kind === "speech" && e.actor === p &&
+            /我是预言家|我跳预言家/.test(e.text)));
+        const discuss = (order, actor, target) => council(order, actor, target, pack, claims, (tag, speaker, seat, text) => {
+            this.emit("whisper", speaker, seat, text, pack);
+            this.history.at(-1).event.order = tag;
+        });
+        const rivals = targets.filter(t => t !== this.state.revealed);
+        if (player.seat !== this.human) {
+            const answer = this.bot(kind, player, options);
+            const target = answer.option.target;
+            if (target && player.seat === pack[0] && !pack.includes(this.human)) {
+                discuss("plot", pack[0], target);
+                const rival = rivals.findLast(p => p !== target);
+                if (this.state.day === 1 && rival && profile(pack[1]).counter >= 1) discuss("bluff", pack[1], rival);
+                else if (this.state.day > 1) discuss("cover", pack[0], pack[0]);
+            }
+            return answer;
+        }
+        const action = (type, args) => ({ id: type + ":" + args, type, target: null });
+        let proposals = targets.map(t => action("plot", t));
+        const allies = pack.slice(1);
+        let tactics = allies.flatMap(p => rivals.map(t => action("bluff", p + ":" + t)));
+        tactics.push(...pack.filter(p => allies.some(ally => ally !== p)).map(p => action("cover", p)));
+        for (;;) {
+            const move = this.select(kind, [...options, ...proposals, ...tactics]);
+            const order = move.option.type;
+            if (!["plot", "bluff", "cover"].includes(order)) return move;
+            const args = move.option.id.split(":").slice(1).map(Number);
+            discuss(order, order === "bluff" ? args[0] : player.seat, args.at(-1));
+            if (order === "plot") proposals = [];
+            else tactics = [];
+        }
+    }
+
     night() {
         const state = this.state;
         if (state.day) this.select("CONTINUE", [button("next")]);
@@ -165,7 +215,8 @@ class Table {
         const wolves = this.alive.filter(wolf);
         const pack = wolves.map(seatOf);
         const attacks = wolves.map(p => {
-            const { target } = this.ask("WOLF_TEAM_VOTE", p).option;
+            const { target } = (this.version >= 5 && pack.length > 1
+                ? this.consult(p, pack) : this.ask("WOLF_TEAM_VOTE", p)).option;
             this.emit("skill", p.seat, target, "提议夜袭", pack);
             return { target };
         });
@@ -342,7 +393,9 @@ class Table {
         const players = this.players.map(p => {
             const known = !this.human || p.seat === this.human || (wolf(this.player(this.human)) && wolf(p));
             const name = p.seat === this.human ? "你" : names[p.seat - 1];
-            return { seat: p.seat, name, ...(known || this.winner ? { known, role: p.role } : {}) };
+            const voice = this.version >= 5 && p.seat !== this.human && profile(p.seat);
+            return { seat: p.seat, name, ...(known || this.winner ? { known, role: p.role } : {}),
+                ...(voice ? { style: voice.style, habit: voice.habit } : {}) };
         });
         return {
             players, human: this.human, prompt: this.prompt, revision: this.cursor,

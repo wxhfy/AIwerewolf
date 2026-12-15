@@ -92,6 +92,28 @@ class WerewolfDecisionAdapter:
             "observations": view.observations,
             "legal_targets": view.legal_targets,
         }
+        if request_kind == "WOLF_TEAM_VOTE" and view.known_wolves:
+            # NIGHT_ACTION contains reasoning and provider data. Forward only the
+            # seats of actual votes delivered to this actor for this decision.
+            pack = {w["id"]: w["seat"] for w in view.known_wolves if w["alive"]}
+            legal = {o.parameters.get("target_id") for o in options}
+            targets = {p["id"]: p["seat"] for p in view.players if p["id"] in legal}
+            proposals = {}
+            for event in view.private_events:
+                data = event["payload"]
+                voter, target = data.get("actor_id"), data.get("target_id")
+                if (
+                    event["type"] == "NIGHT_ACTION"
+                    and event["day"] == view.day
+                    and event["phase"] == view.phase == "NIGHT_WOLF_ACTION"
+                    and data.get("kind") == "wolf_attack_vote"
+                    and voter in pack
+                    and voter != player.id
+                    and target in targets
+                    and target not in pack
+                ):
+                    proposals[voter] = {"from_seat": pack[voter], "target_seat": targets[target]}
+            observation["pack_proposals"] = list(proposals.values())
         sequence = int(state.phase_cursor.get("__decision_sequence__", len(state.decision_records))) + 1
         state.phase_cursor["__decision_sequence__"] = sequence
         return DecisionRequest(

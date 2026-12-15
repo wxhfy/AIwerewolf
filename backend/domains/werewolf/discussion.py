@@ -90,13 +90,17 @@ def public_discussion(request: DecisionRequest) -> dict[str, Any]:
     for seq in sorted(speeches, reverse=True):
         pid, speech = speeches[seq]
         latest_by_speaker.setdefault(pid, speech)
-    last_turn = latest_by_speaker.pop(actor, {}).get("seq", 0)
+    prior = latest_by_speaker.pop(actor, {})
+    last_turn = prior.get("seq", 0)
+    reply = {}
     chosen = list(latest_by_speaker.items())[:1]
     if actor in seats:
         for pid, speech in latest_by_speaker.items():
             if speech["seq"] <= last_turn:
                 break
             if _addressed(speech["text"], seats[actor], name):
+                if prior:
+                    reply["prior_reply"] = prior
                 if pid != chosen[0][0]:
                     chosen.append((pid, speech))
                 break
@@ -110,4 +114,4 @@ def public_discussion(request: DecisionRequest) -> dict[str, Any]:
             key=lambda v: (v[0] in speakers, v[0] == actor, v[1] == actor, v[1] in speakers, v[2]["seq"]), reverse=True
         )
         references = [v[2] for v in same_round[:3]]
-    return {"speeches": [s[1] for s in reversed(chosen)], "ballots": references}
+    return {"speeches": [s[1] for s in reversed(chosen)], "ballots": references, **reply}

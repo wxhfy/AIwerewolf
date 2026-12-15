@@ -1,5 +1,6 @@
 // Replay counterpart of backend/domains/werewolf/table_bot.py. The bot only
 // consumes this seat's projected events, public roster and legal options.
+import { Temperament, numbers } from "./roleplay.js";
 import answers from "../../../backend/domains/werewolf/table_lines.json" with { type: "json" };
 
 const stance = /(?:^|[，。！？；、,.!?;])\s*(?:这轮|今天)?(?:我(?:的|来|先|更|还是|也|会把)?|先)?(怀疑|质疑|查杀|票给|投|出|归票|想出|票先压在)\s*(\d{1,2})\s*号/g;
@@ -28,6 +29,7 @@ function decimalDigit(char) {
 export const digits = text => text.replace(/\p{Nd}/gu, decimalDigit);
 
 function observe({ events, day, me, players, version }) {
+    const personality = version >= 5 ? new Temperament({ me, day, events }) : null;
     const legacy = version === 1;
     const seats = new Set(players.map(p => p.seat));
     const checks = new Map(), votes = new Map();
@@ -60,7 +62,7 @@ function observe({ events, day, me, players, version }) {
             }
         }
         if (kind !== "speech") continue;
-        const text = digits(event.text);
+        const text = digits(personality ? numbers(event.text) : event.text);
         const current = event.day === day;
         if (debate) {
             if (current) spoken.add(actor);
@@ -95,6 +97,7 @@ function observe({ events, day, me, players, version }) {
         for (const match of text.matchAll(legacy ? legacyStance : stance)) {
             const accused = Number(match.at(-1));
             if (!seats.has(accused) || actor === accused) continue;
+            personality?.remember(actor, accused, event.day);
             const verb = match[1];
             pressure[accused] = (pressure[accused] ?? 0) + (current ? 1 : 0.3);
             if (legacy ? text.includes("查杀") : verb === "查杀") {
@@ -116,7 +119,7 @@ function observe({ events, day, me, players, version }) {
     if (debate) for (const [seat, authors] of accusers) {
         if ([...authors].every(author => refuted.has(author))) suspects.delete(seat);
     }
-    return { checks, votes, claims, cleared, suspects, pressure, evidence, today, mine, recent, promised,
+    return { personality, stated, checks, votes, claims, cleared, suspects, pressure, evidence, today, mine, recent, promised,
         broken, refuted, pointed, spoken, pledge, shield, exposed, accusers };
 }
 
@@ -139,9 +142,11 @@ export function chooseMove(view) {
     const { kind, options, me, players, pack, rng, version, day } = view;
     if (!options.length) throw new RangeError("No legal bot action");
     const observed = observe(view);
-    const { pressure, checks, votes, claims, evidence, suspects, cleared, pointed, broken, refuted, pledge, shield, exposed } = observed;
+    const { pressure, checks, votes, claims, evidence, suspects, cleared, pointed, broken, refuted, shield, exposed } = observed;
+    let { pledge } = observed;
     let { promised } = observed;
-    const answering = options[0].type === "pledge";
+    const { personality } = observed;
+    const answering = ["pledge","retort"].includes(options[0].type);
     const revealed = version === 1 ? null : view.revealed;
     const others = players.filter(p => p.alive && p.seat !== me.seat).map(p => p.seat);
     const talk = options[0].type === "talk";
@@ -168,6 +173,7 @@ export function chooseMove(view) {
             if (broken.has(seat)) value += 2.4;
             if (pointed.get(seat) === me.seat) value += me.seat % 3 === 0 ? 1.8 : 0.6;
             if (pack.includes(seat)) value -= 12;
+            if (personality) value += personality.bias(seat, observed);
         }
         if (checks.has(seat)) value += checks.get(seat) ? 20 : -10;
         if (pack.includes(seat)) value -= 8;
@@ -177,11 +183,17 @@ export function chooseMove(view) {
     }
     let target = others.length ? highest(others, seat => scores[seat]) : me.seat;
     const challenged = challenges(target);
+    if (personality && options[0].type === "retort") {
+        personality.question = digits(personality.question);
+        const [seat, line] = personality.retort(promised || target, others, observed, pack, revealed);
+        return move(options.find(o => o.target === seat), line + (personality.calls.size ? "" : `我投${seat}号。`));
+    }
     if (answering) {
         if (others.includes(promised) && promised !== revealed && !checks.get(target) && !refuted.has(target) && !challenged) target = promised;
         return move(options.find(o => o.target === target), answer(rng, me.seat, target, observed));
     }
     if (challenged && kind === "VOTE") promised = target;
+    if (personality?.position && view.phase !== "DAY_PK_SPEECH") pledge = personality.position;
     if (pledge && others.includes(pledge)) {
         const change = target !== pledge && (challenged || refuted.has(target) || checks.get(target) ||
             (suspects.has(target) && !suspects.has(pledge) && !pack.length) ||
@@ -193,8 +205,13 @@ export function chooseMove(view) {
         if (version >= 3 && kind === "TALK" && view.phase === "DAY_SPEECH") {
             const n = target;
             let line;
+            if (personality && !checks.size) {
+                line = personality.speak(n, others, pack, observed);
+                if (line && !observed.today.has(signature(line))) return move(options[0], line);
+                line = undefined;
+            }
             if (challenged && !checks.size) {
-                if (pack.length && !pack.some(seat => claims.has(seat)) && rng.random() < 0.65)
+                if (pack.length && !pack.some(seat => claims.has(seat)) && !personality?.plan && rng.random() < 0.65)
                     return move(options[0], `${n}号先别急着要我的命。我跳预言家，查杀${n}号。今天就在我们俩里选。`);
                 line = rng.choice(answers.deny).replaceAll("{n}", n);
             } else if (exposed.has(n) && !refuted.has(n))
@@ -233,6 +250,10 @@ export function chooseMove(view) {
         targets = prefer(targets, o => o.target !== revealed);
         targets = prefer(targets, o => !checks.has(o.target));
     } else if (kind === "WOLF_TEAM_VOTE") {
+        if (personality?.intent) {
+            const agreement = targets.find(o => o.target === personality.intent);
+            if (agreement) return move(agreement);
+        }
         const proposal = version >= 3 && view.events.find(e => e.day === day && e.private && e.kind === "skill" && e.text === "提议夜袭")?.target;
         if (proposal && rng.random() < (claims.has(proposal) ? 0.86 : 0.58)) {
             const agreement = targets.find(o => o.target === proposal);
@@ -306,7 +327,7 @@ function speak({ kind, me, players, events, phase, pack, rng, version, day }, ob
         ]);
     }
     if (kind === "BADGE_SPEECH") {
-        if (pack.length && !pack.some(seat => claims.has(seat)) && rng.random() < 0.55) {
+        if (pack.length && !pack.some(seat => claims.has(seat)) && !observed.personality?.plan && rng.random() < 0.55) {
             if (version === 1) return `我跳预言家，昨晚验到${n}号是狼。警徽给我，明晚再验一个。`;
             return `我跳预言家，查杀${n}号。警徽给我，明晚再验一个。`;
         }

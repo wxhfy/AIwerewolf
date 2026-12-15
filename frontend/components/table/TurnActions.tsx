@@ -1,11 +1,14 @@
 import { readSession, saveSession } from "./offline";
 import { useState } from "react";
-import { Option, Prompt, Role, Turn, wolf } from "./model";
+import { PackCouncil, councilOrder } from "./PackCouncil";
+import { Option, Player, Prompt, Role, Turn, wolf } from "./model";
 import { instructions, verbs } from "./narration";
 import { Icon } from "./Icon";
 
 type Props = {
   prompt: Prompt;
+  players: Player[];
+  followups: Turn[];
   role?: Role;
   nightAction?: Turn;
   reply?: Turn;
@@ -19,6 +22,8 @@ type Props = {
 
 export function TurnActions({
   prompt,
+  players,
+  followups,
   role,
   nightAction,
   reply,
@@ -30,11 +35,23 @@ export function TurnActions({
   draftKey,
 }: Props) {
   const [speech, setSpeech] = useState(() => readSession<string>(draftKey) || "");
+  const [recipient, address] = useState(() => readSession<number>(draftKey + ".to"));
   const kind = prompt.kind;
+  const updated = followups.findLast((e) => e.actor === reply?.actor)?.retort;
+  const promise = updated ?? reply?.pledge;
+  const statement =
+    reply &&
+    (updated && updated !== reply.pledge
+      ? `${reply.actor} 号先报 ${reply.pledge} 号，后改口投 ${updated} 号`
+      : `${reply.actor} 号报票 ${reply.pledge} 号`);
   if (prompt.options[0].type === "talk") {
     const canAsk = prompt.options.some((o) => o.type === "ask");
     const answer = prompt.phase === "DAY_SPEECH" ? reply : undefined;
-    const seat = chosen?.target ?? answer?.actor;
+    const presses = prompt.options.filter((o) => o.type === "press");
+    const last = followups.at(-1) ?? answer;
+    const seat = chosen?.target ?? (answer && (recipient || last?.actor));
+    const press = presses.find((o) => o.id === "press:" + seat);
+    const stance = last?.retort ?? last?.pledge;
     function suggested(label: string, text: string) {
       const join = speech && !/[，。！？；、,.!?;]$/.test(speech) ? "。" : "";
       const draft = speech + join + text;
@@ -58,10 +75,12 @@ export function TurnActions({
           <div className="debate" aria-label="当面对质">
             <span aria-live="polite">
               {answer
-                ? `${answer.actor} 号报票 ${answer.pledge} 号`
+                ? statement
                 : seat
                   ? `点名 ${seat} 号`
-                  : "点头像问票，听完还能发言"}
+                  : presses.length
+                    ? "点头像问票，或写下问题当面问"
+                    : "点头像问票，听完还能发言"}
             </span>
             <div>
               {canAsk && chosen?.type === "ask" && (
@@ -71,9 +90,7 @@ export function TurnActions({
               )}
               {seat && suggested("质疑", `我怀疑${seat}号。你敢把这票的理由讲明白吗？`)}
               {seat && suggested("力保", `我保${seat}号。明天要是看错了，我来解释。`)}
-              {answer &&
-                answer.pledge !== 1 &&
-                suggested("跟票", `我跟${seat}号，今天投${answer.pledge}号。`)}
+              {answer && promise !== 1 && suggested("跟票", `我跟${answer.actor}号，今天投${promise}号。`)}
               {seat && wolf(role) && suggested("假跳预言家", `我跳预言家，查杀${seat}号。`)}
               {role === "Witch" &&
                 nightAction?.text === "使用解药救下" &&
@@ -95,31 +112,89 @@ export function TurnActions({
             </div>
           </div>
         )}
-        <form
-          className="talkForm"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (speech.trim()) send("talk", speech);
-          }}
-        >
-          <label htmlFor="talk">
-            {answer ? "怎么接这句话？" : instructions[kind]}
-            <small>{speech.length} / 140</small>
-          </label>
-          <input
-            id="talk"
-            placeholder={answer ? "接话可修改，确认后才公开" : "说说你的判断，例如「我怀疑 3 号」"}
-            autoComplete="off"
-            value={speech}
-            disabled={busy}
-            onChange={(e) => write(e.target.value)}
-            maxLength={140}
-          />
-          <button type="submit" disabled={busy || !speech.trim()} className="goldBtn">
-            结束发言
-            <Icon name="arrows" size={17} />
-          </button>
-        </form>
+        {press && seat && (
+          <div className="followUp">
+            {answer && (
+              <>
+                <label>
+                  追问
+                  <select
+                    aria-label="追问对象"
+                    disabled={busy}
+                    value={seat}
+                    onChange={(e) => {
+                      address(Number(e.target.value));
+                      saveSession(draftKey + ".to", Number(e.target.value));
+                    }}
+                  >
+                    {presses.map((o) => {
+                      const n = Number(o.id.slice(6));
+                      return (
+                        <option value={n} key={n}>
+                          {n} 号 {players[n - 1].name}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+                <small>还可问 {2 - followups.length} 次</small>
+                {seat !== last?.actor
+                  ? suggested("请他评理", `你同意${last?.actor}号的判断吗？`)
+                  : suggested("问依据", "你为什么盯着他？有什么证据？")}
+                {stance && suggested("反问", `要是${stance}号翻了好人呢？`)}
+                {suggested("对票", "你上次投了谁？")}
+              </>
+            )}
+            {!answer && (
+              <small>
+                {players[seat - 1].style} · {players[seat - 1].habit}
+              </small>
+            )}
+          </div>
+        )}
+        <div className={press ? "talkActions" : undefined}>
+          <form
+            className="talkForm"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (speech.trim()) send("talk", speech);
+            }}
+          >
+            <label htmlFor="talk">
+              {press ? "写下问题或最后的判断" : answer ? "怎么接这句话？" : instructions[kind]}
+              <small>{speech.length} / 140</small>
+            </label>
+            <input
+              id="talk"
+              placeholder={
+                press
+                  ? "例如「别投 3 号，改投 4 号呢？」"
+                  : answer
+                    ? "接话可修改，确认后才公开"
+                    : "说说你的判断，例如「我怀疑 3 号」"
+              }
+              autoComplete="off"
+              value={speech}
+              disabled={busy}
+              onChange={(e) => write(e.target.value)}
+              maxLength={140}
+            />
+            <button type="submit" disabled={busy || !speech.trim()} className="goldBtn">
+              结束发言
+              <Icon name="arrows" size={17} />
+            </button>
+          </form>
+          {press && (
+            <button
+              className="sendQuestion"
+              type="button"
+              disabled={busy || !speech.trim()}
+              onClick={() => send(press.id, speech)}
+            >
+              {answer ? "继续追问" : `当面问 ${seat} 号`}
+            </button>
+          )}
+        </div>
       </>
     );
   }
@@ -128,51 +203,56 @@ export function TurnActions({
   const label = (o: Option) =>
     kind === "TRANSFER_BADGE" ? (o.target ? "移交给" : "撕毁警徽") : verbs[o.type];
   return (
-    <div className="turnRow">
-      <div>
-        <strong>{instructions[kind]}</strong>
-        <small>
-          {kind === "VOTE" && firstVote && reply && !chosen
-            ? `${reply.actor} 号刚才说投 ${reply.pledge} 号。你怎么选？`
-            : kind === "SIGNUP"
-              ? "竞选者需要发言，未参选者投票。"
-              : kind === "WITCH"
-                ? (save ? "今晚 " + save.target + " 号遭到夜袭。" : "解药已用完。") +
-                  (targeted ? "点头像选毒药目标。" : "毒药已用完。")
-                : chosen?.target
-                  ? "已选中 " + chosen.target + " 号，再次点击可取消"
-                  : "点选带标记的村民"}
-        </small>
-      </div>
-      <div className="actionBtns">
-        {prompt.options
-          .filter((o) => !o.target)
-          .map((o) => (
+    <>
+      {kind === "WOLF_TEAM_VOTE" && (
+        <PackCouncil options={prompt.options} players={players} busy={busy} send={send} />
+      )}
+      <div className="turnRow">
+        <div>
+          <strong>{instructions[kind]}</strong>
+          <small>
+            {kind === "VOTE" && firstVote && reply && !chosen
+              ? `${statement}。你怎么选？`
+              : kind === "SIGNUP"
+                ? "竞选者需要发言，未参选者投票。"
+                : kind === "WITCH"
+                  ? (save ? "今晚 " + save.target + " 号遭到夜袭。" : "解药已用完。") +
+                    (targeted ? "点头像选毒药目标。" : "毒药已用完。")
+                  : chosen?.target
+                    ? "已选中 " + chosen.target + " 号，再次点击可取消"
+                    : "点选带标记的村民"}
+          </small>
+        </div>
+        <div className="actionBtns">
+          {prompt.options
+            .filter((o) => !o.target && !councilOrder(o))
+            .map((o) => (
+              <button
+                key={o.id}
+                className={o.type === "join" ? "goldBtn" : "lineBtn"}
+                disabled={busy}
+                onClick={() => send(o.id)}
+              >
+                {label(o)}
+              </button>
+            ))}
+          {save && (
             <button
-              key={o.id}
-              className={o.type === "join" ? "goldBtn" : "lineBtn"}
+              className="lineBtn"
+              aria-pressed={chosen?.id === save.id}
               disabled={busy}
-              onClick={() => send(o.id)}
+              onClick={() => setChosen(save)}
             >
-              {label(o)}
+              救 {save.target} 号
             </button>
-          ))}
-        {save && (
-          <button
-            className="lineBtn"
-            aria-pressed={chosen?.id === save.id}
-            disabled={busy}
-            onClick={() => setChosen(save)}
-          >
-            救 {save.target} 号
-          </button>
-        )}
-        {(targeted || save) && (
-          <button className="goldBtn" disabled={busy || !chosen} onClick={() => chosen && send(chosen.id)}>
-            {chosen ? label(chosen) + " " + chosen.target + " 号" : "确认选择"}
-          </button>
-        )}
+          )}
+          {(targeted || save) && (
+            <button className="goldBtn" disabled={busy || !chosen} onClick={() => chosen && send(chosen.id)}>
+              {chosen ? label(chosen) + " " + chosen.target + " 号" : "确认选择"}
+            </button>
+          )}
+        </div>
       </div>
-    </div>
+    </>
   );
 }

@@ -26,7 +26,7 @@ export function usePlayback(id: string, table: Table | undefined, blocked: boole
     if (!running || help || blocked || !kind || finished || prompt || (atTip && !canAdvance)) return;
     let ms = Math.max(450, 1450 / speed);
     if (kind === "night" || kind === "day") ms = Math.max(ms, 2650 / Math.min(speed, 2));
-    if (kind === "speech") ms = Math.max(1000, 2200 / speed, (length * 105) / speed);
+    if (kind === "speech" || kind === "whisper") ms = Math.max(1000, 2200 / speed, (length * 105) / speed);
     if (kind === "vote") ms = Math.max(400, 720 / speed);
     if (["check", "death", "reveal", "badge"].includes(kind)) ms = Math.max(850, 2200 / speed);
     const timer = setTimeout(step, ms);

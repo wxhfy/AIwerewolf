@@ -10,6 +10,9 @@ from backend.agent_harness.contracts import ResolvedAction
 from backend.application.matches.timeline import project_timeline
 from backend.domains.werewolf.decision_adapter import WerewolfDecisionAdapter
 from backend.domains.werewolf.table_bot import choose_move
+from backend.domains.werewolf.table_roleplay import council
+from backend.domains.werewolf.table_roleplay import numbers
+from backend.domains.werewolf.table_roleplay import profile
 from backend.engine.game import GamePaused
 from backend.engine.game import WerewolfGame
 from backend.engine.models import Alignment
@@ -66,7 +69,7 @@ class _LocalAdapter(WerewolfDecisionAdapter):
         return self.public + self._reasoning_events(view.private_events)
 
 
-CURRENT_BOT_VERSION = 4
+CURRENT_BOT_VERSION = 5
 
 
 class QuickTable(WerewolfGame):
@@ -126,7 +129,7 @@ class QuickTable(WerewolfGame):
         move = self.moves[self.cursor]
         option = next((o for o in options if o.option_id == move["option"]), None)
         speech = move.get("speech", "").strip()
-        if not option or (option.action_type == "talk") != bool(speech):
+        if not option or (option.action_type in {"talk", "press"}) != bool(speech) or len(speech) > 140:
             raise IllegalMove("请选择本轮有效动作，发言不能为空")
         self.cursor += 1
         return option, speech
@@ -157,13 +160,34 @@ class QuickTable(WerewolfGame):
             for p in self.state.alive_players
             if p.is_ai and not (self.state.abilities.idiot_revealed and p.role == Role.IDIOT)
         ]
-        chosen, speech = self._select("TALK", [*options, *ask])
+        press = [
+            ActionOption("press:" + o.parameters["target_id"], "press", {"respondent": o.parameters["target_id"]})
+            for o in ask
+            if self.bot_version >= 5
+        ]
+        chosen, speech = self._select("TALK", [*options, *ask, *press])
         target = chosen.parameters.get("target_id")
-        match = _QUESTION.fullmatch(speech)
+        if chosen.action_type == "press":
+            target = chosen.parameters["respondent"]
+        match = (
+            _QUESTION.fullmatch(numbers(speech) if self.bot_version >= 5 else speech)
+            if chosen.action_type == "talk"
+            else None
+        )
         if match and f"ask:{int(match[1])}" in {o.option_id for o in ask}:
             target = str(int(match[1]))
         if not target:
             return chosen, speech
+        self._exchange(player, target, speech, "pledge", chosen.action_type == "press")
+        if press:
+            for _ in range(2):
+                chosen, speech = self._select("TALK", [*options, *press])
+                if chosen.action_type == "talk":
+                    return chosen, speech
+                self._exchange(player, chosen.parameters["respondent"], speech, "retort", True)
+        return self._select("TALK", options)
+
+    def _exchange(self, player, target, speech, kind, free):
         respondent = self.state.player(target)
         self._log(
             EventType.CHAT_MESSAGE,
@@ -172,6 +196,7 @@ class QuickTable(WerewolfGame):
                 "actor_id": player.id,
                 "actor_name": player.name,
                 "speech": speech or f"{target}号，你今天打算投谁？",
+                **({"kind": "question", "target_id": target} if free else {}),
             },
         )
         # Use the respondent's view, never the questioner's private checks.
@@ -180,7 +205,7 @@ class QuickTable(WerewolfGame):
             self.state, respondent, view, "TALK", agent_definition_id=respondent.agent_type
         )
         candidates = [
-            ActionOption(f"pledge:{p['id']}", "pledge", {"target_id": p["id"]})
+            ActionOption(f"{kind}:{p['id']}", "retort" if free else "pledge", {"target_id": p["id"]})
             for p in view.players
             if p["alive"] and p["id"] != target
         ]
@@ -192,11 +217,61 @@ class QuickTable(WerewolfGame):
                 "actor_id": target,
                 "actor_name": respondent.name,
                 "speech": reply,
-                "kind": "pledge",
+                "kind": kind,
                 "target_id": pledge.parameters["target_id"],
             },
         )
-        return self._select("TALK", options)
+
+    def _council(self, view, options, automatic=None):
+        pack = [p["id"] for p in view.known_wolves if p["alive"]]
+        if len(pack) < 2:
+            return automatic or self._select("WOLF_TEAM_VOTE", options)
+        targets = [o.parameters["target_id"] for o in options if o.parameters.get("target_id")]
+        claims = [
+            p
+            for p in targets
+            if any(
+                e["type"] == "CHAT_MESSAGE"
+                and e["payload"]["actor_id"] == p
+                and re.search("我是预言家|我跳预言家", e["payload"]["speech"])
+                for e in view.public_events
+            )
+        ]
+        revealed = {e["payload"]["player_id"] for e in view.public_events if e["payload"].get("notice") == "idiot"}
+
+        def discuss(order, actor, target):
+            for tag, speaker, seat, text in council(order, actor, target, pack, claims):
+                self._log(
+                    EventType.PRIVATE_INFO,
+                    "private",
+                    {"kind": tag, "actor_id": speaker, "target_id": seat, "speech": text},
+                    visible_to=pack,
+                )
+
+        if automatic:
+            if pack[0] == view.player_id and all(self.state.player(p).is_ai for p in pack):
+                target = automatic[0].parameters.get("target_id")
+                if target:
+                    discuss("plot", pack[0], target)
+                    rivals = [p for p in targets if p != target and p not in revealed]
+                    if view.day == 1 and rivals and profile(pack[1])["counter"] >= 1:
+                        discuss("bluff", pack[1], rivals[-1])
+                    elif view.day > 1:
+                        discuss("cover", pack[0], pack[0])
+            return automatic
+        proposals = [ActionOption("plot:" + p, "plot") for p in targets]
+        tactics = [ActionOption(f"bluff:{p}:{t}", "bluff") for p in pack[1:] for t in targets if t not in revealed]
+        tactics += [ActionOption("cover:" + p, "cover") for p in pack if any(ally != p for ally in pack[1:])]
+        while True:
+            chosen, speech = self._select("WOLF_TEAM_VOTE", [*options, *proposals, *tactics])
+            if chosen.action_type not in {"plot", "cover", "bluff"}:
+                return chosen, speech
+            order, *args = chosen.option_id.split(":")
+            discuss(order, args[0] if order == "bluff" else view.player_id, args[-1])
+            if order == "plot":
+                proposals = []
+            else:
+                tactics = []
 
     def _strategy(self, request, view):
         metadata = {**request.domain_metadata, "bot_version": self.bot_version}
@@ -226,6 +301,10 @@ class QuickTable(WerewolfGame):
         options = [o for o in decision.action_space.options if o.action_type != "witch_save_and_poison"]
         if player.is_ai:
             chosen, speech = choose_move(self._strategy(decision, view), options, self.entropy)
+            if self.bot_version >= 5 and request == "WOLF_TEAM_VOTE":
+                self._council(view, options, (chosen, speech))
+        elif self.bot_version >= 5 and request == "WOLF_TEAM_VOTE":
+            chosen, speech = self._council(view, options)
         elif self.bot_version >= 3 and request == "TALK" and self.state.phase == Phase.DAY_SPEECH:
             chosen, speech = self._discussion(player, options)
         else:
@@ -254,6 +333,9 @@ class QuickTable(WerewolfGame):
             if known or state.winner:
                 item["known"] = known
                 item["role"] = p.role.value
+            if self.bot_version >= 5 and p.is_ai:
+                voice = profile(p.seat)
+                item.update(style=voice["style"], habit=voice["habit"])
             players.append(item)
         return {
             "players": players,

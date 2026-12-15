@@ -141,12 +141,14 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
     : overnight.length
       ? "天亮了，昨夜" + overnight.join("、") + "出局。"
       : describe(event, players) + proof;
+  const speaking = event.kind === "speech" || event.kind === "whisper";
+  const speaker = event.actor && players[event.actor - 1];
   const headline = finished
     ? result
     : !current
       ? "等候开局"
-      : event.kind === "speech"
-        ? event.actor + " 号  " + players[event.actor! - 1].name
+      : speaking && speaker
+        ? event.actor + " 号  " + speaker.name + (event.addressed ? "  问 " + event.addressed + " 号" : "")
         : event.kind === "vote"
           ? event.text + "投票"
           : event.kind === "night"
@@ -205,19 +207,31 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
             <section className={"panorama" + (finished ? " conclusion" : "")}>
               <div className="landscape" aria-hidden="true" />
               <div className="mistRibbon" aria-hidden="true" />
-              <div
-                className={"announcement" + (event.kind === "speech" ? " speechText" : "")}
-                key={event.seq}
-              >
+              <div className={"announcement" + (speaking ? " speechText" : "")} key={event.seq}>
                 <div className="phaseChip">
                   <Icon name={night ? "moon" : "sun"} size={17} />
                   <strong>
                     第 {event.day} {night ? "夜" : "天"}
                   </strong>
-                  <span>{finished ? "终局" : event.pledge ? "当面回应" : phaseName}</span>
+                  <span>
+                    {finished
+                      ? "终局"
+                      : event.kind === "whisper"
+                        ? "狼队密议"
+                        : event.retort
+                          ? "回应追问"
+                          : event.pledge
+                            ? "当面回应"
+                            : phaseName}
+                  </span>
+                  {speaking && speaker && speaker.style && (
+                    <span className="temper" title={speaker.habit}>
+                      {speaker.style}
+                    </span>
+                  )}
                 </div>
                 <h1 className="announcer">{headline}</h1>
-                {event.kind === "speech" ? (
+                {speaking ? (
                   <Speech text={summary} animate={!paused && speed === 1} />
                 ) : (
                   <p aria-live="polite">
@@ -280,6 +294,7 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
                       wolf(role) ? "red" : "",
                       event.target === p.seat ? "receiving" : "",
                     ].join(" ")}
+                    title={p.habit ? p.style + " · " + p.habit : undefined}
                     aria-label={[p.seat + "号", p.name, label, gone && "已出局", votes && total(votes) + "票"]
                       .filter(Boolean)
                       .join(" ")}
@@ -366,6 +381,8 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
                       (e.kind === "skill" || e.kind === "check"),
                   )}
                   reply={reply}
+                  players={players}
+                  followups={visible.filter((e) => e.day === event.day && e.retort)}
                   firstVote={
                     !visible.some((e) => e.day === event.day && e.phase === "DAY_VOTE" && e.kind === "vote")
                   }

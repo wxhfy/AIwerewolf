@@ -302,3 +302,58 @@ def test_election_wording_is_grounded_only_in_public_election_ballots(round_name
     assert speech_signals(text + "。", "p1", players, [ticket], day=1)["grounded_event_ids"] == ["public"]
     assert not speech_signals(text + "吗？", "p1", players, [ticket], day=1)["grounded_event_ids"]
     assert not speech_signals(text, "p1", players, [{**ticket, "phase": "DAY_VOTE"}], day=1)["grounded_event_ids"]
+
+
+def test_a_followup_keeps_the_actors_own_prior_words_beside_the_public_challenge():
+    exchange = focus(
+        request(
+            talk(1, "id1", "我投3号。"),
+            talk(2, "id2", "一号，昨天说投3号，现在怎么改了？", day=2),
+            talk(3, "id4", "我先听这两个人解释。", day=2),
+            talk(4, "id1", "私人信息", day=2, visibility="private"),
+        )
+    )
+    assert exchange["prior_reply"]["text"] == "我投3号。"
+    assert exchange["prior_reply"]["seq"] == 1
+    assert [v["seq"] for v in exchange["speeches"]] == [2, 3]
+    assert "私人信息" not in str(exchange)
+    assert "prior_reply" not in focus(request(talk(1, "id1", "我投3号。"), talk(2, "id2", "3号你怎么看？")))
+
+
+def test_model_wolves_can_compare_tonights_actual_proposals_without_shipping_night_logs_to_speech():
+    from backend.engine.game import WerewolfGame
+    from backend.engine.models import Alignment
+    from backend.engine.models import EventType
+    from backend.engine.models import Phase
+
+    game = WerewolfGame(seed=8, player_count=9)
+    game.initialize()
+    pack = [p for p in game.state.players if p.alignment == Alignment.WOLF]
+    target = next(p for p in game.state.players if p.alignment == Alignment.VILLAGE)
+    assert len(pack) > 1
+    game.state.day = 2
+    game.state.phase = Phase.NIGHT_WOLF_ACTION
+    game._log(
+        EventType.NIGHT_ACTION,
+        "private",
+        {"kind": "wolf_attack_vote", "actor_id": pack[0].id, "target_id": target.id, "reasoning": "不应复述的内部推理"},
+        visible_to=[p.id for p in pack],
+    )
+
+    def task(actor, kind):
+        view = game.visibility.for_player(game.state, actor.id)
+        req = game.decision_adapter.build_request(game.state, actor, view, kind, agent_definition_id="test")
+        payload = LLMActionPlanner._prompt_payload(ActorMemoryService().prepare(req), CTX, input_token_budget=6000)
+        assert "不应复述的内部推理" not in str(payload)
+        return payload["decision_context"]["current_task"]["decision_frame"]
+
+    night = task(pack[1], "WOLF_TEAM_VOTE")
+    assert night["proposals"] == [{"from_seat": pack[0].seat, "target_seat": target.seat}]
+    game.state.phase = Phase.DAY_SPEECH
+    frames = [task(w, "TALK") for w in pack]
+    assert all("proposals" not in f for f in frames)
+    assert sum("可尝试悍跳" in f["coordination"] for f in frames) == 1
+    assert "coordination" not in task(target, "TALK")
+    game.state.day = 3
+    game.state.phase = Phase.NIGHT_WOLF_ACTION
+    assert not task(pack[1], "WOLF_TEAM_VOTE")["proposals"]

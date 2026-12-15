@@ -68,6 +68,7 @@ export function describe(e: Turn, players: Player[]) {
       return "第 " + e.day + " 夜，天黑请闭眼";
     case "day":
       return "第 " + e.day + " 天，天亮请睁眼";
+    case "whisper":
     case "speech":
       return e.text;
     case "check":
