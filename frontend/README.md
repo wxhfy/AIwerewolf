@@ -20,6 +20,12 @@
 - **服务版身份**由 [访客接口](lib/viewer.ts) 确认。复制 URL 到另一浏览器不会授予读取权限。同一配置文件下的标签可能共用访客身份。若需要测试另一位访客，应使用独立浏览器上下文。
 - **Pages** 在[构建时](site/build.mjs)切换为[本机存档](site/store.js)和[规则 Worker](site/worker.js)。[离线缓存](site/sw.js)保存静态资源，对局数据由 IndexedDB 保存。缓存未完成时不能保证断网刷新成功。单机局不产生服务端评分。
 
+## 进村与牌桌动效
+
+- [静态入口](site/index.html)由构建脚本内联[点灯与进度](site/arrival.js)和[首屏样式](site/arrival.css)。首个 Worker 交给 [store](site/store.js) 接管，用户取消等待只撤销本次排队。静态资源离线缓存另行计数。服务版继续由 API 开局。
+- [角色图鉴](components/table/RoleBook.tsx)和[村口推理](components/table/VillageCases.tsx)都可独立使用。图鉴从现有身份和人数配置选择，谜题答案由浏览器测试独立穷举核验。
+- [逐字发言](components/table/Speech.tsx)使用高亮范围隐藏未读部分，音效由 [Web Audio](components/table/sound.ts) 合成。发言、等待和转场的视觉变化不写入对局状态。测试包含慢网、断开重试、键盘、减少动态效果和静音。
+
 ## 核对一次界面改动
 
 1. [人物小像](components/table/Portrait.tsx)按公开人物展示。进桌后检查未公开席位、横排布局、[笔记](components/table/Journal.tsx)和窄屏票型。对照[玩家指南](../docs/game/quick-table.md)核对当前身份能看到什么。
