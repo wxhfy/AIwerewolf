@@ -1,5 +1,6 @@
 """快速桌只推进到下一次主动选择或新一夜。重放已确认指令，不跨请求保留游戏对象。"""
 
+import re
 from dataclasses import replace
 from random import Random
 
@@ -12,7 +13,9 @@ from backend.domains.werewolf.table_bot import choose_move
 from backend.engine.game import GamePaused
 from backend.engine.game import WerewolfGame
 from backend.engine.models import Alignment
+from backend.engine.models import EventType
 from backend.engine.models import GameState
+from backend.engine.models import Phase
 from backend.engine.models import Player
 from backend.engine.models import Role
 from backend.engine.rules import build_players
@@ -21,6 +24,9 @@ from backend.engine.visibility import PlayerView
 from backend.engine.visibility import Visibility
 
 NAMES = ("初雪", "林深", "岚音", "北辰", "长夏", "星野", "白露", "暮川", "青禾", "南柯", "知秋", "云舟")
+
+
+_QUESTION = re.compile(r"^(\d{1,2})\s*号[，,、 ]*你?(?:这轮|今天)?(?:打算|准备|想|会)?(?:投|票给|出)谁[?？。！!]*$")
 
 
 class IllegalMove(ValueError):
@@ -64,7 +70,7 @@ class QuickTable(WerewolfGame):
     pace_phases = False
     reveal_exile = True
 
-    def __init__(self, seed: int, count: int, mode: str, role: str | None, moves: list[dict], bot_version: int = 2):
+    def __init__(self, seed: int, count: int, mode: str, role: str | None, moves: list[dict], bot_version: int = 3):
         self.bot_version = bot_version
         roles = list(get_role_configuration(count))
         self.human = 1 if mode == "play" else None
@@ -133,6 +139,71 @@ class QuickTable(WerewolfGame):
         # 投票结果仍由引擎在收齐所有选择后一次性发布。
         return [self._ask(p, request) for p in players]
 
+    def _discussion(self, player, options):
+        # Asking consumes one move, but the normal speech is still available afterwards.
+        ask = [
+            ActionOption(f"ask:{p.id}", "ask", {"target_id": p.id})
+            for p in self.state.alive_players
+            if p.is_ai and not (self.state.abilities.idiot_revealed and p.role == Role.IDIOT)
+        ]
+        chosen, speech = self._select("TALK", [*options, *ask])
+        target = chosen.parameters.get("target_id")
+        match = _QUESTION.fullmatch(speech)
+        if match and f"ask:{int(match[1])}" in {o.option_id for o in ask}:
+            target = str(int(match[1]))
+        if not target:
+            return chosen, speech
+        respondent = self.state.player(target)
+        self._log(
+            EventType.CHAT_MESSAGE,
+            "public",
+            {
+                "actor_id": player.id,
+                "actor_name": player.name,
+                "speech": speech or f"{target}号，你今天打算投谁？",
+            },
+        )
+        # Use the respondent's view, never the questioner's private checks.
+        view = self.visibility.for_player(self.state, target)
+        request = self.decision_adapter.build_request(
+            self.state, respondent, view, "TALK", agent_definition_id=respondent.agent_type
+        )
+        candidates = [
+            ActionOption(f"pledge:{p['id']}", "pledge", {"target_id": p["id"]})
+            for p in view.players
+            if p["alive"] and p["id"] != target
+        ]
+        pledge, reply = choose_move(self._strategy(request, view), candidates, self.entropy)
+        self._log(
+            EventType.CHAT_MESSAGE,
+            "public",
+            {
+                "actor_id": target,
+                "actor_name": respondent.name,
+                "speech": reply,
+                "kind": "pledge",
+                "target_id": pledge.parameters["target_id"],
+            },
+        )
+        return self._select("TALK", options)
+
+    def _strategy(self, request, view):
+        metadata = {**request.domain_metadata, "bot_version": self.bot_version}
+        for event in view.public_events:
+            if event["type"] == "SYSTEM_MESSAGE" and event["payload"].get("notice") == "idiot":
+                metadata["revealed_idiot"] = event["payload"]["player_id"]
+                break
+        if self.bot_version == 3 and request.domain_metadata["request_kind"] == "WOLF_TEAM_VOTE":
+            metadata["pack_proposal"] = next(
+                (
+                    e["payload"]["target_id"]
+                    for e in view.private_events
+                    if e["day"] == view.day and e["payload"].get("kind") == "wolf_attack_vote"
+                ),
+                None,
+            )
+        return replace(request, domain_metadata=metadata)
+
     def _ask(self, player, request, *, many=False):
         view = self.visibility.for_player(self.state, player.id)
         if request == "BOOM":
@@ -143,17 +214,9 @@ class QuickTable(WerewolfGame):
         )
         options = [o for o in decision.action_space.options if o.action_type != "witch_save_and_poison"]
         if player.is_ai:
-            if self.bot_version == 1:
-                decision = replace(decision, domain_metadata={**decision.domain_metadata, "bot_version": 1})
-            # 通用决策历史会过滤系统消息。快速桌只补充当事人已看见的公开翻牌。
-            for event in view.public_events:
-                if event["type"] == "SYSTEM_MESSAGE" and event["payload"].get("notice") == "idiot":
-                    decision = replace(
-                        decision,
-                        domain_metadata={**decision.domain_metadata, "revealed_idiot": event["payload"]["player_id"]},
-                    )
-                    break
-            chosen, speech = choose_move(decision, options, self.entropy)
+            chosen, speech = choose_move(self._strategy(decision, view), options, self.entropy)
+        elif self.bot_version == 3 and request == "TALK" and self.state.phase == Phase.DAY_SPEECH:
+            chosen, speech = self._discussion(player, options)
         else:
             chosen, speech = self._select(request, options)
         action = ResolvedAction(

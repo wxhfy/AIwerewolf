@@ -79,6 +79,11 @@ def project_timeline(source: Iterable[dict], seats: dict[str, int], viewer: int 
                 "target": seats.get(str(target)) if target else None,
                 "text": text,
                 "private": private,
+                **(
+                    {"pledge": seats[str(data["target_id"])]}
+                    if kind == "speech" and data.get("kind") == "pledge"
+                    else {}
+                ),
                 **({"weight": data.get("vote_weight", 1)} if kind == "vote" else {}),
             }
         )

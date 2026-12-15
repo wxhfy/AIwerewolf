@@ -124,7 +124,7 @@ export default function LobbyPage() {
             if (!busy) setPicking(false);
           }}
         >
-          <p className="hint">你坐 1 号位，其余 {board.count - 1} 席由电脑扮演。</p>
+          <p className="hint">你坐 1 号位。白天点头像问票，听完再决定信谁。</p>
           <div className="pickRoles">
             <button aria-pressed={!role} onClick={() => setRole(undefined)}>
               <Sigil name="random" />

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node entry-smoke.mjs && node art-smoke.mjs && node roles-smoke.mjs && node riddles-smoke.mjs && node slow-start.mjs && node cache-smoke.mjs && node smoke.mjs && node atmosphere-smoke.mjs && node phase-smoke.mjs && node seal-smoke.mjs"
+    "test": "node entry-smoke.mjs && node art-smoke.mjs && node roles-smoke.mjs && node riddles-smoke.mjs && node slow-start.mjs && node cache-smoke.mjs && node smoke.mjs && node quick/debate-check.mjs && node debate-smoke.mjs && node atmosphere-smoke.mjs && node phase-smoke.mjs && node seal-smoke.mjs"
   },
   "dependencies": {
     "esbuild": "0.25.12",

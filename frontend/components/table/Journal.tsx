@@ -12,7 +12,7 @@ function Ballots({ rounds, players, revisit }: BallotProps) {
   if (!rounds.length) return <p className="hint">还没有人投票。</p>;
   return (
     <>
-      {rounds.map(({ title, targets, last }) => (
+      {rounds.map(({ title, targets, last, proof }) => (
         <section className="ballots" key={title}>
           <h3>
             {title}
@@ -22,6 +22,17 @@ function Ballots({ rounds, players, revisit }: BallotProps) {
               </button>
             )}
           </h3>
+          {proof && (
+            <p className="pledgeProof" data-changed={proof.vote.target !== proof.reply.pledge}>
+              {proof.reply.actor} 号报票 {proof.reply.pledge} 号 ·{" "}
+              {proof.vote.target === proof.reply.pledge ? "如约投出" : `改投 ${proof.vote.target} 号`}
+              {revisit && (
+                <button className="revisit" onClick={() => revisit(proof.reply.seq)}>
+                  听原话
+                </button>
+              )}
+            </p>
+          )}
           {Array.from(targets)
             .sort((a, b) => total(b[1]) - total(a[1]))
             .map(([seat, votes]) => (
@@ -189,7 +200,7 @@ const JournalLine = memo(function JournalLine({
             {e.actor} 号 {players[e.actor! - 1].name}
             <small>
               {seat && "第 " + e.day + " 天 · "}
-              {phaseText[e.phase]}
+              {e.pledge ? `当面报票 · ${e.pledge} 号` : phaseText[e.phase]}
             </small>
           </b>
           <p>

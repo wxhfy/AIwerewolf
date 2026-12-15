@@ -231,19 +231,26 @@ def test_white_wolf_prioritizes_enemy_claim_over_pack_claim():
     assert None in targets
 
 
-def test_previous_table_replays_pre_upgrade_actions():
+@pytest.mark.parametrize(
+    ("version", "digest"),
+    [
+        (None, "e8ba545381a965fdd5a2b9c6db0003351eb964c18c69f119589c1a5afcf9e0ec"),
+        (2, "144201afd09822d53144686fcec477e36de916ad76550158f8a561051bcc35b8"),
+    ],
+)
+def test_previous_table_replays_pre_upgrade_actions(version, digest):
     import hashlib
 
     from backend.application.matches.table_service import _run
 
     setup = {"seed": 0, "count": 9, "mode": "watch", "role": None}
+    if version:
+        setup["bot_version"] = version
     moves = []
     for _ in range(10):
         table = _run(setup, moves)
         if table["winner"]:
             break
         moves.append({"option": table["prompt"]["options"][0]["id"]})
-    # Frozen event digest from the first release, before bot strategy versioning.
-    assert hashlib.sha256(json.dumps(table["events"], sort_keys=True).encode()).hexdigest() == (
-        "e8ba545381a965fdd5a2b9c6db0003351eb964c18c69f119589c1a5afcf9e0ec"
-    )
+    # Frozen before the first strategy upgrade and before public questions, respectively.
+    assert hashlib.sha256(json.dumps(table["events"], sort_keys=True).encode()).hexdigest() == digest

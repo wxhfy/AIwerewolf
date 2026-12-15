@@ -33,6 +33,7 @@ export type Turn = {
   phase: string;
   kind: string;
   weight?: number;
+  pledge?: number;
   actor: number | null;
   target: number | null;
   text: string;

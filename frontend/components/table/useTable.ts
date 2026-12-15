@@ -103,7 +103,17 @@ export function useTable(id: string) {
             setRunning(true);
             if (command.option !== "next") chime(392);
           }
-          saveSession("moon.draft." + id + "." + command.revision);
+          const draft = "moon.draft." + id + ".";
+          if (
+            command.option.startsWith("ask:") &&
+            next.revision === command.revision + 1 &&
+            next.events.at(-1)?.pledge &&
+            command.option === "ask:" + next.events.at(-1)?.actor
+          ) {
+            const original = readSession<string>(draft + command.revision);
+            if (original) saveSession(draft + next.revision, original);
+          }
+          saveSession(draft + command.revision);
           clearCommand();
         }
       } catch (e) {

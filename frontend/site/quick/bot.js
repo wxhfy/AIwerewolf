@@ -1,6 +1,10 @@
 // Replay counterpart of backend/domains/werewolf/table_bot.py. The bot only
 // consumes this seat's projected events, public roster and legal options.
+import answers from "../../../backend/domains/werewolf/table_lines.json" with { type: "json" };
+
 const stance = /(?:^|[，。！？；、,.!?;])\s*(?:这轮|今天)?(?:我(?:的|来|先|更|还是|也|会把)?|先)?(怀疑|质疑|查杀|票给|投|出|归票|想出|票先压在)\s*(\d{1,2})\s*号/g;
+const declare = /(?:^|[，。！？；、,.!?;])\s*(?:我(?:今天|这轮)?|今天|这轮)(?:投|票给)\s*(\d{1,2})\s*号/g;
+const vouch = /(?:^|[，。！？；、,.!?;])\s*(?:这轮|今天)?我(?:先|愿意|想|来)?(?:保|力保|信)\s*(\d{1,2})\s*号/g;
 const legacyStance = /(?:怀疑|查杀|票给|投|出|归票|质疑)\s*(\d{1,2})\s*号/g;
 const commitment = new Set(["DAY_SPEECH", "DAY_SHERIFF_CLOSING", "DAY_PK_SPEECH"]);
 const signature = text => text.replace(/\d+/g, "#");
@@ -21,6 +25,8 @@ function decimalDigit(char) {
     return String((code - first) % 10);
 }
 
+export const digits = text => text.replace(/\p{Nd}/gu, decimalDigit);
+
 function observe({ events, day, me, players, version }) {
     const legacy = version === 1;
     const seats = new Set(players.map(p => p.seat));
@@ -28,22 +34,54 @@ function observe({ events, day, me, players, version }) {
     const claims = new Set(), cleared = new Set(), suspects = new Set();
     const pressure = [], evidence = [];
     const today = new Set(), mine = new Set();
-    let recent, promised;
+    const debate = version === 3;
+    const stated = new Map(), broken = new Map(), refuted = new Map(), pointed = new Map(), accusers = new Map();
+    const spoken = new Set();
+    const vouches = new Map(), shield = new Map(), exposed = new Map();
+    let recent, promised, pledge;
 
     for (const event of events) {
         const { actor, target, phase, kind } = event;
         if (kind === "check" && actor === me.seat) checks.set(target, event.text === "狼人");
-        if (kind === "vote" && phase === "DAY_VOTE") votes.set(actor, target);
+        if (kind === "vote" && phase === "DAY_VOTE") {
+            votes.set(actor, target);
+            if (debate && event.text !== "加赛") {
+                const said = stated.get(event.day + ":" + actor);
+                if (said && said !== target) broken.set(actor, [said, target]);
+            }
+        }
         if (kind === "death" && event.text.startsWith("被放逐，属于")) {
             const wolf = event.text === "被放逐，属于狼队";
+            if (debate && wolf) for (const author of vouches.get(target) ?? []) exposed.set(author, target);
+            if (debate && !wolf) for (const author of accusers.get(target) ?? []) refuted.set(author, target);
             for (const [voter, candidate] of votes) {
                 const weight = target === candidate ? (wolf ? -2.5 : 0.55) : (wolf ? 1.5 : 0);
                 evidence[voter] = (evidence[voter] ?? 0) + weight;
             }
         }
         if (kind !== "speech") continue;
-        const text = event.text.replace(/\p{Nd}/gu, decimalDigit);
+        const text = digits(event.text);
         const current = event.day === day;
+        if (debate) {
+            if (current) spoken.add(actor);
+            for (const [, number] of text.matchAll(vouch)) {
+                const backed = Number(number);
+                if (!seats.has(backed) || actor === backed) continue;
+                if (!vouches.has(backed)) vouches.set(backed, new Set());
+                vouches.get(backed).add(actor);
+                if (current) shield.set(backed, actor);
+            }
+            if (event.pledge) {
+                stated.set(event.day + ":" + actor, event.pledge);
+                if (actor === me.seat && current) pledge = event.pledge;
+            } else if (phase === "DAY_SPEECH") {
+                const key = event.day + ":" + actor;
+                for (const [, number] of text.matchAll(declare)) {
+                    const named = Number(number);
+                    if (seats.has(named) && named !== actor && !stated.has(key)) stated.set(key, named);
+                }
+            }
+        }
         const key = signature(text);
         if (current) today.add(key);
         if (actor === me.seat) mine.add(key);
@@ -61,24 +99,53 @@ function observe({ events, day, me, players, version }) {
             pressure[accused] = (pressure[accused] ?? 0) + (current ? 1 : 0.3);
             if (legacy ? text.includes("查杀") : verb === "查杀") {
                 pressure[accused] += 1.6;
-                if (seer && !legacy) suspects.add(accused);
+                if (seer && !legacy) {
+                    suspects.add(accused);
+                    if (debate) {
+                        if (!accusers.has(accused)) accusers.set(accused, new Set());
+                        accusers.get(accused).add(actor);
+                    }
+                }
             }
             if (!current) continue;
+            if (debate) pointed.set(actor, accused);
             if (actor !== me.seat) recent = [actor, accused];
             else if (!legacy && !["怀疑", "质疑", "查杀"].includes(verb) && commitment.has(phase)) promised = accused;
         }
     }
-    return { checks, votes, claims, cleared, suspects, pressure, evidence, today, mine, recent, promised };
+    if (debate) for (const [seat, authors] of accusers) {
+        if ([...authors].every(author => refuted.has(author))) suspects.delete(seat);
+    }
+    return { checks, votes, claims, cleared, suspects, pressure, evidence, today, mine, recent, promised,
+        broken, refuted, pointed, spoken, pledge, shield, exposed, accusers };
+}
+
+function answer(rng, me, n, { checks, votes, suspects, pointed, spoken, promised, refuted, broken, accusers }) {
+    let reason = "open", v, w;
+    if (checks.get(n)) reason = "caught";
+    else if (accusers.get(me)?.has(n)) reason = "deny";
+    else if (refuted.has(n)) { reason = "refuted"; v = refuted.get(n); }
+    else if (broken.has(n)) { reason = "broken"; [v, w] = broken.get(n); }
+    else if (promised === n) reason = "promise";
+    else if (pointed.get(n) === me) reason = "counter";
+    else if (suspects.has(n)) reason = "suspect";
+    else if (votes.has(n)) { reason = "voted"; v = votes.get(n); }
+    else if (pointed.has(n)) { reason = "push"; v = pointed.get(n); }
+    else if (!spoken.has(n)) reason = "quiet";
+    return rng.choice(answers[reason]).replaceAll("{n}", n).replaceAll("{v}", v).replaceAll("{w}", w);
 }
 
 export function chooseMove(view) {
     const { kind, options, me, players, pack, rng, version, day } = view;
     if (!options.length) throw new RangeError("No legal bot action");
     const observed = observe(view);
-    const { pressure, checks, votes, claims, evidence, suspects, cleared, promised } = observed;
+    const { pressure, checks, votes, claims, evidence, suspects, cleared, pointed, broken, refuted, pledge, shield, exposed } = observed;
+    let { promised } = observed;
+    const answering = options[0].type === "pledge";
     const revealed = version === 1 ? null : view.revealed;
     const others = players.filter(p => p.alive && p.seat !== me.seat).map(p => p.seat);
     const talk = options[0].type === "talk";
+    const challenges = seat => observed.accusers.get(me.seat)?.has(seat) && !pack.includes(seat);
     const scores = [];
     for (const seat of others) {
         // Both draws always happen, even for zero pressure and revealed seats.
@@ -88,14 +155,67 @@ export function chooseMove(view) {
             if (suspects.has(seat)) value += 6;
             if (cleared.has(seat) || claims.has(seat)) value -= 3.5;
         }
+        if (version === 3) {
+            if (challenges(seat)) value += pack.length ? 7 : 14;
+            if (!pack.length) {
+                if (exposed.has(seat)) value += 3.4;
+                const defender = shield.get(seat);
+                if (defender && !refuted.has(defender) && !exposed.has(defender) && !broken.has(defender))
+                    value -= me.seat % 3 !== 1 ? 1.6 : 0.45;
+                if (shield.get(me.seat) === seat) value -= 0.85;
+            }
+            if (refuted.has(seat)) value += 11;
+            if (broken.has(seat)) value += 2.4;
+            if (pointed.get(seat) === me.seat) value += me.seat % 3 === 0 ? 1.8 : 0.6;
+            if (pack.includes(seat)) value -= 12;
+        }
         if (checks.has(seat)) value += checks.get(seat) ? 20 : -10;
         if (pack.includes(seat)) value -= 8;
         if (votes.get(seat) === me.seat) value += 0.8;
         if (claims.has(seat) && me.role === "Seer") value += 10;
-        scores[seat] = seat === revealed && (!pack.length || kind === "VOTE" || talk) ? -Infinity : value;
+        scores[seat] = seat === revealed && (answering || !pack.length || kind === "VOTE" || talk) ? -Infinity : value;
+    }
+    let target = others.length ? highest(others, seat => scores[seat]) : me.seat;
+    const challenged = challenges(target);
+    if (answering) {
+        if (others.includes(promised) && promised !== revealed && !checks.get(target) && !refuted.has(target) && !challenged) target = promised;
+        return move(options.find(o => o.target === target), answer(rng, me.seat, target, observed));
+    }
+    if (challenged && kind === "VOTE") promised = target;
+    if (pledge && others.includes(pledge)) {
+        const change = target !== pledge && (challenged || refuted.has(target) || checks.get(target) ||
+            (suspects.has(target) && !suspects.has(pledge) && !pack.length) ||
+            (pack.length && pressure[me.seat] && (pressure[target] ?? 0) > (pressure[pledge] ?? 0)));
+        if (!change) target = pledge;
+        promised = target;
     }
     if (talk) {
-        const target = others.length ? highest(others, seat => scores[seat]) : me.seat;
+        if (version === 3 && kind === "TALK" && view.phase === "DAY_SPEECH") {
+            const n = target;
+            let line;
+            if (challenged && !checks.size) {
+                if (pack.length && !pack.some(seat => claims.has(seat)) && rng.random() < 0.65)
+                    return move(options[0], `${n}号先别急着要我的命。我跳预言家，查杀${n}号。今天就在我们俩里选。`);
+                line = rng.choice(answers.deny).replaceAll("{n}", n);
+            } else if (exposed.has(n) && !refuted.has(n))
+                line = `${n}号，你保过的${exposed.get(n)}号翻狼了。那天你为什么那么信他？我投${n}号。`;
+            else if (refuted.has(n)) line = `${refuted.get(n)}号翻的是好人。${n}号，那张查杀你怎么解释？我投${n}号。`;
+            else if (broken.has(n)) {
+                const [before, after] = broken.get(n);
+                line = `${n}号，你说投${before}号，最后却投了${after}号。谁让你改的？`;
+            } else if (pledge && !checks.get(n)) {
+                line = n !== pledge
+                    ? `我改主意了。刚才报的${pledge}号先放一放，我投${n}号。`
+                    : `刚才问我那票，我还认。${n}号，要不要趁现在回我一句？`;
+            } else if (!checks.size && shield.has(me.seat)) {
+                line = `${shield.get(me.seat)}号，谢你替我说话。但我得自己选，我怀疑${n}号。`;
+            } else if (!checks.size && shield.has(n) && shield.get(n) !== me.seat) {
+                line = `${shield.get(n)}号保了${n}号。凭什么？这两个人的票我要放在一起看。`;
+            } else if (pointed.get(n) === me.seat && !checks.size) {
+                line = `${n}号，刚才你点我。要是我翻了好人，你明天准备怎么聊？我投${n}号。`;
+            }
+            if (line && !observed.today.has(signature(line))) return move(options[0], line);
+        }
         return move(options[0], speak(view, observed, target));
     }
     let targets = options.filter(o => o.target != null);
@@ -113,6 +233,11 @@ export function chooseMove(view) {
         targets = prefer(targets, o => o.target !== revealed);
         targets = prefer(targets, o => !checks.has(o.target));
     } else if (kind === "WOLF_TEAM_VOTE") {
+        const proposal = version === 3 && view.events.find(e => e.day === day && e.private && e.kind === "skill" && e.text === "提议夜袭")?.target;
+        if (proposal && rng.random() < (claims.has(proposal) ? 0.86 : 0.58)) {
+            const agreement = targets.find(o => o.target === proposal);
+            if (agreement) return move(agreement);
+        }
         if (rng.random() < 0.55) targets = prefer(targets, o => claims.has(o.target));
         return move(rng.choice(targets));
     } else if (kind === "BOOM") {
@@ -132,7 +257,7 @@ export function chooseMove(view) {
     return move(highest(targets, o => scores[o.target] ?? 0));
 }
 
-function speak({ kind, me, players, events, pack, rng, version }, observed, n) {
+function speak({ kind, me, players, events, phase, pack, rng, version, day }, observed, n) {
     const { checks, votes, claims, suspects, today, mine, recent } = observed;
     const fresh = lines => {
         const available = lines.filter(line => !today.has(signature(line)));
@@ -151,7 +276,8 @@ function speak({ kind, me, players, events, pack, rng, version }, observed, n) {
         ];
         return fresh(claimed ? lines : lines.slice(0, 1));
     }
-    if (checks.size && (kind !== "SHERIFF_CLOSING" || !claimed)) {
+    const wait = version === 3 && day === 1 && !claims.size && me.seat % 3 !== 0 && kind === "TALK" && phase === "DAY_SPEECH";
+    if (checks.size && !wait && (kind !== "SHERIFF_CLOSING" || !claimed)) {
         const last = [...checks.keys()].at(-1);
         if (checks.get(last)) return `我验的是${last}号，确实是狼，可惜已经出局了。现在我怀疑${n}号。`;
         if (!claimed || ![...mine].some(line => today.has(line) && line.includes("验了"))) {

@@ -13,6 +13,7 @@
 | 历史展示 | 七人选段可逐步、按章节或直达终局，终局展示 7 个历史分数。人工播放[演示视频](https://wxhfy.github.io/AIwerewolf/demo/)，核对九人入座切到另一局七人回放 | 提前出现后续转折说明，将历史分数标为本次快速桌或新模型的结果 | [选段数据](../../frontend/lib/demoReplayData.ts) · [选段页面](../../frontend/app/demo/replay/page.tsx) |
 | 大厅附加互动 | 离线仍可操作，在同一大厅关闭弹窗后可继续，普通入座与旁观可正常使用 | 需要额外网络请求或必须完成互动才能开局 | 单机版测试集，见下方命令 |
 | 快速桌行动 | 8、9、10、12 人配置与[人数表](quick-table.md#选哪张桌)一致。九人预言家只见自己的身份，确认后只有一条本人查验记录。旁观可见全员身份 | 伪造身份、提交未提供的目标、看到不属于自己的私人信息 | [快速桌规则](../../tests/test_quick_table.py) · [可见信息](../../tests/test_table_projection.py) |
+| 当面对质 | 每天自由发言时限问一次，被问者当场答复，提问者可以继续发言。断网刷新保留草稿。改投可被追问，终局能回到原话 | 重试生成第二次问答、提前公开他人线索、把加赛当作改票、提前显示票型 | [指令与视角](../../tests/test_table_debate.py) · [离线实玩](../../frontend/site/debate-smoke.mjs) · [首日对照](../../frontend/site/quick/debate-check.mjs) |
 | 票型与回放 | 验证警长 1.5 票、放逐加赛、白痴翻牌、白狼王打断。结算后从点名发言和计票跳回原处，核对当时的人数和票数 | 把 12 号当成 2 号，回看前一轮却带出后续投票，或切换倍速重复解析全部点名记录 | [引擎](../../tests/test_engine.py) · [长局回放](../../frontend/scripts/replay-perf.mjs) |
 | 自托管断网 | 在生产构建中断网刷新已缓存的牌桌，保留草稿。模拟 429 和回执丢失，重连后动作只生效一次 | 待确认动作被当作已落库，重复发言或查验结果重复出现 | [离线与重试](../../frontend/scripts/offline-smoke.mjs) |
 | 模型房与恢复 | 7–12 名 AI 参赛。准备名单后确认开局。丢弃一帧再重连，画面应与完整快照一致。暂停播放后后端仍可推进 | 缺帧后拼错时间线，投票尚未收齐就公布部分结果 | [模型局](../../frontend/scripts/model-smoke.mjs) · [事件流](../../tests/test_stream_frames.py) · [投票调度](../../tests/test_vote_scheduling.py) |
@@ -25,7 +26,7 @@
 
 1. `POST /api/v1/tables` 传入 `mode`（`play` 或 `watch`）、`count` 和可选的 `role`。成功返回 201 和 `id`。服务端决定种子。九人局指定守卫应返回 422。
 2. `GET /api/v1/tables/{id}/stream` 返回一次有限的 SSE 快照，事件类型为 `table`。读取 `revision`、可见事件和 `prompt.options`。首个版本为 0，事件序号从 1 连续递增。未获授权的客户端得到 404。
-3. `POST /api/v1/tables/{id}/moves` 使用刚取得的 `revision`、选项 ID 作为 `option`，发言时另传 `speech`。成功返回版本，再读取快照。非法动作返回 422。同一版本同一动作可重试，返回当前版本。不同动作冲突返回 409。
+3. `POST /api/v1/tables/{id}/moves` 使用刚取得的 `revision`、选项 ID 作为 `option`，发言时另传 `speech`。发言选项中有 `ask:3` 时，可用它向 3 号问票，无需传发言。一次提交写入公开提问和带 `pledge` 座号的回答，下一步仍为 `TALK`。成功返回版本，再读取快照。非法动作返回 422。同一版本同一动作可重试，返回当前版本。不同动作冲突返回 409。
 4. 对比操作前后的事件前缀。若规则变化导致旧历史无法一致重放，应拒绝覆盖并保留旧记录。Pages 在本机执行同类检查，冲突由页面提示，未发出上述 HTTP 请求。
 
 ## 执行回归
@@ -35,7 +36,7 @@
 ```bash
 env -u AIWEREWOLF_SQLITE_PATH .venv/bin/python -m pytest \
   tests/test_role_registry.py tests/test_engine.py tests/test_quick_table.py \
-  tests/test_table_projection.py tests/test_player_isolation.py tests/test_local_room.py \
+  tests/test_table_debate.py tests/test_table_projection.py tests/test_player_isolation.py tests/test_local_room.py \
   tests/test_stream_frames.py tests/test_vote_scheduling.py tests/test_review_display.py
 ```
 

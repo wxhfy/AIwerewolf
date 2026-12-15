@@ -896,7 +896,7 @@
     gap: 0;
   }
   .seatCaption small {
-    font-size: 12px;
+    font-size: clamp(10px, 3vw, 12px);
   }
   .deadTag,
   .seatVotes {
@@ -1187,4 +1187,52 @@
   white-space: nowrap;
   font-size: 16px;
   font-variant-numeric: tabular-nums;
+}
+
+/* 当面对质：跟随自由发言，在票型中留下可回看的原话。 */
+.debate,
+.debate > div,
+.pledgeProof {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.debate {
+  margin: -5px 0 10px;
+  padding-bottom: 7px;
+  border-bottom: 1px dashed var(--line);
+  justify-content: space-between;
+  min-height: 40px;
+  font: 15px/1.5 var(--serif);
+  color: var(--detail);
+}
+.debate button {
+  min-height: 38px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.debate button:hover:not(:disabled) {
+  text-decoration: underline;
+  text-underline-offset: 5px;
+}
+.debate .askSeat,
+.pledgeProof[data-changed="true"] {
+  color: var(--red);
+}
+.pledgeProof {
+  font-size: 14px;
+  padding: 8px 0;
+  color: var(--accent);
+  border-bottom: 1px dashed var(--line);
+}
+@media (max-width: 720px) {
+  .debate {
+    margin-top: 0;
+    min-height: 28px;
+    font-size: 14px;
+  }
+  .debate > div {
+    column-gap: 13px;
+  }
 }

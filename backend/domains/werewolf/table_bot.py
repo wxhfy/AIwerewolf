@@ -1,7 +1,9 @@
 """快速局的本地策略。只读当前玩家的决策请求，不接触主持人状态。"""
 
+import json
 import re
 from collections import Counter
+from pathlib import Path
 from random import Random
 
 from backend.agent_harness.contracts import ActionOption
@@ -12,6 +14,144 @@ _STANCE = re.compile(
     r"(?:^|[，。！？；、,.!?;])\s*(?:这轮|今天)?(?:我(?:的|来|先|更|还是|也|会把)?|先)?"
     r"(怀疑|质疑|查杀|票给|投|出|归票|想出|票先压在)\s*(\d{1,2})\s*号"
 )
+
+
+_VOUCH = re.compile(r"(?:^|[，。！？；、,.!?;])\s*(?:这轮|今天)?我(?:先|愿意|想|来)?(?:保|力保|信)\s*(\d{1,2})\s*号")
+_LINES = json.loads(Path(__file__).with_name("table_lines.json").read_text(encoding="utf-8"))
+
+
+_DECLARE = re.compile(r"(?:^|[，。！？；、,.!?;])\s*(?:我(?:今天|这轮)?|今天|这轮)(?:投|票给)\s*(\d{1,2})\s*号")
+
+
+class _Debate:
+    """Rebuild one seat's public evidence, never carry state across requests."""
+
+    def __init__(self):
+        self.stated: dict[tuple[int, str], str] = {}
+        self.broken: dict[str, tuple[str, str]] = {}
+        self.refuted: dict[str, str] = {}
+        self.pointed: dict[str, str] = {}
+        self.accusers: dict[str, set[str]] = {}
+        self.vouches: dict[str, set[str]] = {}
+        self.shield: dict[str, str] = {}
+        self.exposed: dict[str, str] = {}
+        self.spoken: set[str] = set()
+        self.my_pledge: str | None = None
+
+    def hear(self, event, day, me, by_seat):
+        data = event["payload"]
+        speaker, text = data["actor_id"], data["speech"]
+        current = event["day"] == day
+        if current:
+            self.spoken.add(speaker)
+        for number in _VOUCH.findall(text):
+            backed = by_seat.get(int(number))
+            if backed and speaker != backed:
+                self.vouches.setdefault(backed, set()).add(speaker)
+                if current:
+                    self.shield[backed] = speaker
+        key = event["day"], speaker
+        if data.get("kind") == "pledge":
+            self.stated[key] = data["target_id"]
+            if speaker == me and current:
+                self.my_pledge = data["target_id"]
+        elif event["phase"] == "DAY_SPEECH":
+            # Hold everyone to the first definite call. A suspicion is not a promise.
+            for number in _DECLARE.findall(text):
+                named = by_seat.get(int(number))
+                if named and speaker != named:
+                    self.stated.setdefault(key, named)
+
+    def check_vote(self, day, voter, candidate):
+        said = self.stated.get((day, voter))
+        if said and said != candidate:
+            self.broken[voter] = (said, candidate)
+
+    def reveal(self, exiled, camp):
+        if camp == "wolf":
+            for actor in self.vouches.get(exiled, ()):
+                self.exposed[actor] = exiled
+        else:
+            for actor in self.accusers.get(exiled, ()):
+                self.refuted[actor] = exiled
+
+    def adjust(self, value, pid, me, pack):
+        if pid in self.accusers.get(me["id"], ()) and pid not in pack:
+            # Even a villager knows that a check calling them a wolf was made up.
+            # Wolves can also contest a genuine result to defend themselves.
+            value += 7 if pack else 14
+        if not pack:
+            # Trust is provisional. The public flip can implicate the defender.
+            if pid in self.exposed:
+                value += 3.4
+            defender = self.shield.get(pid)
+            if (
+                defender
+                and defender not in self.refuted
+                and defender not in self.exposed
+                and defender not in self.broken
+            ):
+                value -= 1.6 if me["seat"] % 3 != 1 else 0.45
+            if self.shield.get(me["id"]) == pid:
+                value -= 0.85
+        if pid in self.refuted:
+            value += 11
+        if pid in self.broken:
+            value += 2.4
+        if self.pointed.get(pid) == me["id"]:
+            value += 1.8 if me["seat"] % 3 == 0 else 0.6
+        if pid in pack:
+            value -= 12
+        return value
+
+    def reaction(self, me, target, checks, seats):
+        n = seats[target]
+        line = None
+        if target in self.exposed and target not in self.refuted:
+            line = f"{n}号，你保过的{seats[self.exposed[target]]}号翻狼了。那天你为什么那么信他？我投{n}号。"
+        elif target in self.refuted:
+            line = f"{seats[self.refuted[target]]}号翻的是好人。{n}号，那张查杀你怎么解释？我投{n}号。"
+        elif target in self.broken:
+            before, after = self.broken[target]
+            line = f"{n}号，你说投{seats[before]}号，最后却投了{seats[after]}号。谁让你改的？"
+        elif self.my_pledge and not checks.get(target):
+            if target != self.my_pledge:
+                line = f"我改主意了。刚才报的{seats[self.my_pledge]}号先放一放，我投{n}号。"
+            else:
+                line = f"刚才问我那票，我还认。{n}号，要不要趁现在回我一句？"
+        elif not checks and me in self.shield:
+            ally = seats[self.shield[me]]
+            line = f"{ally}号，谢你替我说话。但我得自己选，我怀疑{n}号。"
+        elif not checks and target in self.shield and self.shield[target] != me:
+            line = f"{seats[self.shield[target]]}号保了{n}号。凭什么？这两个人的票我要放在一起看。"
+        elif self.pointed.get(target) == me and not checks:
+            line = f"{n}号，刚才你点我。要是我翻了好人，你明天准备怎么聊？我投{n}号。"
+        return line
+
+    def answer(self, rng, me, target, seats, checks, votes, suspects, promised):
+        reason, v, w = "open", None, None
+        if checks.get(target):
+            reason = "caught"
+        elif target in self.accusers.get(me, ()):
+            reason = "deny"
+        elif target in self.refuted:
+            reason, v = "refuted", self.refuted[target]
+        elif target in self.broken:
+            reason = "broken"
+            v, w = self.broken[target]
+        elif promised == target:
+            reason = "promise"
+        elif self.pointed.get(target) == me:
+            reason = "counter"
+        elif target in suspects:
+            reason = "suspect"
+        elif target in votes:
+            reason, v = "voted", votes[target]
+        elif target in self.pointed:
+            reason, v = "push", self.pointed[target]
+        elif target not in self.spoken:
+            reason = "quiet"
+        return rng.choice(_LINES[reason]).format(n=seats[target], v=seats.get(v), w=seats.get(w))
 
 
 def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Random) -> tuple[ActionOption, str]:
@@ -33,6 +173,8 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
     evidence = Counter()
     recent = []
     promised = None
+    debate = _Debate() if request.domain_metadata.get("bot_version") == 3 else None
+    pledge = options[0].action_type == "pledge"
     legacy = request.domain_metadata.get("bot_version") == 1
     revealed = None if legacy else request.domain_metadata.get("revealed_idiot")
     for event in info.visible_history:
@@ -40,9 +182,14 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
         if data.get("kind") == "seer_result":
             checks[data["target_id"]] = data["is_wolf"]
         if event["type"] == "VOTE_CAST" and event["phase"] == "DAY_VOTE":
-            votes[data["voter_id"]] = data["target_id"]
+            voter, candidate = data["voter_id"], data["target_id"]
+            votes[voter] = candidate
+            if debate and not data.get("is_pk_vote"):
+                debate.check_vote(event["day"], voter, candidate)
         if data.get("revealed_camp"):
             exiled = data["player_id"]
+            if debate:
+                debate.reveal(exiled, data["revealed_camp"])
             for voter, candidate in votes.items():
                 if candidate == exiled:
                     evidence[voter] += -2.5 if data["revealed_camp"] == "wolf" else 0.55
@@ -68,6 +215,8 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
                     if speaker != me["id"] and event["day"] == day:
                         recent.append((speaker, accused))
             continue
+        if debate:
+            debate.hear(event, day, me["id"], by_seat)
         claims_seer = "我是预言家" in text or "我跳预言家" in text
         if claims_seer:
             claims.add(speaker)
@@ -82,8 +231,12 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
                 pressure[accused] += 1.6
                 if claims_seer:
                     suspects.add(accused)
+                    if debate:
+                        debate.accusers.setdefault(accused, set()).add(speaker)
             if event["day"] != day:
                 continue
+            if debate:
+                debate.pointed[speaker] = accused
             if speaker != me["id"]:
                 recent.append((speaker, accused))
             elif verb not in {"怀疑", "质疑", "查杀"} and event["phase"] in {
@@ -92,6 +245,9 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
                 "DAY_PK_SPEECH",
             }:
                 promised = accused
+    if debate:
+        # A disproved public claim no longer protects its author or condemns another player.
+        suspects = {pid for pid, authors in debate.accusers.items() if authors - debate.refuted.keys()}
     scores = {pid: rng.random() * 2.5 + min(pressure[pid], 3) * rng.uniform(0.25, 1.25) for pid in others}
     for pid in others:
         if not pack:
@@ -100,6 +256,8 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
                 scores[pid] += 6
             if pid in cleared or pid in claims:
                 scores[pid] -= 3.5
+        if debate:
+            scores[pid] = debate.adjust(scores[pid], pid, me, pack)
         if pid in checks:
             scores[pid] += 20 if checks[pid] else -10
         if pid in pack:
@@ -109,10 +267,51 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
         if pid in claims and me["role"] == "Seer":
             scores[pid] += 10
     # 翻牌是公开事实。狼人仍可将已明牌的好人作为夜袭目标。
-    if revealed in scores and (not pack or kind == "VOTE" or options[0].action_type == "talk"):
+    if revealed in scores and (pledge or not pack or kind == "VOTE" or options[0].action_type == "talk"):
         scores[revealed] = float("-inf")
     target = max(others, key=scores.get) if others else me["id"]
+    challenged = debate and target in debate.accusers.get(me["id"], ()) and target not in pack
+    if pledge and debate:
+        if (
+            promised in others
+            and promised != revealed
+            and not checks.get(target)
+            and target not in debate.refuted
+            and not challenged
+        ):
+            target = promised
+        choice = next(o for o in options if o.parameters["target_id"] == target)
+        return choice, debate.answer(rng, me["id"], target, seats, checks, votes, suspects, promised)
+    if challenged and kind == "VOTE":
+        promised = target
+    if debate and debate.my_pledge in others:
+        my_pledge = debate.my_pledge
+        # A subsequent accusation or a new lead can break a promise. A wolf under
+        # pressure may move to a more popular alternative to save its own seat.
+        switch = target != my_pledge and (
+            challenged
+            or target in debate.refuted
+            or checks.get(target)
+            or (target in suspects and my_pledge not in suspects and not pack)
+            or (pack and pressure[me["id"]] and pressure[target] > pressure[my_pledge])
+        )
+        if not switch:
+            target = my_pledge
+        promised = target
     if options[0].action_type == "talk":
+        if debate and kind == "TALK" and view["phase"] == "DAY_SPEECH":
+            if challenged and not checks:
+                n = seats[target]
+                if pack and not (pack & claims) and rng.random() < 0.65:
+                    return options[0], f"{n}号先别急着要我的命。我跳预言家，查杀{n}号。今天就在我们俩里选。"
+                line = rng.choice(_LINES["deny"]).format(n=n)
+            else:
+                line = debate.reaction(me["id"], target, checks, seats)
+            if line and not any(
+                e["day"] == day and _signature(e["payload"].get("speech", "")) == _signature(line)
+                for e in info.visible_history
+            ):
+                return options[0], line
         return options[0], _speak(request, rng, target, seats, checks, votes, claims, pack, suspects, recent)
     targets = [o for o in options if o.parameters.get("target_id")]
     if not targets:
@@ -134,6 +333,11 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
         targets = [o for o in targets if o.parameters["target_id"] != revealed] or targets
         targets = [o for o in targets if o.parameters["target_id"] not in checks] or targets
     elif kind == "WOLF_TEAM_VOTE":
+        proposal = request.domain_metadata.get("pack_proposal")
+        if proposal and rng.random() < (0.86 if proposal in claims else 0.58):
+            agreement = next((o for o in targets if o.parameters["target_id"] == proposal), None)
+            if agreement:
+                return agreement, ""
         if rng.random() < 0.55:
             targets = [o for o in targets if o.parameters["target_id"] in claims] or targets
         return rng.choice(targets), ""
@@ -196,7 +400,16 @@ def _speak(request, rng, target, seats, checks, votes, claims, pack, suspects, r
             if me in claims
             else [f"我是预言家，查杀{wolf}号。等会儿看看谁要保他。"]
         )
-    if checks and (kind != "SHERIFF_CLOSING" or me not in claims):
+    # With just a single good check, quieter seers can wait for a rival to claim.
+    wait = (
+        request.domain_metadata.get("bot_version") == 3
+        and day == 1
+        and not claims
+        and seats[me] % 3 != 0
+        and kind == "TALK"
+        and view["phase"] == "DAY_SPEECH"
+    )
+    if checks and not wait and (kind != "SHERIFF_CLOSING" or me not in claims):
         last = next(reversed(checks))
         if checks[last]:
             return f"我验的是{seats[last]}号，确实是狼，可惜已经出局了。现在我怀疑{n}号。"

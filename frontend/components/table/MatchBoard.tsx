@@ -128,11 +128,19 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
     event.kind === "day"
       ? visible.filter((e) => e.kind === "death" && e.day === event.day).map((e) => e.target + " 号")
       : [];
+  const reply = visible.findLast((e) => e.day === event.day && e.pledge);
+  const ballot = rounds.at(-1)?.proof;
+  const proof =
+    ballot && ballot.vote.seq === event.seq
+      ? ballot.reply.pledge === event.target
+        ? "，兑现了刚才的报票"
+        : `，刚才说的却是 ${ballot.reply.pledge} 号`
+      : "";
   const summary = !current
     ? "村民已入座，等待模型行动。"
     : overnight.length
       ? "天亮了，昨夜" + overnight.join("、") + "出局。"
-      : describe(event, players);
+      : describe(event, players) + proof;
   const headline = finished
     ? result
     : !current
@@ -206,7 +214,7 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
                   <strong>
                     第 {event.day} {night ? "夜" : "天"}
                   </strong>
-                  <span>{finished ? "终局" : phaseName}</span>
+                  <span>{finished ? "终局" : event.pledge ? "当面回应" : phaseName}</span>
                 </div>
                 <h1 className="announcer">{headline}</h1>
                 {event.kind === "speech" ? (
@@ -253,7 +261,7 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
                 const label = role
                   ? roles[role][0]
                   : check !== undefined
-                    ? "验 · " + check
+                    ? "验·" + check
                     : revealed.has(p.seat)
                       ? "白痴"
                       : writing
@@ -349,6 +357,18 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
                   key={revision}
                   draftKey={"moon.draft." + id + "." + revision}
                   prompt={prompt}
+                  role={mine?.role}
+                  nightAction={visible.findLast(
+                    (e) =>
+                      e.private &&
+                      e.actor === human &&
+                      e.day === event.day &&
+                      (e.kind === "skill" || e.kind === "check"),
+                  )}
+                  reply={reply}
+                  firstVote={
+                    !visible.some((e) => e.day === event.day && e.phase === "DAY_VOTE" && e.kind === "vote")
+                  }
                   chosen={chosen}
                   setChosen={(option) => select({ revision, option })}
                   send={quick.send}

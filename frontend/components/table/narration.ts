@@ -87,8 +87,15 @@ export function describe(e: Turn, players: Player[]) {
 
 // 计票只读已经播到的部分。警选、放逐和加赛各记一轮。
 export function ballotRounds(visible: Turn[]) {
-  const rounds: { title: string; last: number; targets: Map<number, Turn[]> }[] = [];
+  const rounds: {
+    title: string;
+    last: number;
+    targets: Map<number, Turn[]>;
+    proof?: { reply: Turn; vote: Turn };
+  }[] = [];
+  let reply: Turn | undefined;
   for (const e of visible) {
+    if (e.pledge) reply = e;
     if (e.kind !== "vote" || !e.target) continue;
     const title = "第 " + e.day + " 天　" + e.text;
     let round = rounds.at(-1);
@@ -96,6 +103,8 @@ export function ballotRounds(visible: Turn[]) {
       round = { title, last: e.seq, targets: new Map() };
       rounds.push(round);
     }
+    if (reply && reply.day === e.day && reply.actor === e.actor && e.text === "放逐")
+      round.proof = { reply, vote: e };
     round.last = e.seq;
     round.targets.set(e.target, [...(round.targets.get(e.target) || []), e]);
   }

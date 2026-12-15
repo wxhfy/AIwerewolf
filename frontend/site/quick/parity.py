@@ -41,7 +41,7 @@ def games(seeds):
     for seed in seeds if seeds is not None else [None]:
         for count in (8, 9, 10, 12):
             roles = dict.fromkeys(role.value for role in get_role_configuration(count))
-            for version in (1, 2):
+            for version in (1, 2, 3):
                 for choice in ("watch", None, *roles):
                     watch = choice == "watch"
                     yield {
@@ -75,7 +75,15 @@ def generate(stream, seeds):
             move = {"option": choice["id"]}
             if choice["type"] == "talk":
                 move["speech"] = player.choice(
-                    ("我怀疑 3 号。", "我不投 4 号。", "发言：好。\n\n今天投 ２ 号。", "过。")
+                    (
+                        "我怀疑 3 号。",
+                        "我不投 4 号。",
+                        "发言：好。\n\n今天投 ２ 号。",
+                        "过。",
+                        "我保３号。",
+                        "４号，你投谁？",
+                        "我跳预言家，查杀2号。",
+                    )
                 )
             game["moves"].append(move)
         else:

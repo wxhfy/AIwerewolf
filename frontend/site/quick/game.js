@@ -1,7 +1,7 @@
 // Browser implementation of the QuickTable replay contract. No mutable match
 // state survives a call. parity.py exercises the same command log in Python.
 import { Random } from "./rng.js";
-import { chooseMove } from "./bot.js";
+import { chooseMove, digits } from "./bot.js";
 import { optionsFor } from "./options.js";
 import { segments } from "./speech.js";
 
@@ -84,14 +84,39 @@ class Table {
 
     ask(kind, player) {
         const options = optionsFor(kind, player, this.players, this.state);
-        if (player.seat === this.human) return this.select(kind, options);
+        if (player.seat === this.human) {
+            if (this.version === 3 && kind === "TALK" && this.state.phase === "DAY_SPEECH") {
+                return this.discussionTurn(options);
+            }
+            return this.select(kind, options);
+        }
+        return this.bot(kind, player, options);
+    }
+
+    bot(kind, player, options) {
         // The strategy never sees the moderator's roster, seed or hidden night actions.
         return chooseMove({
-            kind, options, me: { seat: player.seat, role: player.role }, day: this.state.day,
+            kind, options, phase: this.state.phase, me: { seat: player.seat, role: player.role }, day: this.state.day,
             players: this.players.map(({ seat, alive }) => ({ seat, alive })),
             pack: wolf(player) ? this.players.filter(wolf).map(seatOf) : [],
             events: this.visible(player.seat), rng: this.rng, version: this.version, revealed: this.state.revealed,
         });
+    }
+
+    discussionTurn(options) {
+        const ask = this.alive.filter(p => p.seat !== this.human && p.seat !== this.state.revealed)
+            .map(({ seat }) => ({ id: "ask:" + seat, type: "ask", target: seat }));
+        const move = this.select("TALK", [...options, ...ask]);
+        const match = /^(\p{Nd}{1,2})\s*号[，,、 ]*你?(?:这轮|今天)?(?:打算|准备|想|会)?(?:投|票给|出)谁[?？。！!]*$/u.exec(move.speech);
+        const seat = move.option.target ?? (match && ask.find(o => o.target === Number(digits(match[1])))?.target);
+        if (!seat) return move;
+        this.emit("speech", this.human, null, move.speech || `${seat}号，你今天打算投谁？`);
+        const candidates = this.alive.filter(p => p.seat !== seat)
+            .map(p => ({ id: "pledge:" + p.seat, type: "pledge", target: p.seat }));
+        const answer = this.bot("TALK", this.player(seat), candidates);
+        this.emit("speech", seat, null, answer.speech);
+        this.history.at(-1).event.pledge = answer.option.target;
+        return this.select("TALK", options);
     }
 
     kill(seat, reason) {
