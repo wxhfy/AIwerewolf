@@ -6,7 +6,7 @@
 
 | 入口 | 玩家能做什么 | 谁推进对局 | 结果保存在哪里 |
 | --- | --- | --- | --- |
-| [GitHub Pages 单机版](https://wxhfy.github.io/AIwerewolf/) | 8、9、10、12 人快速桌，一人入座或旁观 | 浏览器里的 Web Worker 用 Pyodide 运行 Python 规则和本地策略 | IndexedDB 存最近创建的 20 局，按站点路径分开 |
+| [GitHub Pages 单机版](https://wxhfy.github.io/AIwerewolf/) | 8、9、10、12 人快速桌，一人入座或旁观 | 浏览器 Web Worker 运行 JavaScript 快速桌，逐步对照 Python 规则和本地策略 | IndexedDB 存最近创建的 20 局，按站点路径分开 |
 | 自托管首页 → 快速桌 | 同一套人数、操作和回看体验 | API 收到有效动作后从种子和已确认动作重放 | 服务端 `table_sessions` 保存配置、动作与可见快照 |
 | 自托管 `/arena` → 模型房 | 7–12 名 AI 参赛，房主观战、暂停对局、查阅报告 | Match Worker 执行对局，Analysis Worker 在终局后处理复盘 | 服务端保存房间归属、任务、事件、决策和复盘 |
 | [七人历史选段](https://wxhfy.github.io/AIwerewolf/#/demo/replay) · 自托管 `/demo/replay` | 观看固定内容，按步骤或关键转折跳转 | 页面读取[历史记录摘录](../../frontend/lib/demoReplayData.ts)，不创建新对局 | 随前端发布，无新模型请求、评分或学习记录 |

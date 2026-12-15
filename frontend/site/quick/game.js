@@ -1,0 +1,337 @@
+// Browser implementation of the QuickTable replay contract. No mutable match
+// state survives a call. parity.py exercises the same command log in Python.
+import { Random } from "./rng.js";
+import { chooseMove } from "./bot.js";
+import { optionsFor } from "./options.js";
+import { segments } from "./speech.js";
+
+const names = "初雪 林深 岚音 北辰 长夏 星野 白露 暮川 青禾 南柯 知秋 云舟".split(" ");
+const roles = {
+    8: "Werewolf Werewolf Seer Witch Hunter Guard Villager Villager",
+    9: "Werewolf Werewolf Werewolf Seer Witch Hunter Villager Villager Villager",
+    10: "Werewolf Werewolf WhiteWolfKing Seer Witch Hunter Guard Villager Villager Villager",
+    12: "Werewolf Werewolf Werewolf WhiteWolfKing Seer Witch Hunter Guard Idiot Villager Villager Villager",
+};
+const wolf = p => p.role === "Werewolf" || p.role === "WhiteWolfKing";
+const seatOf = p => p.seat;
+const button = id => ({ id, type: id, target: null });
+const pause = Symbol("waiting for user");
+
+function deal({ count, role, mode, seed }) {
+    if (!Object.hasOwn(roles, count) || !["play", "watch"].includes(mode)) throw new Error("Invalid table");
+    const deck = roles[count].split(" ");
+    if (role) {
+        if (mode !== "play" || !deck.includes(role)) throw new Error("Invalid role");
+        deck.splice(deck.indexOf(role), 1);
+    }
+    new Random(seed).shuffle(deck);
+    if (role) deck.unshift(role);
+    return deck.map((role, index) => ({ seat: index + 1, role, alive: true }));
+}
+
+// Seat ids are strings in the authoritative tally. In particular, "10" sorts before "2".
+function leaders(votes) {
+    const counts = new Map();
+    for (const { target, weight = 1 } of votes) counts.set(target, (counts.get(target) || 0) + weight);
+    const highest = Math.max(...counts.values());
+    return [...counts.keys()].filter(seat => counts.get(seat) === highest).sort();
+}
+
+class Table {
+    constructor(game) {
+        this.players = deal(game);
+        this.human = game.mode === "play" ? 1 : null;
+        this.version = game.bot_version ?? 2;
+        this.rng = new Random((game.seed ^ 0xcafe) >>> 0);
+        this.moves = game.moves;
+        this.cursor = 0;
+        this.prompt = null;
+        this.winner = null;
+        this.history = [];
+        this.state = {
+            phase: "SETUP", day: 0, sheriff: null, revealed: null, previousGuard: null, attacked: null,
+            canSave: true, canPoison: true, checks: [], candidates: [], tied: [],
+        };
+    }
+
+    get alive() { return this.players.filter(p => p.alive); }
+    player(seat) { return this.players[seat - 1]; }
+
+    emit(kind, actor = null, target = null, text = "", recipients = null, weight) {
+        const { day, phase } = this.state;
+        const event = { day, phase, kind, actor, target, text, private: recipients !== null };
+        if (kind === "vote") event.weight = weight;
+        this.history.push({ event, recipients });
+    }
+
+    visible(seat) {
+        return this.history
+            .filter(({ recipients }) => !seat || !recipients || recipients.includes(seat))
+            .map(({ event }, index) => ({ seq: index + 1, ...event }));
+    }
+
+    select(kind, options) {
+        if (this.cursor === this.moves.length) {
+            this.prompt = { kind, phase: this.state.phase, options };
+            throw pause;
+        }
+        const move = this.moves[this.cursor++];
+        const option = options.find(item => item.id === move.option);
+        const speech = (move.speech ?? "").trim();
+        if (!option || (option.type === "talk") !== Boolean(speech)) throw new Error("Illegal move");
+        return { option, speech };
+    }
+
+    ask(kind, player) {
+        const options = optionsFor(kind, player, this.players, this.state);
+        if (player.seat === this.human) return this.select(kind, options);
+        // The strategy never sees the moderator's roster, seed or hidden night actions.
+        return chooseMove({
+            kind, options, me: { seat: player.seat, role: player.role }, day: this.state.day,
+            players: this.players.map(({ seat, alive }) => ({ seat, alive })),
+            pack: wolf(player) ? this.players.filter(wolf).map(seatOf) : [],
+            events: this.visible(player.seat), rng: this.rng, version: this.version, revealed: this.state.revealed,
+        });
+    }
+
+    kill(seat, reason) {
+        const player = this.player(seat);
+        if (!player.alive) return;
+        player.alive = false;
+        player.deathDay = this.state.day;
+        const reveal = wolf(player) ? "被放逐，属于狼队" : "被放逐，属于好人阵营";
+        this.emit("death", null, seat, reason === "vote" ? reveal : "出局");
+    }
+
+    aftermath(deaths) {
+        for (const [seat, reason] of deaths) {
+            const hunter = this.player(seat);
+            if (hunter.role !== "Hunter" || reason === "poison") continue;
+            this.state.phase = "HUNTER_SHOOT";
+            const { target } = this.ask("SHOOT", hunter).option;
+            this.kill(target, "hunter");
+            this.emit("skill", seat, target, "发动猎人技能");
+        }
+        const former = this.state.sheriff;
+        if (!former || this.player(former).alive) return;
+        this.state.phase = "BADGE_TRANSFER";
+        const next = this.alive.length ? this.ask("TRANSFER_BADGE", this.player(former)).option.target : null;
+        this.state.sheriff = next;
+        this.emit("badge", former, next, next ? "移交警徽" : "撕毁警徽");
+    }
+
+    night() {
+        const state = this.state;
+        if (state.day) this.select("CONTINUE", [button("next")]);
+        state.day++;
+        state.tied = [];
+        state.attacked = null;
+        state.phase = "NIGHT_START";
+        this.emit("night");
+        const guard = this.alive.find(p => p.role === "Guard");
+        let protectedSeat = null;
+        if (guard) {
+            state.phase = "NIGHT_GUARD_ACTION";
+            protectedSeat = this.ask("GUARD", guard).option.target;
+            state.previousGuard = protectedSeat;
+            this.emit("skill", guard.seat, protectedSeat, "守护", [guard.seat]);
+        }
+        state.phase = "NIGHT_WOLF_ACTION";
+        const wolves = this.alive.filter(wolf);
+        const pack = wolves.map(seatOf);
+        const attacks = wolves.map(p => {
+            const { target } = this.ask("WOLF_TEAM_VOTE", p).option;
+            this.emit("skill", p.seat, target, "提议夜袭", pack);
+            return { target };
+        });
+        const [attacked] = leaders(attacks);
+        state.attacked = attacked;
+        this.emit("skill", null, attacked, "狼队决定夜袭", pack);
+        const seer = this.alive.find(p => p.role === "Seer");
+        if (seer) {
+            state.phase = "NIGHT_SEER_ACTION";
+            const { target } = this.ask("DIVINE", seer).option;
+            state.checks.push(target);
+            this.emit("check", seer.seat, target, wolf(this.player(target)) ? "狼人" : "好人", [seer.seat]);
+        }
+        const witch = this.alive.find(p => p.role === "Witch");
+        let saved = false, poisoned = null;
+        if (witch) {
+            state.phase = "NIGHT_WITCH_ACTION";
+            const { type, target } = this.ask("WITCH", witch).option;
+            saved = type === "witch_save";
+            if (saved) state.canSave = false;
+            if (type === "witch_poison") {
+                state.canPoison = false;
+                poisoned = target;
+            }
+            const text = saved ? "使用解药救下" : poisoned ? "使用毒药" : "保留药剂";
+            this.emit("skill", witch.seat, target, text, [witch.seat]);
+        }
+        state.phase = "NIGHT_RESOLVE";
+        const deaths = new Map();
+        // Guarding and saving the same victim cancel each other.
+        if ((protectedSeat === attacked) === saved) deaths.set(attacked, "attack");
+        if (poisoned && !deaths.has(poisoned)) deaths.set(poisoned, "poison");
+        for (const [seat, reason] of deaths) this.kill(seat, reason);
+        if (!deaths.size) this.emit("news", null, null, "昨夜是平安夜");
+        this.aftermath(deaths);
+        state.phase = "NIGHT_RESOLVE";
+    }
+
+    speak(player, kind) {
+        const { speech } = this.ask(kind, player);
+        for (const text of segments(speech)) this.emit("speech", player.seat, null, text);
+        if (player.role !== "WhiteWolfKing" || !["TALK", "BADGE_SPEECH"].includes(kind)) return false;
+        const { type, target } = this.ask("BOOM", player).option;
+        if (type !== "boom") return false;
+        this.state.phase = "WHITE_WOLF_KING_BOOM";
+        this.kill(player.seat, "boom");
+        this.kill(target, "boom");
+        this.emit("skill", player.seat, target, "自爆带走");
+        this.aftermath([[target, "boom"]]);
+        return true;
+    }
+
+    // All voters see the same prior history. Publish only after the last vote.
+    poll(voters, election) {
+        const label = election ? "选警长" : this.state.tied.length ? "加赛" : "放逐";
+        const votes = voters.map(p => ({
+            actor: p.seat,
+            target: this.ask(election ? "BADGE_ELECTION" : "VOTE", p).option.target,
+            weight: !election && p.seat === this.state.sheriff ? 1.5 : 1,
+        }));
+        for (const { actor, target, weight } of votes) this.emit("vote", actor, target, label, null, weight);
+        return leaders(votes);
+    }
+
+    election() {
+        const state = this.state;
+        state.phase = "DAY_BADGE_SIGNUP";
+        const bots = this.alive.filter(p => p.seat !== this.human);
+        state.candidates = this.rng.sample(bots.map(seatOf), Math.min(bots.length, this.human ? 2 : 3));
+        if (this.human && this.player(this.human).alive) {
+            if (this.select("SIGNUP", [button("stay"), button("join")]).option.id === "join") {
+                state.candidates.push(this.human);
+            }
+        }
+        state.phase = "DAY_BADGE_SPEECH";
+        for (const player of this.alive) {
+            if (state.candidates.includes(player.seat) && this.speak(player, "BADGE_SPEECH")) return true;
+        }
+        state.phase = "DAY_BADGE_ELECTION";
+        const voters = this.alive.filter(p => !state.candidates.includes(p.seat));
+        [state.sheriff] = this.poll(voters.length ? voters : this.alive, true);
+        this.emit("badge", null, state.sheriff, "当选警长");
+        state.candidates = [];
+        return false;
+    }
+
+    discussion() {
+        const state = this.state;
+        state.phase = "DAY_SPEECH";
+        const living = this.alive;
+        const recent = this.players.filter(p => p.deathDay >= state.day - 1)
+            .sort((a, b) => a.deathDay - b.deathDay || a.seat - b.seat);
+        const anchor = state.day === 1 ? state.sheriff : recent.at(-1)?.seat;
+        const first = Math.max(0, living.findIndex(p => p.seat > anchor));
+        for (const player of [...living.slice(first), ...living.slice(0, first)]) {
+            if (this.speak(player, "TALK")) return true;
+        }
+        if (state.sheriff) {
+            state.phase = "DAY_SHERIFF_CLOSING";
+            this.speak(this.player(state.sheriff), "SHERIFF_CLOSING");
+        }
+        return false;
+    }
+
+    exile() {
+        const state = this.state;
+        state.phase = "DAY_VOTE";
+        const voters = this.alive.filter(p => p.seat !== state.revealed && !state.tied.includes(p.seat));
+        const top = this.poll(voters, false);
+        state.phase = "DAY_RESOLVE";
+        if (!top.length) return;
+        if (top.length > 1) {
+            if (state.tied.length) {
+                this.emit("news", null, null, "再次平票，今天无人出局");
+                return;
+            }
+            state.tied = top;
+            state.phase = "DAY_PK_SPEECH";
+            this.emit("news", null, null, "票数相同，进入加赛发言");
+            for (const player of this.alive) {
+                if (top.includes(player.seat) && this.speak(player, "TALK")) return;
+            }
+            return this.exile();
+        }
+        const [seat] = top;
+        const target = this.player(seat);
+        if (target.role === "Idiot" && !state.revealed) {
+            state.revealed = seat;
+            this.emit("reveal", null, seat, "白痴翻牌，失去投票权");
+            return;
+        }
+        this.emit("news", null, seat, "得票最高，请留遗言");
+        state.phase = "DAY_LAST_WORDS";
+        this.speak(target, "LAST_WORDS");
+        this.kill(seat, "vote");
+        if (this.finished()) return;
+        state.tied = [];
+        this.aftermath([[seat, "vote"]]);
+        state.phase = "DAY_RESOLVE";
+    }
+
+    finish(reason) {
+        this.winner = reason === "all_wolves_dead" ? "village" : "wolf";
+        this.emit("end", null, null, reason);
+        return true;
+    }
+
+    finished() {
+        if (this.winner) return true;
+        const living = this.alive;
+        const good = living.filter(p => !wolf(p));
+        if (good.length === living.length) return this.finish("all_wolves_dead");
+        if (living.length >= 2 * good.length) return this.finish("wolves_reached_parity");
+        if (good.every(p => p.role === "Villager")) return this.finish("all_gods_dead");
+        if (!good.some(p => p.role === "Villager")) return this.finish("all_villagers_dead");
+        return false;
+    }
+
+    run() {
+        while (!this.winner) {
+            this.night();
+            if (this.finished()) return;
+            if (this.state.day >= 10) return this.finish("max_days_reached");
+            this.state.phase = "DAY_START";
+            this.emit("day");
+            const interrupted = this.state.day === 1 && this.election();
+            if (!interrupted && !this.discussion()) this.exile();
+            if (this.finished()) return;
+        }
+    }
+
+    snapshot() {
+        if (this.cursor !== this.moves.length) throw new Error("Unexpected move after game end");
+        const players = this.players.map(p => {
+            const known = !this.human || p.seat === this.human || (wolf(this.player(this.human)) && wolf(p));
+            const name = p.seat === this.human ? "你" : names[p.seat - 1];
+            return { seat: p.seat, name, ...(known || this.winner ? { known, role: p.role } : {}) };
+        });
+        return {
+            players, human: this.human, prompt: this.prompt, revision: this.cursor,
+            winner: this.winner, events: this.visible(this.human),
+        };
+    }
+}
+
+export function playTurn(game) {
+    const table = new Table(game);
+    try {
+        table.run();
+    } catch (err) {
+        if (err !== pause) throw err;
+    }
+    return table.snapshot();
+}

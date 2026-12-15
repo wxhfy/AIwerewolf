@@ -11,7 +11,7 @@ try {
     page.on("pageerror", (error) => errors.push(error.message));
     let release;
     const gate = new Promise((resolve) => { release = resolve; });
-    await page.route("**/engine-0.bin", async (route) => {
+    await page.route("**/worker.js", async (route) => {
         await gate;
         await route.continue();
     });

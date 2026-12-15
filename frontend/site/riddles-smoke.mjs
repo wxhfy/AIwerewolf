@@ -7,7 +7,7 @@ try {
     page.setDefaultTimeout(6000);
     let resume;
     const wait = new Promise(resolve => { resume = resolve; });
-    await page.route("**/engine-0.bin", async route => { await wait; await route.continue(); });
+    await page.route("**/worker.js", async route => { await wait; await route.continue(); });
     await page.goto(process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/");
     const click = name => page.getByRole("button", { name, exact: true }).click();
     await click("先逛大厅");

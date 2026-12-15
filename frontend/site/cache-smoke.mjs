@@ -2,18 +2,15 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 
-const assetsToShare = ["engine-0.bin", "engine-1.bin", "engine-2.bin", "engine-3.bin", "stdlib.bin", "decoder.wasm", "rules.zip"];
 const browser = await chromium.launch();
 try {
     const context = await browser.newContext();
-    const counts = new Map();
-    await context.route("**/*", async (route) => {
-        const path = new URL(route.request().url()).pathname.split("/").at(-1);
-        if (assetsToShare.includes(path)) {
-            counts.set(path, (counts.get(path) || 0) + 1);
-        }
-        await route.continue();
+    const runtimeRequests = [];
+    context.on("request", request => {
+        if (/pyodide|stdlib|rules\.zip|\.(?:bin|wasm)$/.test(request.url())) runtimeRequests.push(request.url());
     });
+    // Disable the HTTP cache. Even on a first visit, offline playback must work.
+    await context.route("**/*", route => route.continue());
     const page = await context.newPage();
     await page.addInitScript(() => {
         // Deliver the last progress event after controllerchange, as on a busy main thread.
@@ -36,9 +33,7 @@ try {
     });
     await page.goto(process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/");
     await page.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes");
-    for (const path of assetsToShare) {
-        assert.equal(counts.get(path), 1, path + " should not be downloaded twice");
-    }
+    assert.deepEqual(runtimeRequests, [], "Pages must not load a Python runtime");
     await page.waitForFunction(() => {
         const [saved, total] = (document.documentElement.dataset.offlineProgress || "").split("/");
         return total && saved === total;
@@ -67,7 +62,7 @@ try {
     assert.equal(await page.locator(".seat").count(), 9);
     assert(saved.includes("1/" + assets.length) && saved.includes(assets.length + "/" + assets.length));
     console.log("PASS 仅缓存选段需要的七张人物小像，离线可解码，缓存进度完整");
-    console.log("PASS 关闭 HTTP 缓存时引擎仅下载一次，断网重开可用");
+    console.log("PASS 无需 Python 运行时，关闭 HTTP 缓存后断网重开可用");
     await context.close();
 
     const partial = await browser.newContext();
@@ -87,33 +82,12 @@ try {
     await partial.close();
 
     const retry = await browser.newPage();
-    let failLast;
-    const hold = new Promise(resolve => { failLast = resolve; });
-    let firstPartRequests = 0;
-    await retry.route("**/engine-1.bin", async route => {
-        firstPartRequests++;
-        await route.continue();
-    });
-    await retry.route("**/engine-0.bin", async route => {
-        await hold;
-        await route.abort();
-    }, { times: 1 });
+    await retry.route("**/worker.js", route => route.abort(), { times: 1 });
     await retry.goto(process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/");
-    await retry.evaluate(async () => {
-        const until = performance.now() + 20000;
-        while (performance.now() < until) {
-            const key = (await caches.keys()).find(name => name.startsWith("moon-boot:"));
-            if (key && await (await caches.open(key)).match("./engine-1.bin")) return;
-            await new Promise(resolve => setTimeout(resolve, 50));
-        }
-        throw new Error("First verified part was never saved");
-    });
-    failLast();
     await retry.waitForFunction(() => document.documentElement.dataset.engine === "failed", null, { timeout: 15000 });
     await retry.getByRole("button", { name: "旁观", exact: true }).click();
     await retry.locator(".seat").first().waitFor();
-    assert.equal(firstPartRequests, 1);
-    console.log("PASS 首次中断原页重试，复用已校验的引擎分片");
+    console.log("PASS 首次中断原页重试，正常开局");
 } finally {
     await browser.close();
 }

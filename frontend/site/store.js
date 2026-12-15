@@ -47,10 +47,9 @@ export function prepare() {
   if (worker) return;
   document.documentElement.dataset.engine = "loading";
   window.arrival.update("loading");
-  // Downloading Python on a cold connection can take longer than a move.
+  // Starting a worker on a cold connection can take longer than a move.
   const early = window.earlyEngine;
   delete window.earlyEngine;
-  document.documentElement.style.removeProperty("--loaded");
   try {
     worker = early?.worker ?? new Worker("./worker.js");
   } catch {
@@ -60,12 +59,6 @@ export function prepare() {
   loadingTimer = setTimeout(failed, 10 * 60 * 1000);
   worker.onerror = failed;
   worker.onmessage = ({ data }) => {
-    if (data.progress) {
-      const { received, total } = data.progress;
-      window.arrival.update("loading", received, total);
-      document.documentElement.style.setProperty("--loaded", (received * 100 / total) + "%");
-      return;
-    }
     if (data.ready) {
       clearTimeout(loadingTimer);
       ready = true;

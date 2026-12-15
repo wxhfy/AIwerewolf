@@ -1,4 +1,4 @@
-// A player can sit down while the WASM file is still downloading on a slow connection.
+// A player can sit down while the game worker is still downloading on a slow connection.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 
@@ -13,7 +13,7 @@ try {
     const waiting = new Promise((resolve) => {
         started = resolve;
     });
-    await page.route("**/engine-0.bin", async (route) => {
+    await page.route("**/worker.js", async (route) => {
         started();
         await gate;
         await route.continue();

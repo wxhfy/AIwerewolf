@@ -37,7 +37,7 @@
 
 1. 在 `Role` 增加枚举并在对应模块注册。新增模块须在 `__init__.py` 导入。尚未完成规则时先标为 `playable=False`，保持现行人数配置不变。
 2. 定义角色的行动阶段、允许目标、资源消耗和死亡或中断后的结算。检查 `RoleAbilities`、状态序列化、事件可见性、胜负归类和恢复时的重放。不得把其他席位的隐藏身份传入当前玩家视角。
-3. 同步[角色指引](../../domains/werewolf/capabilities.py)、决策适配器与[本地策略](../../domains/werewolf/table_bot.py)。同步前端类型、翻译、牌桌角色、[操作表单](../../../frontend/components/table/TurnActions.tsx)和[播报](../../../frontend/components/table/narration.ts)。若引入额外 Python 模块，核对 [Pages 规则打包清单](../../../frontend/site/engine.py)。
+3. 同步[角色指引](../../domains/werewolf/capabilities.py)、决策适配器与[本地策略](../../domains/werewolf/table_bot.py)。同步前端类型、翻译、牌桌角色、[操作表单](../../../frontend/components/table/TurnActions.tsx)和[播报](../../../frontend/components/table/narration.ts)。若影响快速桌，同步 [Pages 规则](../../../frontend/site/quick/game.js)与[可选操作](../../../frontend/site/quick/options.js)，运行[逐步差分测试](../../../frontend/site/quick/parity.py)。
 4. 验证可见性、合法动作、胜负及恢复后，再开启可玩资格并更新目标人数名单。若改变快速桌人数或可选身份，一并核对 [API 限制](../../interfaces/http/tables.py)、大厅配置和[验收矩阵](../../../docs/game/REQUIREMENTS.md)。
 
 ## 回归

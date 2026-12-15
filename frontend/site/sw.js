@@ -1,10 +1,11 @@
 // A new release waits for the old tabs to close. Never swap rules under a running match.
 const prefix = "moon-pages:" + self.registration.scope + ":";
 const cacheName = prefix + VERSION;
+// Also remove partial Pyodide downloads from pre-native releases on activation.
 const boot = "moon-boot:" + self.registration.scope;
 
 // Cache API hits bypass Request.integrity. Recompute the digest before copying
-// anything from a previous release or this page's first engine download.
+// anything from a previous release.
 async function verifiedCopy(source, url, integrity) {
   const response = await source.match(url);
   if (!response?.ok) return;
@@ -18,10 +19,10 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(cacheName);
-      // Use an already downloaded file only if it belongs to this exact build.
+      // Only copy a file from a previous release if it belongs to this exact build.
       // Bound parallel fetches and retry a stale HTTP cache once from the network.
       const names = (await caches.keys()).filter(
-        (key) => key === boot || (key.startsWith(prefix) && key !== cacheName),
+        (key) => key.startsWith(prefix) && key !== cacheName,
       );
       const previous = await Promise.all(names.map((key) => caches.open(key)));
       const queue = [...assets];

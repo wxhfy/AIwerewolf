@@ -4,7 +4,7 @@
 
 | 入口 | 谁推进游戏 | 进度在哪里确认 | 网络中断时 |
 | --- | --- | --- | --- |
-| [Pages 单机版](https://wxhfy.github.io/AIwerewolf/) | 浏览器 Worker 用 Pyodide 运行 Python 快速桌 | 本浏览器 IndexedDB，保留最近创建的 20 局 | 离线资源就绪后可以继续开局和操作。清站点数据可能丢失存档 |
+| [Pages 单机版](https://wxhfy.github.io/AIwerewolf/) | [浏览器 Worker](../../frontend/site/quick/game.js) 用 JavaScript 重演快速桌，CI 逐步对照 Python | 本浏览器 IndexedDB，保留最近创建的 20 局 | 离线资源就绪后可以继续开局和操作。清站点数据可能丢失存档 |
 | 自托管快速桌 | FastAPI 收到操作后用本地策略重演，推进到下个选择点或终局 | 数据库中的种子、策略版本、动作、当前投影和版本号 | 暂存操作和草稿，恢复连接并核对服务器版本后再继续 |
 | 自托管模型桌 | Match Worker 逐步请求模型，规则引擎判定动作和胜负 | 数据库任务、决策、事件、快照与检查点 | 关闭浏览器不停止任务。重连后从已应用的快照序号继续 |
 

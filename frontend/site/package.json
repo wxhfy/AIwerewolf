@@ -8,9 +8,7 @@
     "test": "node entry-smoke.mjs && node roles-smoke.mjs && node riddles-smoke.mjs && node slow-start.mjs && node cache-smoke.mjs && node smoke.mjs && node atmosphere-smoke.mjs && node phase-smoke.mjs && node seal-smoke.mjs"
   },
   "dependencies": {
-    "brotli-dec-wasm": "2.3.2",
     "esbuild": "0.25.12",
-    "idb": "8.0.3",
-    "pyodide": "0.27.7"
+    "idb": "8.0.3"
   }
 }

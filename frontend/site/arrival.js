@@ -1,4 +1,4 @@
-// Inline this tiny game so it works before the app, CSS, artwork or Python arrives.
+// Inline this tiny game so it works before the app, CSS, artwork or rules arrives.
 (() => {
   const panel = document.getElementById("arrival");
   const lights = document.getElementById("lights");
@@ -52,9 +52,21 @@
     cancel?.();
     close();
   };
+  // Four observable milestones, independent of estimated connection speed.
+  const finished = new Set();
+  function complete(step) {
+    finished.add(step);
+    bar.max = 4;
+    bar.value = finished.size;
+    const progress = 100 * bar.position + "%";
+    percent.textContent = progress;
+    document.documentElement.style.setProperty("--loaded", progress);
+  }
+  complete("lanterns");
   window.arrival = {
     mounted() {
       mounted = true;
+      complete("lobby");
       clearTimeout(deadline);
       retry.hidden = true;
       text.textContent = "加载中";
@@ -62,10 +74,11 @@
       leave.hidden = false;
       if (interrupted || ready || location.hash || navigator.serviceWorker?.controller) close();
     },
-    update(state, received, total) {
+    update(state) {
       ready = state === "ready";
       interrupted = state === "failed";
       if (ready) {
+        complete("rules");
         if (mounted) close();
         return;
       }
@@ -75,14 +88,6 @@
         if (mounted) close();
         else text.textContent = "加载中断，请重试";
         return;
-      }
-      if (total) {
-        bar.max = total;
-        bar.value = received;
-        percent.textContent = received < total ? Math.floor(100 * received / total) + "%" : "";
-      } else {
-        bar.removeAttribute("value");
-        percent.textContent = "";
       }
     },
     queue(onCancel) {
@@ -102,7 +107,7 @@
     const sheet = document.createElement("link");
     sheet.rel = "stylesheet";
     sheet.href = "./game.css";
-    sheet.onload = resolve;
+    sheet.onload = () => { complete("styles"); resolve(); };
     sheet.onerror = window.arrival.failed;
     document.head.appendChild(sheet);
   });
@@ -113,7 +118,7 @@
     const early = window.earlyEngine = { worker };
     worker.onmessage = ({ data }) => {
       early.data = data;
-      if (data.progress) window.arrival.update("loading", data.progress.received, data.progress.total);
+      if (data.ready) complete("rules");
     };
     worker.onerror = () => { early.data = { error: true }; };
   } catch {
