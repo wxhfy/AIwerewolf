@@ -13,6 +13,32 @@
 | 模型局终局与复盘 | [终局面板](components/review/MatchScores.tsx)按座位显示分数。[完整报告](app/games/%5Bid%5D/report/page.tsx)可按得分排名 | [报告状态](hooks/useReviewStatus.ts) · [评分口径](../docs/architecture/track-b-c.md) |
 | 七人历史选段 | [固定回放](app/demo/replay/page.tsx)只播放[收录的历史记录](lib/demoReplayData.ts)。不可用选段推算整局票数 | [静态路由](site/entry.jsx) · [视频章节](site/demo/) |
 
+## 从数据源到画面
+
+```mermaid
+flowchart TB
+    Local[Pages 构建别名] --> Store[store.js]
+    Store <-->|推演| Worker[规则 Worker]
+    Store <-->|存取| IDB[(IndexedDB)]
+    Store --> Table[useTable]
+    Quick[服务版快速桌] -->|一次一帧| HTTP[transport.ts] --> Table
+    Table --> Board[MatchBoard]
+    Room[模型房长连接] --> Stream[useRoomStream] --> Board
+    Board --> View[按播放位置截取可见事件]
+    View --> Log[记事、票型与场景]
+    View -->|到达末端| Act[展示当前行动或终局]
+```
+
+[静态构建](site/build.mjs)把 `transport` 和 `viewer` 指向 [store.js](site/store.js)。[服务版](components/table/transport.ts)沿用 HTTP。若同一操作仅在 Pages 复现，先查[两套规则的对照](../docs/architecture/walkthrough.md#两个运行时怎样保持一致)，再看画面。模型房的[直播协议](../docs/architecture/BACKEND_SKELETON.md#订阅模型牌桌)另有一套重连机制。
+
+| 进度 | 谁推进 | 回看会怎样 |
+| --- | --- | --- |
+| `revision` | 快速桌每接受一次玩家操作推进一版，一次可产生多条事件 | 回看不撤销已经提交的票 |
+| `seq` | 模型房直播接收端应用一帧后保存的快照序号 | 播放暂停时仍可接收新帧 |
+| `cursor` | [播放控制](components/table/usePlayback.ts)按速度、暂停、跳转改变可显示的事件条数 | 可以后退。[牌桌](components/table/MatchBoard.tsx)用 `events.slice(0, cursor)` 重算票型、出局和查验 |
+
+修改[狼队密议](components/table/PackCouncil.tsx)、[发言](components/table/Speech.tsx)或[记事](components/table/Journal.tsx)时，用已收到终局的对局回到首夜，确认没有提前展示未来票型。打字、音效、昼夜切换只更新呈现，不发送玩家动作。
+
 ## 刷新、断线和切换访客
 
 - **服务版快速桌**通过 [HTTP](components/table/transport.ts) 发出带版本的操作。回执丢失时可按原版本重试，读取到更新的快照后才清除对应待确认操作和草稿。发送期间旧输入框可能仍在页面上，等待它可用再发下一条。
@@ -21,6 +47,27 @@
 - **Pages** 在[构建时](site/build.mjs)切换为[本机存档](site/store.js)和[规则 Worker](site/worker.js)。[离线缓存](site/sw.js)保存静态资源，对局数据由 IndexedDB 保存。缓存未完成时不能保证断网刷新成功。单机局不产生服务端评分。
 
 ## 进村与牌桌动效
+
+```mermaid
+flowchart TD
+    HTML[首次打开 Pages] --> Game[内联点灯小游戏]
+    Game --> Style[样式就绪]
+    Game --> JS[主脚本就绪]
+    Style --> App[挂载大厅]
+    JS --> App
+    Game --> Worker[提前启动规则 Worker]
+    App --> Start[大厅与规则都可用]
+    Worker --> Engine[规则就绪并由主脚本接管]
+    JS --> Engine
+    Engine --> Start
+    Start --> Play[可以开局]
+    Engine -->|moon-ready| SW[后台校验离线清单]
+    SW -->|完成安装并接管页面| Ready[可以离线重开]
+```
+
+图示首次正常进村。进度条按点灯、样式、大厅、规则四个信号计数，每项四分之一。主脚本就绪是挂载大厅的前提，不额外占一格。用户提前进入大厅时仍可能在等规则。排查慢网可分别看[入口测试](site/entry-smoke.mjs)、[规则延迟](site/slow-start.mjs)和[离线升级](site/cache-smoke.mjs)。
+
+[规则加载器](site/store.js)收到 Worker 就绪信号后派发 `moon-ready`，[静态入口脚本](site/entry.jsx)随即注册 Service Worker。[缓存脚本](site/sw.js)按文件摘要校验可复用资源，等待旧页面关闭后才让新版本接管。加载进度到 100% 时，离线安装可能仍未完成。
 
 - [图片构建](site/art.mjs)用 Sharp 从原图生成预览，标题、场景和头像随页面样式即可显示。原图按既有布局覆盖小图。新增人物或场景时同步核对[慢网测试](site/art-smoke.mjs)，避免用角色身份选择头像。
 - [静态入口](site/index.html)由构建脚本内联[点灯与进度](site/arrival.js)和[首屏样式](site/arrival.css)。首个 Worker 交给 [store](site/store.js) 接管，用户取消等待只撤销本次排队。静态资源离线缓存另行计数。服务版继续由 API 开局。

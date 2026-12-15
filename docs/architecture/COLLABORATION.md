@@ -14,6 +14,21 @@
 | 评分、经验与报告 | [分析服务](../../backend/application/analysis/) 与[评估实现](../../backend/eval/) | 来源、评分版本、审核结论与学习状态分别可追溯，见[评分链路](track-b-c.md) |
 | 任务接管、数据和消息 | [存储实现](../../backend/infrastructure/persistence/) 与[后台进程](../../backend/workers/) | 持有者、领取轮次、去重标识、旧库兼容、失败重试、部署配置与回滚 |
 
+## 模块依赖
+
+```mermaid
+flowchart TB
+    App[app 装配 HTTP] --> I[interfaces 接口]
+    I --> A[application 用例]
+    W[workers 后台入口] --> A
+    A --> D[engine 与 domains]
+    A --> H[agent_harness 与 game_runtime]
+    A --> Infra[infrastructure 与 db]
+    Infra --> Ext[数据库、消息、外部服务]
+```
+
+图示常见调用方向。具体禁止的导入由[架构测试](../../tests/test_architecture.py)逐文件检查。引擎与领域代码不依赖应用、Web 框架、数据库或消息客户端。接口和 Worker 复用应用服务，接口不导入 Worker，后台进程不导入 HTTP 路由。新增一种持久化副作用时，先确定由哪个应用用例触发、与哪次写入一起确认，再到基础设施层实现，详见[事务边界](storage.md)。
+
 ## 共享契约变更
 
 1. 写明触发入口、确认写入的事务和恢复依据。例如同一席投票，快速桌复用原 `revision` 与动作，模型桌恢复复用已提交的 `request_id`。`command_id` 属于模型任务控制，不能用作投票版本。

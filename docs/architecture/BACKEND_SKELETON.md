@@ -11,6 +11,31 @@
 
 ## 快速桌的版本
 
+以第 6 版提交放逐票为例。假设写库成功后网络中断，页面还留着未收到确认的操作。
+
+```mermaid
+sequenceDiagram
+    participant UI as useTable
+    participant API as 快速桌接口
+    participant DB as table_sessions
+    UI->>UI: 暂存版本 6、选项和发言
+    UI->>API: POST moves
+    API->>DB: 读归属与历史，重演后按版本 6 更新
+    DB-->>API: 已提交版本 7
+    API--xUI: 回执丢失
+    UI->>API: 用原版本和原内容重试
+    API->>DB: 读当前记录并比较 moves 第七项
+    alt 内容一致
+        API-->>UI: 返回当前版本
+        UI->>API: GET stream
+        API-->>UI: 一帧 table，回读后清除暂存
+    else 该位置已是不同操作
+        API-->>UI: 409，刷新后重新选择
+    end
+```
+
+[前端操作](../../frontend/components/table/useTable.ts)与[服务端提交](../../backend/application/matches/table_service.py)以操作所在位置对应。两个请求同时读到版本 6 时，只有一个条件更新能写入，另一方会重读同一位置。两种运行环境的写入过程见[存储图](storage.md)。
+
 | 请求 | 确认点 |
 | --- | --- |
 | `POST /api/v1/tables` | `mode` 为 `play` 或 `watch`，`count` 支持 8、9、10、12，默认 9。返回 201 与新桌 `id`。重复创建会另开一桌 |
@@ -34,6 +59,29 @@
 暂停本地回放只改变播放进度。服务端暂停在 Worker 检查控制状态时生效，已发出的模型请求可能先返回。正在执行的任务保留租约。
 
 ## 订阅模型牌桌
+
+```mermaid
+sequenceDiagram
+    participant UI as 观战页
+    participant API as FastAPI
+    participant DB as 数据库
+    participant W as 对局进程
+    UI->>API: start 房间
+    API->>DB: 必要时准备，提交任务
+    API-->>UI: match_id
+    W->>DB: 领取并持续提交快照
+    UI->>API: 订阅 table 和 delta
+    API->>DB: 取指定视角的已提交帧
+    API-->>UI: snapshot 12
+    API-->>UI: delta 13，基于 12
+    API--xUI: 连接中断
+    UI->>API: 新连接 after_seq=13
+    API->>DB: 读取 13 之后的帧
+    API-->>UI: 首条数据仍为完整 snapshot
+    API-->>UI: 读完尾帧后发送终态
+```
+
+图中的序号是示例。[读模型](../../backend/infrastructure/persistence/match_feed.py)先取指定视角再释放连接，[SSE 接口](../../backend/interfaces/http/match_stream.py)在当前连接内计算增量。新连接没有上一次编码的基准帧。
 
 [直播](../../backend/interfaces/http/match_stream.py)使用 `GET /api/matches/{id}/stream?table=true&delta=true&after_seq=0`。起始游标取 `Last-Event-ID` 与 `after_seq` 的较大值，返回严格大于游标的快照。默认是公开视角。增量可选，需同时传 `table=true` 与 `delta=true`。
 

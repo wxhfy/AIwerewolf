@@ -112,3 +112,7 @@ cpSync("demo/index.html", "dist/demo/index.html");
 for (const film of ["moon-village", "council"]) {
     cpSync("../../docs/assets/" + film + ".mp4", "dist/demo/" + film + ".mp4");
 }
+
+// Serve the standalone guide on demand, outside the game's offline manifest.
+mkdirSync("dist/architecture");
+cpSync("../../docs/architecture/system-architecture.html", "dist/architecture/index.html");

@@ -29,6 +29,21 @@ curl -fsS http://127.0.0.1:18080/api/health
 
 ## 数据流和恢复条件
 
+```mermaid
+stateDiagram-v2
+    [*] --> prepared : 准备名单和检查点
+    prepared --> queued : 启动
+    queued --> running : 获得行锁并领取
+    running --> running : 持有者续租
+    running --> queued : 可恢复且还有重试次数
+    running --> failed : 无法恢复或次数耗尽
+    running --> completed : 终局事务提交
+    completed --> [*]
+    failed --> [*]
+```
+
+图中是 `match_jobs.status`。[任务仓库](../../backend/application/matches/repository.py)在 PostgreSQL 用 `FOR UPDATE SKIP LOCKED` 跳过已锁行。处理可重试错误时还要有检查点，并用 `retry_at` 控制下次领取时间。租约过期由 `fail_expired_leases` 另行扫描。`control_state=paused` 是独立的控制字段，暂停不会自动释放运行中的租约。接管要核对[四个提交点](storage.md#进程在哪一步退出)。
+
 - **模型桌**。API 持久化房间、准备态和 0 号检查点，启动请求写入对局任务。Match Worker 按数据库行锁领取任务，每次领取递增 `attempts`。默认内置 Agent Harness 由游戏适配器提供裁剪后的玩家视角，结合 `actor_memories` 和 [记忆配置](../../configs/cognitive_memory.yaml)请求模型。规则引擎验证动作，写入时检查任务持有者、领取轮次和租约。动作、执行记录、记忆一起确认。事件、快照和检查点分批次提交，提交后才通知订阅者。恢复时重放已确认的决策，并核对事件前缀。外部模型已响应而本地提交前进程退出，可能再次调用、再次计费。
 - **终局**。胜负和末尾事件、房间状态、对局任务完成、赛后任务与内部 `match.analysis.requested` 同一事务提交。Analysis Worker 分派内部 Outbox、核对缺失的任务，再使用独立领取令牌执行 Track B 复盘和 Track C 学习。评分完成不代表允许学习，需核对 `trace_gaps`、报告审核与 `learning_status`。学习被阻止时保留现场并修复证据缺口，不要手动把状态改为通过。
 - **快桌与断网**。本地策略桌使用 `/api/v1/tables`，与模型桌 Worker 分开，以 `table_browser` 和当前身份确定归属。生产构建可缓存公开的页面资源，当前标签页的私有投影和待提交内容保存在 sessionStorage，不能代替服务器确认。恢复网络后核对最新版本和操作结果。模型桌 SSE 使用 `/api/matches/{id}/stream?table=true`，从 `Last-Event-ID` 与 `after_seq` 较大值之后续接，读完已提交快照才发终态。Nginx 对此路径禁用缓冲和压缩。Redis 只负责唤醒，断开时从数据库轮询。
@@ -112,6 +127,20 @@ ORDER BY e.created_at LIMIT 50;
 
 ## Kafka、Redis 与容量控制
 
+```mermaid
+flowchart TB
+    Finish[终局提交] --> Internal[内部分析请求与任务]
+    Internal --> Analysis[分析进程]
+    Finish -.开启投递.-> M[match.completed.v1]
+    Analysis -.开启投递.-> A[analysis.completed.v1]
+    M --> R[Kafka Relay]
+    A -->|同局完局消息已确认后| R
+    R -->|对局 ID 分区| K[(Kafka)]
+    K -->|ACK 后标记已发布| O[(outbox_events)]
+```
+
+[内部调度](../../backend/infrastructure/persistence/completion.py)由数据库驱动。[Relay](../../backend/workers/kafka_relay.py)只处理配置的外部事件。若报告已生成、下游还没收到消息，先查对应的 [Outbox](../../backend/infrastructure/persistence/outbox.py) 行和同局的发布顺序，避免重跑整局。
+
 监控覆盖文件在两个 Worker 上开启 `KAFKA_EVENTS_ENABLED`，创建单节点 Kafka 3.9.1、3 分区、1 副本的 `werewolf.lifecycle.v1`。保留期配置为 168 小时。对局和分析分别提交 `match.completed.v1`、`analysis.completed.v1`，内部分析任务不需要 Kafka。仅使用外部 Broker 时，在基础栈为两个 Worker 启用事件，设置容器可达的 `KAFKA_BOOTSTRAP_SERVERS`，预建上述 Topic，使用 `docker compose --profile external-broker up -d`。当前生产者没有配置 TLS 或 SASL，仅适用于匹配的受控测试网络。
 
 Relay 用对局 ID 做分区键，消息包含 `event_id`、`event_type`、`match_id` 和 `created_at`。同局存在未确认的完局消息时，分析消息等待。收到 Broker ACK 后才把记录标为 published。进程可能在 ACK 后、数据库提交前退出，消费方须将 `event_id` 去重与业务写入一起持久化。发布成功不能证明下游消费成功。关闭开关不清除历史积压，重新开启也不会自动补齐此前未生成的消息。
@@ -132,6 +161,18 @@ moonlab exec redis redis-cli ping
 - `LLM_MAX_CONCURRENT_REQUESTS` 按进程、模型服务地址限并发。留空时 `open.bigmodel.cn` 为 1，`weapi.pw` 为 2，其余为 4。设为 0 关闭限制。单个 Worker 独占双槽推理服务时设为 2。两个 Worker 共享双槽且无其他调用方时，每个设为 1。跨进程不会自动共享额度，其他任务占用同一服务时，仍可能在模型端排队超时。
 
 ## Grafana 与告警
+
+```mermaid
+flowchart LR
+    API[API 实例] -->|内部 metrics| P[Prometheus]
+    P --> Rules[告警规则]
+    P --> G[Grafana]
+    API --> Files[共享事件卷]
+    W[对局、分析与 Relay] --> Files
+    Files --> Alloy --> Loki --> G
+```
+
+从指标定位异常时间窗口，再用同一 `match_id` 查结构化事件。若请求量正常、某局日志缺失，分开核对进程是否写入事件文件、Alloy 是否采集、Loki 是否仍在保留期内。
 
 打开[演练看板](http://127.0.0.1:13002/d/moon-village)。默认监控栈请把端口换为 3002。Prometheus 每 10 秒从内部网络采集各 API 的 `/metrics`，DNS 每 15 秒刷新，瞬时查询回看 30 秒。网关对该路径返回 404。Grafana 预置 Werewolf Metrics 和 Werewolf Events 两个数据源。
 

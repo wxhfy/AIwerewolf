@@ -36,6 +36,22 @@
 
 ## 从返回值到动作
 
+```mermaid
+flowchart TD
+    M[客户端返回文本或工具选择] --> P[解析为 ActionSelection]
+    P --> V{符合当前合法选项吗}
+    V -->|否且预算允许| Repair[一次小上下文修复]
+    Repair -->|通过| Policy[检查角色策略与公开发言]
+    V -->|是| Policy
+    Repair -->|仍失败| F[尝试确定性动作并重新校验]
+    Err[调用异常] --> F
+    F -->|通过| Policy
+    F -->|无合法结果| Stop[返回失败状态]
+    Policy --> End[交由引擎映射与结算]
+```
+
+图中画的是最终选择路径。工具查询和多步预算见 [Harness](AGENT_HARNESS_V2.md#模式和预算)。接入新客户端时至少核对一次正常响应、一次非法选项和一次调用失败，检查下表字段能否解释实际执行结果。
+
 [规划器](../../backend/domains/werewolf/planner.py)把文本或工具参数转为 `ActionSelection`。无响应字段的封闭选项会清空 `response`，其余选项仅保留已声明字段。[动作校验器](../../backend/agent_harness/validation.py)核对 `option_id`，从选项本身取得动作类型和目标参数。校验器支持对象必填项与额外字段、枚举、字符串长度、数值范围、数组长度和递归元素校验。新增响应约束时先核对已实现的 Schema 子集。
 
 | 情况 | 实际处理 | 可核对的字段 |

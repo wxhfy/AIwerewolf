@@ -13,6 +13,29 @@
 
 本机使用容器时需要 Docker Engine 24+、BuildKit 及支持 `!reset` 和 `up --wait` 的新版 Docker Compose，建议 v2.24.4+。下文用 `docker compose`，若只安装了独立版，请改用 `docker-compose`。使用 Python 脚本需 Python 3.12，宿主机运行前端建议 Node.js 22 和 npm 10+。
 
+## 服务如何连接
+
+```mermaid
+flowchart TB
+    B[浏览器] --> N[nginx]
+    N -->|页面| F[frontend]
+    N -->|API 与直播| A[backend]
+    Init[migrate] -->|先迁移| DB[(postgres)]
+    A -->|命令与查询| DB
+    A <-->|限流与通知| R[(redis)]
+    W[match-worker] -->|领取与写入| DB
+    W -->|提交后唤醒| R
+    W --> L[模型客户端]
+    C[analysis-worker] -->|复盘与学习| DB
+    C -.按配置评审.-> L
+    DB -.可选发件箱.-> Relay[kafka-relay]
+    Relay --> K[(Kafka)]
+```
+
+图中使用 [Compose 服务名](docker-compose.yml)，箭头表示请求或数据流。演练使用模拟客户端。切换真实模型后，检查 Worker 容器能否访问推理端点。应用启动先确认迁移完成，再看 API 就绪与 Worker 心跳。页面能打开只验证了网关到前端这一路。
+
+[观测覆盖文件](docker-compose.observability.yml)增加本地 Kafka、建主题任务和[指标日志链路](docs/architecture/operations.md#grafana-与告警)。外部投递可以关闭，模型对局和赛后分析仍由数据库调度。[Pages 单机版](frontend/README.md#从数据源到画面)不启动图中的服务。
+
 ## GitHub Codespaces
 
 1. 登录 GitHub，打开 [创建页](https://codespaces.new/wxhfy/AIwerewolf)，选主分支和 2 核机器。创建前在账户 Billing and licensing 检查个人剩余额度、付款和预算。按 [GitHub 计费说明](https://docs.github.com/en/billing/concepts/product-billing/github-codespaces)，个人 Free 每月含 120 核时和 15 GB·月存储，2 核约合 60 小时，所有空间共享。实际用量、组织限制和超额费用以账户为准。

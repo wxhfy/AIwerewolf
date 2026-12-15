@@ -10,6 +10,25 @@
 | 每日北京时间 02:30 或手动运行 Acceptance Evaluation | 长耗时 Track B/C、证据匹配、只读审计、经验召回、报告显示 | 仓库只读 |
 | 在 main 手动触发 Deploy Production | 核实目标版本属于当前 main 的历史，进入 production 环境并走 SSH 部署 | 读取仓库和 Packages |
 
+## 一次提交如何上线
+
+```mermaid
+flowchart TD
+    L[lint] --> T[test 后端]
+    L --> R[recovery 数据库恢复]
+    L --> F[frontend 前端]
+    L --> B[pages_build 静态构建与实玩]
+    T --> C[compose 双镜像集成]
+    R --> C
+    F --> C
+    C -->|推送 main 或版本标签| I[publish 发布镜像]
+    C -->|仅手动 CI| V[verify_images 导入验证]
+    C --> P[pages 发布静态站]
+    B --> P
+```
+
+[CI 工作流](../.github/workflows/ci.yml)允许静态站构建与服务测试并行。Pages 仅在推送 `main` 且 `pages_build` 和 `compose` 都通过后部署。镜像另走 [Release Images](../.github/workflows/release.yml)，两者分别核实发布结果。单独推送 `master` 不会更新 Pages。[定时验收](../.github/workflows/acceptance.yml)和[生产部署](../.github/workflows/deploy.yml)各自独立。
+
 ## 方舟密钥防护
 
 - 本地用 `pre-commit install` 启用提交检查，或在 `git add` 后运行 [`sh scripts/check_ark_keys.sh`](../scripts/check_ark_keys.sh)。检查范围是 Git 暂存快照，包含只暂存了部分修改的文件。`make lint` 和 CI 的首个检查使用相同规则。CI 只能阻止后续构建和发布，无法收回已经推送的内容。
@@ -40,6 +59,8 @@ node scripts/long-review.mjs
 长复盘测试通过浏览器虚拟时钟模拟七分钟的分析任务，检查仍能自动完成且停止轮询。实际耗时取决于分析进程与模型。
 
 ## 在线单机版
+
+[交互架构图](https://wxhfy.github.io/AIwerewolf/architecture/)由[单文件源码](architecture/system-architecture.html)复制到 `dist/architecture/index.html`。和演示视频一样，它在生成游戏资源摘要后加入发布目录。只更新图解不会改变游戏离线版本。运行 [Pages 浏览器测试](../frontend/site/architecture-smoke.mjs)时会核对深链接、步骤对应的仓库文件、手机布局和离线清单。
 
 [在线游玩](https://wxhfy.github.io/AIwerewolf/) · [七人选段](https://wxhfy.github.io/AIwerewolf/#/demo/replay) · [流水线](../.github/workflows/ci.yml)
 

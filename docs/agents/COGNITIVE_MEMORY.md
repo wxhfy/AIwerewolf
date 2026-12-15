@@ -4,6 +4,22 @@
 
 ## 从事件到记忆
 
+```mermaid
+flowchart TD
+    V[本席可见的新增事件] --> F[亲历事实，如自己的查验]
+    V --> C[公开声明，如他人报查验]
+    C --> I[结合历史形成推断]
+    F --> S[本局本席的记忆]
+    C --> S
+    I --> S
+    S --> W[检索相关情景与当前目标]
+    W --> B[上下文预算与裁剪]
+    Tip[本局冻结的跨局建议] -->|按角色和阶段| B
+    B --> P[本次模型输入]
+```
+
+例如 3 号说「我验了 5 号」，其他玩家可记下这条声明并据此推断，不能获得 3 号的私有查验结果。检查信息泄露时，从 `visible_history` 逐层对照记忆投影和裁剪后的提示。跨局建议来自[另一路审核](../architecture/track-b-c.md#跨局建议)，不能补充本局隐藏身份。
+
 [ActorMemoryService](../../backend/agent_memory/service.py) 按 `(episode_id, actor_id)` 查找当前状态。未命中缓存时先从[数据库](../../backend/agent_memory/repository.py)加载，找不到才建立空记忆。[归纳器](../../backend/agent_memory/reducer.py)执行以下步骤。
 
 1. 对跨天的状态施加衰减，结合当前可见名单和已知同伴更新关系。只吸收本席 `visible_history` 中 `seq > last_event_seq` 的事件，按序号排序后逐条推进游标。看不见的事件会造成序号间隔，不能仅凭间隔判断丢失。

@@ -36,6 +36,22 @@
 
 ## 什么时候会改动选择
 
+```mermaid
+flowchart TB
+    A[引擎提供合法选项] --> M[模型选择并通过校验]
+    V[本席可见证据与记忆] --> S[候选排序和任务提示]
+    S --> M
+    M --> Check{触发角色规则吗}
+    Check -->|没有| Keep[保留选择]
+    Check -->|有合法的替代选项| Change[记录原选项和改动原因]
+    Check -->|没有可替代项| Keep
+    Change --> Final[引擎处理最终动作]
+    Keep --> Final
+    Final --> Event[核对实际事件与目标]
+```
+
+例如狼人提交的放逐目标是已知队友。先核对该席本轮的合法目标，再比较 `policy_original_option_id` 与最终选项。若确实换票，查 `policy_reason` 和实际投票事件。复盘侧据此区分模型原选与规则干预，见[逐步学习筛选](../architecture/track-b-c.md#跨局建议)。
+
 [角色规则](../../backend/domains/werewolf/decision_policy.py)在规划器解析并校验选择后执行。有可替代选项且新旧选项不同时，记录 `policy_overridden`、`policy_original_option_id` 和 `policy_reason`。规则采用的证据强度有区别，尤其要区分亲历事实和他人的公开声明。
 
 | 角色 | 触发情形 | 可选调整 |

@@ -12,6 +12,21 @@
 
 ## 一次决策如何执行
 
+```mermaid
+flowchart TB
+    E[引擎生成 PlayerView] --> A[适配器构造 DecisionRequest]
+    A --> M[按对局与玩家准备记忆]
+    M --> P[规划器选择上下文与合法选项]
+    P --> H[Harness 在预算内调用模型]
+    H -->|授权查询且还有预算| Tool[取说明或核对可见证据]
+    Tool --> H
+    H --> Validate{动作通过校验吗}
+    Validate -->|有合法动作且完成| Map[映射决策，交给引擎结算]
+    Validate -->|最终失败| Stop[保留失败状态，不能映射]
+```
+
+调试时沿同一个 `request_id` 对照输入选项、返回的动作 ID 和执行事件。先看[返回值处理](MODEL_NEUTRAL_AGENT.md#从返回值到动作)，再核对[实际落库位置](../architecture/storage.md#进程在哪一步退出)。
+
 1. [MatchExecutor](../../backend/application/matches/executor.py) 读取已领取的纯 AI 任务。默认的 [LocalAgentRuntime](../../backend/application/agents/runtime.py) 给每个座位绑定独立的模型客户端和 Harness，按玩家 ID 路由。运行时共享能力注册表和记忆服务，记忆按对局、玩家分开。
 2. [引擎](../../backend/engine/game.py) 取得该玩家的 `PlayerView`。[狼人杀适配器](../../backend/domains/werewolf/decision_adapter.py) 生成 `DecisionRequest`，包括可见状态、合法选项、角色与阶段、能力范围和预算。请求 ID 由对局 ID、决策序号、玩家 ID 和请求类型构成。公开角色配置只给出各角色数量。
 3. [路由运行时](../../backend/application/agents/harness_runtime.py) 先检查座位，再让记忆服务吸收新增事件。[规划器](../../backend/domains/werewolf/planner.py) 将记忆投影、合法选项和任务组装成模型输入。模型可以提交选择，也可在授权范围内请求策略说明或核对证据。
@@ -19,6 +34,30 @@
 5. 引擎记录决策，按规则结算并发布事件。模型返回、决策提交、事件可见和赛后分析完成是四个不同的时间点。
 
 ## 密封投票
+
+```mermaid
+sequenceDiagram
+    participant E as 引擎
+    participant R as run_batch
+    participant M as 模型端点
+    participant D as 决策写入器
+    E->>E: 冻结同轮各席视角并找出已确认票
+    E->>R: 只提交缺失请求
+    par 端点允许两个并发槽时
+        R->>M: 甲的请求
+    and
+        R->>M: 乙的请求
+    end
+    M-->>R: 乙先返回
+    R->>D: 暂存乙的步骤与记忆
+    M-->>R: 甲后返回
+    R->>D: 暂存甲的步骤与记忆
+    R-->>E: 整批结果就绪
+    E->>D: 按原请求顺序映射并保存决策
+    E->>E: 结算并公开票型
+```
+
+图中的甲乙只表示两个席位。暂存由 [MatchDecisionWriter.stage](../../backend/application/matches/decisions.py) 完成，尚未到数据库提交点。
 
 同轮投票要避免后投的人提前看到前面的选择。引擎先为整批玩家构建各自的视角和请求，识别可重放的决策，再将缺失项交给 `run_batch`。同批玩家共享同一个时间截面，各自的私有信息仍然不同。公开发言按顺序执行，下一位能看到前一位已公开的内容。
 

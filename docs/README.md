@@ -11,6 +11,12 @@
 | 演练故障和观测消息 | [本机容器](../DEPLOY.md#无密钥演练) | 多进程、数据库、Redis、Kafka、Grafana |
 | 评估真实模型 | [自托管配置](../DEPLOY.md#基础栈与真实模型) | 另配推理服务。逐局检查调用、执行证据、评分覆盖和学习资格 |
 
+## 跟着一局读代码
+
+- [交互架构图](https://wxhfy.github.io/AIwerewolf/architecture/)按问题切换六条流程。每一步可打开实现，也可[下载单文件](architecture/system-architecture.html)离线看图。
+- [从一次追问到正式计票](architecture/walkthrough.md)用固定种子重现 5 号改变投票意向的过程，逐步对照 Python 和 JavaScript。
+- [数据表与提交边界](architecture/storage.md)按一局的 ID 找到决策、快照、报告和发件箱，判断中断后哪些结果已经保存。
+
 ## 各模块的现行说明
 
 | 模块 | 从这里读 | 要核对的问题 |
@@ -23,8 +29,6 @@
 | 评分与学习 | [Track B/C](architecture/track-b-c.md) | 区分席位分、决策分、报告质量、候选经验与实际采用 |
 | 运维 | [部署手册](../DEPLOY.md) · [故障处理](architecture/operations.md) · [脚本目录](../scripts/README.md) | 如何识别超时、旧版本、重试、接管和投递失败 |
 | 协作与交付 | [协作分工](architecture/COLLABORATION.md) · [CI/CD](CI_CD.md) · [变更记录](../CHANGELOG.md) | 核对测试范围、镜像和对应提交的发布状态 |
-
-[交互架构图](architecture/system-architecture.html)可下载后在浏览器中打开。GitHub 文件页只展示源码。
 
 ## 更新约定
 

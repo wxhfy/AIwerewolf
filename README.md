@@ -75,6 +75,19 @@ BACKEND_ORIGIN=http://127.0.0.1:8000 PORT=3001 npm start
 
 ## 仓库地图
 
+[交互架构图](https://wxhfy.github.io/AIwerewolf/architecture/)里的每一步都能打开源码。想跟着代码跑一遍，可以从[一张放逐票的来历](docs/architecture/walkthrough.md)开始。
+
+```mermaid
+flowchart TB
+  Board[共享牌桌 MatchBoard] --> A[Pages 单机版]
+  Board --> B[自托管快速桌]
+  Board --> C[自托管模型房]
+  A --> JS[浏览器 Worker] --> Local[(本机 IndexedDB)]
+  B --> Q[FastAPI 重演操作] --> DB[(服务端数据库)]
+  C --> M[对局进程与模型] --> DB
+  DB -->|仅模型局| Review[复盘评分与经验审核]
+```
+
 | 想修改的内容 | 先看这里 |
 | --- | --- |
 | 大厅、对局、回放 | [前端指南](frontend/README.md) · [页面入口](frontend/app/) · [共享牌桌](frontend/components/table/) · [浏览器单机版](frontend/site/) |

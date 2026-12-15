@@ -107,6 +107,26 @@
       height: 4px;
       background: var(--red);
     }
+    a {
+      color: var(--red);
+      text-underline-offset: 4px;
+      text-decoration-thickness: 1px;
+    }
+    a:hover {
+      color: var(--ink);
+    }
+    li a {
+      overflow-wrap: anywhere;
+      font: 14px/1.6 ui-monospace, monospace;
+    }
+    .refs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 25px;
+      font-size: 15px;
+      margin: 16px 0 26px;
+    }
+    a:focus-visible,
     button:focus-visible {
       outline: 2px dashed var(--red);
       outline-offset: 4px;
@@ -177,7 +197,7 @@
       padding-left: 35px;
     }
     .proof {
-      margin: 25px 0 35px;
+      margin: 25px 0 0;
       padding: 18px 24px;
       background: var(--ink);
       color: var(--paper);
@@ -205,6 +225,23 @@
       from {
         opacity: 0.55;
         transform: translateY(5px);
+      }
+    }
+    @media (min-width: 561px) {
+      li {
+        display: flex;
+        flex-direction: column;
+        align-items: start;
+        counter-increment: step;
+      }
+      ol {
+        counter-reset: step;
+      }
+      li::before {
+        content: counter(step, decimal-leading-zero);
+      }
+      li a {
+        margin-top: auto;
       }
     }
     @media (max-width: 830px) {
@@ -242,6 +279,14 @@
         text-align: left;
       }
     }
+    @media (max-width: 700px) {
+      nav {
+        gap: 0;
+      }
+      button {
+        flex: 0 0 33.33%;
+      }
+    }
     @media (max-width: 560px) {
       main {
         padding: 18px;
@@ -262,12 +307,7 @@
       svg {
         display: none;
       }
-      nav {
-        justify-content: center;
-        gap: 0;
-      }
       button {
-        flex: 0 0 33.33%;
         font-size: 16px;
       }
       .row {
@@ -337,7 +377,7 @@
     }
   </style>
   <main>
-    <header><strong>月隐村</strong><span>系统架构　／　2026.12</span></header>
+    <header><strong>月隐村</strong><a href="https://github.com/wxhfy/AIwerewolf/tree/main/docs">文档目录 ↗</a></header>
     <div class="title">
       <svg viewBox="0 0 500 170" preserveAspectRatio="xMaxYMid meet" aria-hidden="true">
         <defs>
@@ -372,127 +412,199 @@
         />
       </svg>
       <h1>一局游戏的去向</h1>
-      <p>从单机存档到服务端接管，查看一次操作由谁确认、断线后从哪里继续。</p>
+      <p>选择一条流程，沿着一次操作查看源码、确认条件和验证方法。</p>
     </div>
     <nav aria-label="查看不同流程"></nav>
     <div id="flow" aria-live="polite"></div>
     <footer>
       <span>架构说明　单机版与自托管服务</span
-      ><span>可离线查看。各项列出验证方法，不承诺跨机容灾或外部服务可用性。</span>
+      ><span>本页可保存后离线阅读，源码与文档链接需要联网。</span>
     </footer>
   </main>
   <script>
     const flows = [
-      [
-        "单机版",
-        "断了网，为什么还能开一局？",
-        "Pages  →  Web Worker  →  IndexedDB",
-        [
-          ["加载规则", "浏览器下载站点清单中的资源。离线安装逐项校验，演示视频另行按需加载。"],
-          ["本机推演", "JavaScript Worker 用种子、策略版本和已确认操作重演，发布前与 Python 逐步核对。"],
-          ["确认存档", "写入前比较旧事件前缀，再在 IndexedDB 事务中核对版本，避免标签页互相覆盖。"],
-          ["恢复进度", "沿用原浏览器配置和站点路径打开对局簿。保留最近创建的 20 局。"],
+      {
+        id: "pages",
+        label: "单机版",
+        question: "断了网，为什么还能开一局？",
+        route: "Pages  →  Web Worker  →  IndexedDB",
+        steps: [
+          ["加载规则", "浏览器下载站点清单中的资源。离线安装逐项校验，演示视频另行按需加载。",
+            "frontend/site/sw.js"],
+          ["本机推演", "JavaScript Worker 用种子、策略版本和已确认操作重演，发布前与 Python 逐步核对。",
+            "frontend/site/worker.js"],
+          ["确认存档", "写入前比较旧事件前缀，再在 IndexedDB 事务中核对版本，避免标签页互相覆盖。",
+            "frontend/site/store.js"],
+          ["恢复进度", "沿用原浏览器配置和站点路径打开对局簿。保留最近创建的 20 局。",
+            "frontend/site/entry.jsx"],
         ],
-        "出现已可离线游玩的提示后，断网仍可开局。清除站点数据或退出隐私会话可能同时失去存档和离线资源。",
-        "单机版不请求模型、不向服务器同步。七人选段是历史回放，不会写入新的赛后学习任务。",
-        "联网完成首次加载后断网重开，提交一次行动并刷新。切换到其他浏览器配置时不应看到原存档。",
-      ],
-      [
-        "快速桌",
-        "投下一票，断网重试会不会算两票？",
-        "POST /api/v1/tables/{id}/moves",
-        [
-          ["选择目标", "浏览器把版本、选项和发言保存在当前标签页，等待服务端确认。"],
-          ["核对归属", "API 核对访客与牌桌绑定，按服务端记录还原当前可选动作。"],
-          ["规则判定", "引擎用种子与已确认动作重建牌局，校验历史前缀，推进到下一次选择。"],
-          ["确认与回显", "按版本更新动作和当前视角。前端读取一帧 SSE，刷新票型与记事。"],
+        confirmation: "出现已可离线游玩的提示后，断网仍可开局。清除站点数据或退出隐私会话可能同时失去存档和离线资源。",
+        boundary: "单机版不请求模型、不向服务器同步。七人选段是历史回放，不会写入新的赛后学习任务。",
+        check: "联网完成首次加载后断网重开，提交一次行动并刷新。切换到其他浏览器配置时不应看到原存档。",
+        guide: "frontend/README.md",
+        test: "frontend/site/cache-smoke.mjs",
+      },
+      {
+        id: "table",
+        label: "快速桌",
+        question: "投下一票，断网重试会不会算两票？",
+        route: "POST /api/v1/tables/{id}/moves",
+        steps: [
+          ["选择目标", "浏览器把版本、选项和发言保存在当前标签页，等待服务端确认。",
+            "frontend/components/table/useTable.ts"],
+          ["核对归属", "API 核对访客与牌桌绑定，按服务端记录还原当前可选动作。",
+            "backend/interfaces/http/tables.py"],
+          ["规则判定", "引擎用种子与已确认动作重建牌局，校验历史前缀，推进到下一次选择。",
+            "backend/application/matches/quick.py"],
+          ["确认与回显", "按版本更新动作和当前视角。前端读取一帧 SSE，刷新票型与记事。",
+            "backend/application/matches/table_service.py"],
         ],
-        "同一版本、同一操作可重复提交。若另一页已提交不同选择，服务器返回 409，先刷新再决定。",
-        "页面资源和头像可以缓存。私有投影、待确认动作和草稿只放在当前标签页，关闭后可能丢失。",
-        "让服务端接收发言后丢弃回执，再刷新重试。核对版本只增加一次，记录中只出现一次该发言。",
-      ],
-      [
-        "模型房",
-        "分批投票时，后投的人能看到别人的选择吗？",
-        "REST  →  Match Worker  →  SSE",
-        [
-          ["建房与准备", "房间记录保存访问者身份。准备阶段确定座位和初始检查点，确认后再提交任务。"],
-          ["按局领取", "对局进程领取租约，固定本局可用的策略。每席只拿到自己的记忆、线索和合法动作。"],
-          ["核对行动", "先冻结每席视角，再按模型地址限并发。待全体返回，按座位顺序记录决策、执行经过和记忆。"],
-          ["按序直播", "提交事件、快照和检查点后唤醒订阅者。观众按序号读取，暂停播放不影响服务端。"],
+        confirmation: "同一版本、同一操作可重复提交。若另一页已提交不同选择，服务器返回 409，先刷新再决定。",
+        boundary: "页面资源和头像可以缓存。私有投影、待确认动作和草稿只放在当前标签页，关闭后可能丢失。",
+        check: "让服务端接收发言后丢弃回执，再刷新重试。核对版本只增加一次，记录中只出现一次该发言。",
+        guide: "docs/architecture/BACKEND_SKELETON.md",
+        test: "tests/test_quick_table.py",
+      },
+      {
+        id: "debate",
+        label: "夜谈追问",
+        question: "5 号说改投 4 号，最后真的投了吗？",
+        route: "九人局　／　种子 1　／　村民视角",
+        steps: [
+          ["夜间密议", "狼队可以提议目标、安排悍跳或掩护。私语只对当夜存活的狼队与全知旁观者可见。",
+            "backend/domains/werewolf/table_roleplay.py"],
+          ["问出原话", "1 号问 5 号打算投谁。第 16 条事件记下他最初想投 2 号。",
+            "backend/application/matches/quick.py"],
+          ["听他改口", "1 号劝他换票。第 18 条中，5 号改口投 4 号。第 20 条中，3 号反驳，仍怀疑 2 号。",
+            "frontend/site/quick/roleplay.js"],
+          ["核对票型", "收齐放逐票后，查第 34 条事件。行动者是 5 号，目标是 4 号，票权为 1。",
+            "backend/application/matches/timeline.py"],
         ],
-        "同轮选票在所有人返回前保持隐藏。模型只能提交提议，计票、胜负和回放都以引擎实际执行的事件为准。",
-        "断开直播后从最后确认的序号续接。Redis 不可用时改查 PostgreSQL。读完所有尾帧后才结束直播。",
-        "把模型并发设为 2，让第一席晚于第二席返回。核对同时执行不超过两席，期间没有提前公开票型，最终按座位顺序确认。",
-      ],
-      [
-        "复盘学习",
-        "一条经验什么时候能出现在下一局？",
-        "Track B  →  审核  →  Track C",
-        [
-          ["提交终局", "胜负、末尾事件、任务完成、分析调度与内部发件箱在同一数据库事务提交。"],
-          ["逐步评分", "核对当时可见的发言、目标、实际技能和警长的票权。报告与评分共用证据。"],
-          ["核实来源", "排除干预与记录不全的动作。要求所有来源的报告、学习标记与任务都通过检查。"],
-          ["下局引用", "从最多 128 条候选中，按角色与阶段选取白名单建议，在首次领取时固定。"],
+        confirmation: "第一次表态保留在 pledge，追问答复记为 retort。正式计票要核对投票轮次、行动者、目标和权重。",
+        boundary: "这个村民视角只能看见白天的公开交锋。想亲自参与夜谈，可以换成种子 6 的狼人，先商量战术，再单独确认行动。",
+        check: "打开下方的详细走读，用九人村民局复现。只说「别投４号。」时，5 号仍指向 2 号。改说「别投二号，改投４号。」再查他的正式票。",
+        guide: "docs/architecture/walkthrough.md",
+        test: "tests/test_table_roleplay.py",
+      },
+      {
+        id: "model",
+        label: "模型房",
+        question: "分批投票时，后投的人能看到别人的选择吗？",
+        route: "REST  →  Match Worker  →  SSE",
+        steps: [
+          ["建房与准备", "房间记录保存访问者身份。准备阶段确定座位和初始检查点，确认后再提交任务。",
+            "backend/application/matches/rooms.py"],
+          ["按局领取", "对局进程领取租约，固定本局可用的策略。每席只拿到自己的记忆、线索和合法动作。",
+            "backend/application/matches/repository.py"],
+          ["核对行动", "先冻结同轮视角，再按模型地址限制并发。收齐结果后按原请求顺序记录决策、执行经过和记忆。",
+            "backend/application/agents/harness_runtime.py"],
+          ["按序直播", "提交事件、快照和检查点后唤醒订阅者。观众按序号读取，暂停播放不影响服务端。",
+            "backend/interfaces/http/match_stream.py"],
         ],
-        "策略需要至少两局独立支持，质量分至少 0.75。同一局重复十次也只算一个来源。后续失效的来源不能进入新快照。",
-        "审核拒绝、执行缺口或旧记录缺少学习标记，都不能作为学习通过。旧版评分保留原版本，历史记录不会被回写。",
-        "选择一局报告审核未通过的样本，确认评分仍能读取，再检查学习状态与阻止原因。新局不应引用该样本。",
-      ],
-      [
-        "故障接管",
-        "进程退出，谁来接下这局游戏？",
-        "PostgreSQL  ·  Redis  ·  Kafka",
-        [
-          ["发现失联", "心跳与数据库租约分开检查。持有者退出后等待有效期结束，避免多进程同时推进。"],
-          ["重新领取", "新进程竞争同一行，领取轮次递增。过期进程不能再提交动作和终局。"],
-          ["恢复进度", "读取检查点、已确认决策与冻结建议，核对历史事件前缀。已有决策不再重复推理。"],
-          ["对外投递", "可选 Relay 在 Kafka 确认后标记已发送。同一局先投递完局，再投递分析完成。"],
+        confirmation: "同轮选票在所有人返回前保持隐藏。模型只能提交提议，计票、胜负和回放都以引擎实际执行的事件为准。",
+        boundary: "断开直播后从最后确认的序号续接。Redis 不可用时改查 PostgreSQL。读完所有尾帧后才结束直播。",
+        check: "把模型并发设为 2，让第一席晚于第二席返回。核对同时执行不超过两席，期间没有提前公开票型，最终按原请求顺序确认。",
+        guide: "docs/agents/AGENT_HARNESS_V2.md",
+        test: "tests/test_vote_scheduling.py",
+      },
+      {
+        id: "analysis",
+        label: "复盘学习",
+        question: "一条经验什么时候能出现在下一局？",
+        route: "Track B  →  审核  →  Track C",
+        steps: [
+          ["提交终局", "胜负、末尾事件、任务完成、分析调度与内部发件箱在同一数据库事务提交。",
+            "backend/infrastructure/persistence/completion.py"],
+          ["逐步评分", "核对当时可见的发言、目标、实际技能和警长的票权。报告与评分共用证据。",
+            "backend/eval/per_step_scorer.py"],
+          ["核实来源", "排除干预与记录不全的动作。要求所有来源的报告、学习标记与任务都通过检查。",
+            "backend/infrastructure/persistence/knowledge.py"],
+          ["下局引用", "从最多 128 条候选中，按角色与阶段选取白名单建议，在首次领取时固定。",
+            "backend/application/matches/recall.py"],
         ],
-        "通知与消息都允许失败。未收到 ACK 或确认后进程退出可能重投，消费端应把事件 ID 去重和业务更新一起提交。",
-        "通过 Grafana 检查 API 采集、任务等待、失败重试、Redis 降级和消息积压。用对局 ID 关联日志。外部模型在落库前中断可能重复计费。",
-        "在隔离测试库让两个进程竞争接管，核对只有一方能写回。模拟消息已发布但 ACK 丢失，检查重投沿用原事件 ID。",
-      ],
+        confirmation: "策略需要至少两局独立支持，质量分至少 0.75。同一局重复十次也只算一个来源。后续失效的来源不能进入新快照。",
+        boundary: "审核拒绝、执行缺口或旧记录缺少学习标记，都不能作为学习通过。旧版评分保留原版本，历史记录不会被回写。",
+        check: "选择一局报告审核未通过的样本，确认评分仍能读取，再检查学习状态与阻止原因。新局不应引用该样本。",
+        guide: "docs/architecture/track-b-c.md",
+        test: "tests/test_track_c_recall.py",
+      },
+      {
+        id: "recovery",
+        label: "故障接管",
+        question: "进程退出，谁来接下这局游戏？",
+        route: "PostgreSQL  ·  Redis  ·  Kafka",
+        steps: [
+          ["发现失联", "心跳与数据库租约分开检查。持有者退出后等待有效期结束，避免多进程同时推进。",
+            "backend/application/matches/repository.py"],
+          ["重新领取", "新进程竞争同一行，领取轮次递增。过期进程不能再提交动作和终局。",
+            "backend/infrastructure/persistence/match_lease.py"],
+          ["恢复进度", "读取检查点、已确认决策与冻结建议，核对历史事件前缀。已有决策不再重复推理。",
+            "backend/application/matches/executor.py"],
+          ["对外投递", "可选 Relay 在 Kafka 确认后标记已发送。同一局先投递完局，再投递分析完成。",
+            "backend/workers/kafka_relay.py"],
+        ],
+        confirmation: "通知与消息都允许失败。未收到 ACK 或确认后进程退出可能重投，消费端应把事件 ID 去重和业务更新一起提交。",
+        boundary: "通过 Grafana 检查 API 采集、任务等待、失败重试、Redis 降级和消息积压。用对局 ID 关联日志。外部模型在落库前中断可能重复计费。",
+        check: "在隔离测试库让两个进程竞争接管，核对只有一方能写回。模拟消息已发布但 ACK 丢失，检查重投沿用原事件 ID。",
+        guide: "docs/architecture/operations.md",
+        test: "tests/test_queue_recovery.py",
+      },
     ];
-    const nav = document.querySelector("nav"),
-      flow = document.getElementById("flow");
-    function show(i) {
-      const group = flows[i],
-        a = document.createElement("article");
-      [...nav.children].forEach((b, k) => b.setAttribute("aria-pressed", String(i === k)));
-      const make = (parent, tag, value, cls) => {
-        const el = document.createElement(tag);
-        if (cls) el.className = cls;
-        if (value) el.textContent = value;
-        parent.append(el);
-        return el;
-      };
-      const row = make(a, "div", "", "row");
-      make(row, "h2", group[1]);
-      make(row, "small", group[2]);
-      const list = make(a, "ol");
-      for (const [title, desc] of group[3]) {
+    const nav = document.querySelector("nav");
+    const flow = document.getElementById("flow");
+
+    function make(parent, tag, text, className) {
+      const el = document.createElement(tag);
+      if (className) el.className = className;
+      if (text) el.textContent = text;
+      parent.append(el);
+      return el;
+    }
+
+    function link(parent, label, file) {
+      const a = make(parent, "a", label);
+      a.href = "https://github.com/wxhfy/AIwerewolf/blob/main/" + file;
+      a.title = file;
+    }
+
+    function show() {
+      const group = flows.find(item => item.id === location.hash.slice(1)) || flows[0];
+      for (const b of nav.children) {
+        b.setAttribute("aria-pressed", String(b.dataset.flow === group.id));
+      }
+      document.title = group.label + " · 月隐村架构";
+      const article = document.createElement("article");
+      const row = make(article, "div", "", "row");
+      make(row, "h2", group.question);
+      make(row, "small", group.route);
+      const list = make(article, "ol");
+      for (const [title, desc, file] of group.steps) {
         const li = make(list, "li");
         make(li, "h3", title);
         make(li, "p", desc);
+        link(li, file.split("/").pop(), file);
       }
-      const details = make(a, "div", "", "details");
-      ["确认条件", "操作边界"].forEach((t, n) => {
+      const details = make(article, "div", "", "details");
+      for (const [title, text] of [["确认条件", group.confirmation], ["操作边界", group.boundary]]) {
         const block = make(details, "div");
-        make(block, "h3", t);
-        make(block, "p", group[4 + n]);
-      });
-      const proof = make(a, "div", "", "proof");
+        make(block, "h3", title);
+        make(block, "p", text);
+      }
+      const proof = make(article, "div", "", "proof");
       make(proof, "b", "如何验证");
-      make(proof, "span", group[6]);
-      flow.replaceChildren(a);
+      make(proof, "span", group.check);
+      const refs = make(article, "div", "", "refs");
+      link(refs, "阅读详图与实现 ↗", group.guide);
+      link(refs, "查看回归用例 ↗", group.test);
+      flow.replaceChildren(article);
     }
-    flows.forEach(([name], i) => {
-      const b = document.createElement("button");
-      b.textContent = name;
-      b.onclick = () => show(i);
-      nav.append(b);
-    });
-    show(0);
+
+    for (const group of flows) {
+      const button = make(nav, "button", group.label);
+      button.dataset.flow = group.id;
+      button.onclick = () => { location.hash = group.id; };
+    }
+    window.addEventListener("hashchange", show);
+    show();
   </script>
 </html>
