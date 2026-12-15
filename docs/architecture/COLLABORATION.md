@@ -6,7 +6,7 @@
 
 | 改动 | 负责实现 | 需要一起核对 |
 | --- | --- | --- |
-| 牌桌、动画、回放和断线提示 | [前端牌桌](../../frontend/components/table/) | 快速桌读取版本，模型桌读取快照游标。暂停播放、切速、回看只影响显示 |
+| 牌桌、动画、回放和断线提示 | [前端指南](../../frontend/README.md) · [牌桌](../../frontend/components/table/) | 快速桌读取版本，模型桌读取快照游标。暂停播放、切速、回看只影响显示 |
 | 浏览器单机版 | [静态构建与存档](../../frontend/site/) | 复用 Python 快速桌。改规则依赖时核对打包白名单、旧存档重演和离线更新，不在 JavaScript 中另写裁决 |
 | 房间、任务、指令和投影 | [HTTP](../../backend/interfaces/http/) 与[应用层](../../backend/application/) | [成功点与错误响应](BACKEND_SKELETON.md)、调用者、角色可见性及重试后结果 |
 | 角色能力和胜负 | [规则引擎](../../backend/engine/) 与[角色适配](../../backend/domains/werewolf/) | 快速桌、模型桌、历史回放是否显示相同的已执行行为。计票与评分都要使用实际票权 |

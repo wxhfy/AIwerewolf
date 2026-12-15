@@ -69,7 +69,7 @@ BACKEND_ORIGIN=http://127.0.0.1:8000 PORT=3001 npm start
 
 | 想修改的内容 | 先看这里 |
 | --- | --- |
-| 大厅、对局、回放 | [页面入口](frontend/app/) · [共享牌桌](frontend/components/table/) · [浏览器单机版](frontend/site/) |
+| 大厅、对局、回放 | [前端指南](frontend/README.md) · [页面入口](frontend/app/) · [共享牌桌](frontend/components/table/) · [浏览器单机版](frontend/site/) |
 | 发牌、行动和胜负 | [规则引擎](backend/engine/) · [角色和本地策略](backend/domains/werewolf/) |
 | 建房、隔离与恢复 | [HTTP 与 SSE](backend/interfaces/http/) · [应用层](backend/application/) · [持久化](backend/infrastructure/persistence/) · [后台任务](backend/workers/) |
 | 验收、研究与运维 | [测试](tests/) · [脚本导航](scripts/README.md) · [监控配置](ops/) · [部署](DEPLOY.md) · [文档导航](docs/README.md) |

@@ -16,7 +16,7 @@ python -m scripts.view_local_room "$ROOM_ID" --port 3001
 
 | 任务 | 入口和前提 | 实际影响 |
 | --- | --- | --- |
-| 文档一致性 | [check_docs.py](check_docs.py)，在仓库根目录运行 `python -m scripts.check_docs` | 离线检查相对链接、Markdown 标题和历史文件标识，不校验外部网站 |
+| 文档一致性 | [check_docs.py](check_docs.py)，在仓库根目录运行 `python -m scripts.check_docs` | 离线检查相对链接、标题、导航和历史文件标识。工作区按 Git 文件清单检查，包含未忽略的新文档。源码包可脱离 Git 运行。不校验外部网站 |
 | 本机模型房流程 | [e2e_smoke.py](e2e_smoke.py)，按[离线回归](../DEPLOY.md#离线回归)运行 | 拉起临时 API 和 Match Worker，用 SQLite 及模拟响应验证建房至终局 |
 | 容器联调 | 按[无密钥演练](../DEPLOY.md#无密钥演练)启动后运行 `python -m scripts.compose_smoke --port 18080 --grafana-port 13002 --expected-apis 2` | 写入新局，检查直播续接、评分、报告、采集目标和消息确认 |
 | 保留进度重建 | [compose_smoke.py](compose_smoke.py) 增加 `--restart-check`，按[恢复演练](../docs/architecture/operations.md#演练与验收)分两个终端操作 | 暂停等待手工重建，再读取同一局。自动重建参数 `--recreate-ci` 专供隔离的 wolfci 项目 |
