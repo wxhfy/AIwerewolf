@@ -52,8 +52,8 @@ def test_scoreboard_separates_rank_from_confirmed_seat_even_for_identical_names(
     )
     html = HTMLReviewRenderer().render(doc)
     first, second, legacy = html.split('class="sb-row"')[1:]
-    assert "4 号" in first and "AI4" not in first
-    assert "AI1" in second and "41.0" in second and "02" in second
+    assert "玩家 4" in first and "88.0" in first
+    assert "玩家 1" in second and "41.0" in second and "02" in second
     assert "sb-seat" not in legacy
 
 
@@ -77,7 +77,7 @@ def test_score_rounding_matches_table_to_fixed_one_at_binary_midpoints():
     renderer = HTMLReviewRenderer()
     for score, expected in ((66.25, "66.3"), (65.75, "65.8"), (0, "0.0"), (84.35, "84.3")):
         rows = [{"player_id": "a", "adjusted_final_score": score}]
-        board = renderer._build_scoreboard(rows, 100, {"a": "AI1"})
+        board = renderer._build_scoreboard(rows, 100, {"a": "玩家 1"})
         assert f'class="sb-score">{expected}</span>' in board
         card = renderer._build_player_reviews(rows, 100)
         assert f">{expected}</span>" in card

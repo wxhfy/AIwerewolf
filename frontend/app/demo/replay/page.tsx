@@ -123,7 +123,9 @@ export default function FixedReplayDemoPage() {
                       {roles[p.role as Role][0]}
                       {done && (
                         <span className="excerptScore">
-                          AI{p.seat} · {p.finalScore.toFixed(1)} 分
+                          玩家 {p.seat}
+                          <span className="scoreSeparator"> · </span>
+                          <span>{p.finalScore.toFixed(1)} 分</span>
                         </span>
                       )}
                     </small>

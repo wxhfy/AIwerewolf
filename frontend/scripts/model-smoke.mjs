@@ -114,15 +114,19 @@ try {
     await page.keyboard.press("Escape");
     await page.locator(".ending").waitFor();
     const seat = page.getByTestId("seat-score-1");
-    await seat.getByText("AI1", { exact: true }).waitFor({ timeout: 60000 });
+    await seat.getByText("玩家 1", { exact: true }).waitFor({ timeout: 60000 });
     const statusPath = "/api/games/" + match + "/reviews/status";
     const saved = await (await ctx.request.get(statusPath)).json();
     assert.equal(saved.playerScores.length, 7);
-    const ai1 = saved.playerScores.find((row) => row.seat === 1);
-    assert(ai1?.isAi && Number.isFinite(ai1.score));
-    const firstScore = ai1.score.toFixed(1);
+    for (const row of saved.playerScores) {
+        const label = page.getByTestId("seat-score-" + row.seat).locator("b");
+        assert.equal(await label.innerText(), "玩家 " + row.seat);
+    }
+    const firstPlayer = saved.playerScores.find((row) => row.seat === 1);
+    assert(firstPlayer?.isAi && Number.isFinite(firstPlayer.score));
+    const firstScore = firstPlayer.score.toFixed(1);
     assert.equal(await seat.locator("strong").innerText(), firstScore + " 分");
-    assert((await seat.innerText()).includes(ai1.name));
+    assert((await seat.innerText()).includes(firstPlayer.name));
     await page.getByText("模拟局 · 评分仅供演练。", { exact: true }).waitFor();
     assert.equal(await me(ctx), viewer);
     await page.reload({ waitUntil: "domcontentloaded" });
@@ -160,8 +164,8 @@ try {
     await doc.locator(".report").waitFor({ timeout: 60000 });
     assert.equal(await doc.locator(".sb-row").count(), 7);
     assert.equal(await doc.locator(".pc-name").count(), 7);
-    const reportRow = doc.locator(".sb-row").filter({ hasText: /\bAI1\b/ });
-    assert.equal(await reportRow.locator(".sb-name").innerText(), ai1.name);
+    const reportRow = doc.locator('.sb-row:has(.sb-seat:text-is("玩家 1"))');
+    assert.equal(await reportRow.locator(".sb-name").innerText(), firstPlayer.name);
     const reportScore = reportRow.locator(".sb-score");
     assert.equal(await reportScore.innerText(), firstScore);
     const audit = await (await ctx.request.get("/api/v1/matches/" + match + "/analysis")).json();
@@ -177,7 +181,7 @@ try {
         "PASS",
         match,
         "SSE, offline refresh, visitor isolation, export, night/day/end, review",
-        audit.decision_count, "AI1", ai1.name, firstScore,
+        audit.decision_count, "玩家 1", firstPlayer.name, firstScore,
     );
 } finally {
     await browser.close();

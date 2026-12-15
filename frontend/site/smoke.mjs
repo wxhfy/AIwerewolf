@@ -29,7 +29,15 @@ try {
     await page.getByRole("link", { name: "七人选段" }).click();
     await page.locator(".excerpt").waitFor();
     await press("终局");
-    await page.locator(".seatCaption small").filter({ hasText: /AI1 · \d+\.\d 分/ }).waitFor();
+    const scores = page.locator(".excerptScore");
+    await scores.first().waitFor();
+    const labels = await scores.allTextContents();
+    assert.equal(labels.length, 7);
+    labels.forEach((label, index) => {
+        assert.equal(label.split(" · ")[0], "玩家 " + (index + 1));
+        assert.match(label, / · \d+\.\d 分$/);
+    });
+    assert.equal(labels[0], "玩家 1 · 47.1 分");
     await page.getByRole("link", { name: "回村" }).click();
     await press("入座");
     await press("预言家");

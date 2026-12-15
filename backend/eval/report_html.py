@@ -65,7 +65,7 @@ class HTMLReviewRenderer:
         for player in document.replay_bundle.get("players", []):
             seat = player.get("seat")
             if type(seat) is int and seat > 0 and isinstance(player.get("is_ai"), bool):
-                seat_labels[player["id"]] = f"AI{seat}" if player["is_ai"] else f"{seat} 号"
+                seat_labels[player["id"]] = f"玩家 {seat}"
         scoreboard_html = self._build_scoreboard(scoreboard, score_max, seat_labels)
         mvp_html = self._build_mvp(mvp_results)
         player_reviews_html = self._build_player_reviews(player_reviews, score_max)

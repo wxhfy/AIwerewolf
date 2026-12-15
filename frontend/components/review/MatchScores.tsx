@@ -33,9 +33,9 @@ export function MatchScores({ matchId, offline }: { matchId: string; offline: bo
       </header>
       {!offline && !!rows.length && (
         <ol>
-          {rows.map(({ seat, name, isAi, score }) => (
+          {rows.map(({ seat, name, score }) => (
             <li key={seat} data-testid={"seat-score-" + seat}>
-              <span><b>{isAi ? "AI" + seat : seat + " 号"}</b> {name}</span>
+              <span><b>玩家 {seat}</b> {name}</span>
               <strong>{score.toFixed(1)} <small>分</small></strong>
             </li>
           ))}

@@ -50,6 +50,10 @@
   }
 }
 
+.excerpt .seatCaption {
+  container-type: inline-size;
+  text-align: center;
+}
 .excerptScore {
   display: block;
   margin-top: 4px;
@@ -61,5 +65,13 @@
 @media (min-width: 370px) and (max-width: 720px) {
   .excerptScore {
     font-size: 12px;
+  }
+}
+@container (max-width: 92px) {
+  .excerptScore .scoreSeparator {
+    display: none;
+  }
+  .excerptScore span:last-child {
+    display: block;
   }
 }

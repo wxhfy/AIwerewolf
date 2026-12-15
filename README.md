@@ -8,7 +8,7 @@
 
 [![播放 55 秒实机演示，夜间查验、白天竞选与终局评分](docs/assets/demo.jpg)](https://wxhfy.github.io/AIwerewolf/demo/)
 
-[播放演示](https://wxhfy.github.io/AIwerewolf/demo/) · [下载 MP4](https://raw.githubusercontent.com/wxhfy/AIwerewolf/main/docs/assets/moon-village.mp4)　前 32 秒是九人单机入座，随后切到另一局七人历史回放。第 49 秒起可查看 AI1 到 AI7 的评分。无声，含中文字幕。
+[播放演示](https://wxhfy.github.io/AIwerewolf/demo/) · [下载 MP4](https://raw.githubusercontent.com/wxhfy/AIwerewolf/main/docs/assets/moon-village.mp4)　前 32 秒是九人单机入座，随后切到另一局七人历史回放。第 49 秒起可查看七位玩家的评分。无声，含中文字幕。
 
 **[开局与玩法](docs/game/quick-table.md)** · [在 Codespaces 演练模型房](https://codespaces.new/wxhfy/AIwerewolf) · [无密钥容器演练](DEPLOY.md#无密钥演练) · [架构图](docs/architecture/README.md) · [评分与跨局经验](docs/architecture/track-b-c.md) · [构建与发布](docs/CI_CD.md)
 
@@ -58,7 +58,7 @@ BACKEND_ORIGIN=http://127.0.0.1:8000 PORT=3001 npm start
 
 先按[演练指南](DEPLOY.md#无密钥演练)启动独立项目。使用测试模型可以跑完建房、开局、直播、终局、评分和复盘。要观察真实模型的发言，在基础栈配置服务端模型，选择「跟随服务端」。供应商计费和可用性以账户为准。请勿提交环境文件或在浏览器里粘贴密钥。
 
-下图为独立的模拟局。终局按座位列出分数，复盘榜按成绩排序，`AI1` 始终表示 1 号 AI 席位。
+下图为独立的模拟局。终局按座位列出分数，复盘榜按成绩排序，「玩家 1」始终表示一号位。
 
 ![七人模拟模型局，终局亮牌、投票记录和分席评分](docs/assets/review.jpg)
 

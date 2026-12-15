@@ -17,7 +17,7 @@
 
 1. 登录 GitHub，打开 [创建页](https://codespaces.new/wxhfy/AIwerewolf)，选主分支和 2 核机器。创建前在账户 Billing and licensing 检查个人剩余额度、付款和预算。按 [GitHub 计费说明](https://docs.github.com/en/billing/concepts/product-billing/github-codespaces)，个人 Free 每月含 120 核时和 15 GB·月存储，2 核约合 60 小时，所有空间共享。实际用量、组织限制和超额费用以账户为准。
 2. [开发容器配置](.devcontainer/devcontainer.json) 每次启动执行 [game.sh](.devcontainer/game.sh)。首次拉取镜像和安装依赖需联网。它从源码构建，使用 `moonspace` 项目，启动 Nginx、前端、PostgreSQL、Redis、迁移、API 和两类 Worker。只转发 **18080**，数据库和缓存不发布宿主机端口。默认不启 Kafka 和监控。
-3. 终端提示就绪后，从 Ports 面板打开 18080，保持 **Private**。选择「模型房」→「开始 AI 对局」→「确认开始」，到终局查看 AI1 和其余席位，再打开「查看复盘」。这是关闭认证的独立模拟环境，不要公开端口、导入真实数据或提供模型密钥。模拟分数用于验证显示，不能证明策略质量。
+3. 终端提示就绪后，从 Ports 面板打开 18080，保持 **Private**。选择「模型房」→「开始 AI 对局」→「确认开始」，到终局查看每位玩家的分数，再打开「查看复盘」。这是关闭认证的独立模拟环境，不要公开端口、导入真实数据或提供模型密钥。模拟分数用于验证显示，不能证明策略质量。
 4. 在 [Codespaces 列表](https://github.com/codespaces) 停止开发空间才会停止计算用量。停止后仍计存储，删除空间会丢失其中的数据。重建开发容器也可能清空嵌套 Docker 的卷。空间空闲时会挂起，不能用于常驻服务。
 
 已有本项目镜像且源码未变时，可以用 `bash .devcontainer/game.sh resume` 跳过构建。自动启动失败时，在开发空间的仓库根目录执行。先看 Docker 服务和构建日志，排除磁盘不足、网络中断或端口冲突后可重试。本地也可运行同一脚本，端口 18080 与下一节演练互斥。

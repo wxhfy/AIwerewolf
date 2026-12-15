@@ -1178,6 +1178,7 @@
   overflow-wrap: anywhere;
 }
 .matchScores li b {
+  white-space: nowrap;
   margin-right: 3px;
   font-size: 12px;
   color: var(--muted);
