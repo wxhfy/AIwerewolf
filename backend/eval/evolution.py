@@ -103,6 +103,9 @@ class EvolutionComparison:
     total_patch_caused_fallback_count: int = 0
     total_infra_fallback_count: int = 0
     camp_win_rate_delta: float = 0.0
+    total_unattributed_fallback_count: int = 0
+    invalid_rate_only_games: int = 0
+    incomplete_seeds: list[int] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -2409,8 +2412,12 @@ class AcceptancePolicy:
         # ----- Hard Safety Gates -----
         if evolution_comparison is not None:
             ec = evolution_comparison
+            hard_results["complete_paired_evidence"] = not ec.incomplete_seeds
             hard_results["info_leak_count == 0"] = ec.total_info_leak_count == 0
-            hard_results["invalid_action_count == 0"] = ec.total_invalid_action_count == 0
+            hard_results["invalid_action_count == 0"] = (
+                ec.total_invalid_action_count == 0 and ec.invalid_rate_only_games == 0
+            )
+            hard_results["unattributed_fallback_count == 0"] = ec.total_unattributed_fallback_count == 0
             hard_results["patch_caused_fallback_count == 0"] = ec.total_patch_caused_fallback_count == 0
             hard_results["camp_win_rate_delta >= -0.05"] = ec.camp_win_rate_delta >= self.CAMP_WIN_RATE_FLOOR_DELTA
             hard_results["role_task_score_delta >= 0"] = (
@@ -2582,6 +2589,30 @@ class TournamentRunner:
         self.acceptance_policy = acceptance_policy or AcceptancePolicy()
         self.game_runner = game_runner
 
+    @staticmethod
+    def _paired_seeds(
+        baseline: list[GameMetrics], candidate: list[GameMetrics]
+    ) -> list[tuple[int, GameMetrics, GameMetrics]]:
+        if not baseline or len(baseline) != len(candidate):
+            raise ValueError("A/B requires nonempty equal-sized samples")
+        if not any("tournament_seed" in m.metadata for m in (*baseline, *candidate)):
+            # Compatibility for old callers that supply ordered metrics without explicit seeds.
+            return [(i, b, c) for i, (b, c) in enumerate(zip(baseline, candidate, strict=True), 1)]
+
+        def indexed(metrics: list[GameMetrics]) -> dict[int, GameMetrics]:
+            by_seed = {}
+            for metric in metrics:
+                seed = metric.metadata.get("tournament_seed")
+                if type(seed) is not int or seed in by_seed:
+                    raise ValueError("A/B requires unique integer tournament seeds on both sides")
+                by_seed[seed] = metric
+            return by_seed
+
+        left, right = indexed(baseline), indexed(candidate)
+        if left.keys() != right.keys():
+            raise ValueError("A/B tournament seed sets differ")
+        return [(seed, item, right[seed]) for seed, item in left.items()]
+
     def compare_paired_seed_results(
         self,
         baseline_results: list[GameMetrics],
@@ -2592,9 +2623,16 @@ class TournamentRunner:
     ) -> EvolutionComparison:
         """Paired-seed delta comparison with bootstrap confidence intervals.
 
-        Each seed produces a pair: baseline_metrics[seed_i] vs candidate_metrics[seed_i].
+        Use tournament seed identity when present, otherwise preserve legacy input order.
         """
-        num_seeds = min(len(baseline_results), len(candidate_results))
+        pairs = self._paired_seeds(baseline_results, candidate_results)
+        num_seeds = len(pairs)
+        target_role = target_role or self._infer_target_role(candidate_results)
+        target_alignment = (
+            self._target_alignment(candidate_results, target_role)
+            or self._target_alignment(baseline_results, target_role)
+            or "village"
+        )
         paired: list[PairedSeedResult] = []
         target_deltas: list[float] = []
         mistake_deltas: list[float] = []
@@ -2603,15 +2641,15 @@ class TournamentRunner:
         non_degraded_count = 0
         candidate_better_count = 0
 
-        for i in range(num_seeds):
-            bm = baseline_results[i]
-            cm = candidate_results[i]
-
+        incomplete_seeds = []
+        for seed, bm, cm in pairs:
             # Compute per-seed deltas for the target role
             b_records = self._records([bm])
             c_records = self._records([cm])
-            b_target = self._filter_records_by_role(b_records, target_role) or b_records
-            c_target = self._filter_records_by_role(c_records, target_role) or c_records
+            b_target = self._filter_records_by_role(b_records, target_role)
+            c_target = self._filter_records_by_role(c_records, target_role)
+            if not b_target or not c_target or not all(self._has_safety_evidence(item) for item in (bm, cm)):
+                incomplete_seeds.append(seed)
 
             b_avg = self._avg(b_target, "adjusted_final_score")
             c_avg = self._avg(c_target, "adjusted_final_score")
@@ -2627,15 +2665,16 @@ class TournamentRunner:
                 (c_mistakes - b_mistakes) / max(1, b_mistakes + c_mistakes) if (b_mistakes + c_mistakes) > 0 else 0.0
             )
 
-            b_win = 1 if bm.winner == "village" else 0
-            c_win = 1 if cm.winner == "village" else 0
+            b_win = int(bm.winner == target_alignment)
+            c_win = int(cm.winner == target_alignment)
             win_delta = c_win - b_win
 
             # Fallback events
-            b_fb = int(bm.metadata.get("fallback_count", 0))
-            c_fb = int(cm.metadata.get("fallback_count", 0))
-            patch_caused_fb = 0  # defaults — infrastructure can override
-            infra_fb = max(0, c_fb - b_fb)  # excess candidate fallbacks attributed to infra
+            # A difference in fallback counts alone cannot identify its cause.
+            patch_caused_fb = self._metadata_int(cm, "patch_caused_fallback_count")
+            infra_fb = self._metadata_int(cm, "infra_fallback_count")
+            b_fb = self._metadata_int(bm, "fallback_count")
+            c_fb = self._metadata_int(cm, "fallback_count")
 
             candidate_better = score_delta >= 0 and role_delta >= self.acceptance_policy.ROLE_TASK_DEGRADATION_FLOOR
             non_degraded = score_delta >= -0.01 and role_delta >= self.acceptance_policy.ROLE_TASK_DEGRADATION_FLOOR
@@ -2651,7 +2690,7 @@ class TournamentRunner:
 
             paired.append(
                 PairedSeedResult(
-                    seed=i + 1,
+                    seed=seed,
                     baseline_metrics={"game_id": bm.game_id},
                     candidate_metrics={"game_id": cm.game_id},
                     deltas={
@@ -2659,8 +2698,10 @@ class TournamentRunner:
                         "role_task_score_delta": role_delta,
                         "critical_mistakes_delta": mistake_delta,
                         "camp_win_rate_delta": win_delta,
-                        "info_leak_delta": 0,
-                        "invalid_action_delta": 0,
+                        "info_leak_delta": self._metadata_int(cm, "info_leak_count")
+                        - self._metadata_int(bm, "info_leak_count"),
+                        "invalid_action_delta": self._metadata_int(cm, "invalid_action_count")
+                        - self._metadata_int(bm, "invalid_action_count"),
                         "fallback_delta": c_fb - b_fb,
                     },
                     candidate_better_or_equal=candidate_better,
@@ -2696,12 +2737,26 @@ class TournamentRunner:
             candidate_non_degraded_seed_count=non_degraded_count,
             bootstrap_ci={"target_role_avg_score_delta": [ci[0], ci[1]]},
             stability_score=stability,
-            total_info_leak_count=sum(
-                int(self._metadata_int(cm, "info_leak_count")) for cm in candidate_results[:num_seeds]
+            total_info_leak_count=sum(self._metadata_int(cm, "info_leak_count") for cm in candidate_results),
+            total_invalid_action_count=sum(self._metadata_int(cm, "invalid_action_count") for cm in candidate_results),
+            # A rate alone can block promotion, but cannot establish an exact count.
+            incomplete_seeds=incomplete_seeds,
+            invalid_rate_only_games=sum(
+                self._metadata_int(cm, "invalid_action_count") == 0
+                and float(cm.metadata.get("invalid_action_rate", 0)) != 0
+                for cm in candidate_results
             ),
-            total_invalid_action_count=0,
-            total_patch_caused_fallback_count=0,
-            total_infra_fallback_count=0,
+            total_patch_caused_fallback_count=sum(item.patch_caused_fallback_count for item in paired),
+            total_infra_fallback_count=sum(item.infra_fallback_count for item in paired),
+            total_unattributed_fallback_count=sum(
+                max(
+                    0,
+                    self._metadata_int(cm, "fallback_count")
+                    - item.patch_caused_fallback_count
+                    - item.infra_fallback_count,
+                )
+                for (_, _, cm), item in zip(pairs, paired, strict=True)
+            ),
             camp_win_rate_delta=sum(win_rate_deltas) / len(win_rate_deltas) if win_rate_deltas else 0.0,
         )
 
@@ -2788,6 +2843,13 @@ class TournamentRunner:
         )
         return comparison
 
+    @staticmethod
+    def validate_seeds(seeds: Sequence[int] | None) -> list[int]:
+        seed_list = list(range(1, 21) if seeds is None else seeds)
+        if len(seed_list) != 20 or any(type(seed) is not int for seed in seed_list) or len(set(seed_list)) != 20:
+            raise ValueError("Track C A/B tournament requires exactly 20 distinct integer seeds")
+        return seed_list
+
     def run_ab_tournament(
         self,
         *,
@@ -2807,9 +2869,7 @@ class TournamentRunner:
         bias so the comparison measures a prompt-level behavior change rather
         than a post-hoc score edit.
         """
-        seed_list = list(seeds or range(1, 21))
-        if len(seed_list) != 20:
-            raise ValueError("Track C A/B tournament requires exactly 20 fixed seeds")
+        seed_list = self.validate_seeds(seeds)
 
         baseline_metrics = [self._run_seed(seed, baseline_version, target_role) for seed in seed_list]
         candidate_metrics = [
@@ -2822,7 +2882,8 @@ class TournamentRunner:
             baseline_metrics,
             candidate_metrics,
         )
-        decision = self.acceptance_policy.decide(comparison)
+        paired = self.compare_paired_seed_results(baseline_metrics, candidate_metrics, target_role=target_role)
+        decision = self.acceptance_policy.decide(evolution_comparison=paired)
         comparison.accepted = decision.accepted
         return EvolutionTournamentResult(
             tournament_id=f"tournament-{uuid4().hex[:10]}",
@@ -2832,9 +2893,9 @@ class TournamentRunner:
             seeds=seed_list,
             baseline_results=[self._metric_summary(item) for item in baseline_metrics],
             candidate_results=[self._metric_summary(item) for item in candidate_metrics],
-            comparison=comparison.to_dict(),
+            comparison={**comparison.to_dict(), "paired": paired.to_dict()},
             decision=asdict(decision),
-            status="promoted" if decision.accepted else "rolled_back",
+            status=decision.status,
         )
 
     def _run_seed(
@@ -2857,6 +2918,8 @@ class TournamentRunner:
                 strategy_version=strategy_version,
                 strategy_bias_by_role={target_role: strategy_bias} if target_role and strategy_bias else {},
             )
+            # Offline tournaments have no viewers. Keep live match pacing unchanged.
+            game.pace_phases = False
             game.play()
             metric = MetricsCalculator().compute(game.state)
             fallback_count = sum(
@@ -2885,6 +2948,7 @@ class TournamentRunner:
                     "llm_decision_count": llm_count,
                     "llm_source_rate": llm_count / decision_count,
                     "fallback_count": fallback_count,
+                    "invalid_action_count": invalid_count,
                     "invalid_action_rate": invalid_count / decision_count,
                     "retrieval_used_rate": retrieved_count / decision_count,
                     "knowledge_hit_rate": retrieved_count / decision_count,
@@ -3051,6 +3115,17 @@ class TournamentRunner:
         if not metrics:
             return 0.0
         return sum(float(item.metadata.get(key, 0.0)) for item in metrics) / len(metrics)
+
+    @staticmethod
+    def _has_safety_evidence(metric: GameMetrics) -> bool:
+        data = metric.metadata
+        for key in ("info_leak_count", "fallback_count", "invalid_action_count"):
+            if key == "invalid_action_count" and key not in data:
+                rate = data.get("invalid_action_rate")
+                return type(rate) in (int, float) and 0 <= rate <= 1
+            if type(data.get(key)) is not int or data[key] < 0:
+                return False
+        return True
 
     def _metadata_int(self, metric: GameMetrics, key: str) -> int:
         return int(metric.metadata.get(key, 0) or 0)
@@ -3289,8 +3364,10 @@ class HermesEvolutionHook:
         dream_job: DreamJob | None = None,
         version_manager: VersionManager | None = None,
     ) -> None:
-        self.version_manager = version_manager or VersionManager()
-        self.dream_job = dream_job or DreamJob(version_manager=self.version_manager)
+        if dream_job and version_manager and dream_job.version_manager is not version_manager:
+            raise ValueError("Dream job and evaluation must share one version manager")
+        self.dream_job = dream_job or DreamJob(version_manager=version_manager)
+        self.version_manager = self.dream_job.version_manager
         self._history: list[EvolutionRecord] = []
 
     def evolve(self, report: ReviewReport) -> EvolutionRecord:
@@ -3322,8 +3399,10 @@ class SimpleEvolutionLoop:
         tournament_runner: TournamentRunner | None = None,
         version_manager: VersionManager | None = None,
     ) -> None:
-        self.version_manager = version_manager or VersionManager()
-        self.dream_job = dream_job or DreamJob(version_manager=self.version_manager)
+        if dream_job and version_manager and dream_job.version_manager is not version_manager:
+            raise ValueError("Dream job and evaluation must share one version manager")
+        self.dream_job = dream_job or DreamJob(version_manager=version_manager)
+        self.version_manager = self.dream_job.version_manager
         self.tournament_runner = tournament_runner or TournamentRunner()
         self.records: list[EvolutionRecord] = []
 
@@ -3421,11 +3500,12 @@ class EvolutionPipeline:
                 target_role=patch.target_role if patch else None,
                 patch=patch,
             )
-            if comparison.accepted:
+            # Report the stored outcome. A request for more trials keeps the candidate pending.
+            status = self.loop.version_manager.versions[candidate_version].status
+            if comparison.accepted and status == "promoted":
                 promoted.append(candidate_version)
-            else:
-                # v2: only rollback if explicitly rejected; needs_more_trials stays
-                pass
+            elif status == "rolled_back":
+                rolled_back.append(candidate_version)
         leaderboard = None
         if baseline_metrics or candidate_metrics:
             leaderboard = (

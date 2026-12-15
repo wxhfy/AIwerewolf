@@ -127,7 +127,7 @@ def _metrics(
                 mistakes=["[critical] miss"] if critical else [],
             )
         ],
-        metadata={"strategy_version": version, "info_leak_count": 0, "invalid_action_rate": 0.0},
+        metadata={"strategy_version": version, "info_leak_count": 0, "invalid_action_rate": 0.0, "fallback_count": 0},
     )
 
 
@@ -706,6 +706,20 @@ def test_strategy_knowledge_docs_carry_source_event_ids_end_to_end() -> None:
     )
 
 
+def test_tournament_does_not_wait_for_viewers(monkeypatch) -> None:
+    from backend.engine.game import WerewolfGame
+
+    original = WerewolfGame.play
+
+    def play(game):
+        assert game.pace_phases is False
+        return original(game)
+
+    monkeypatch.setattr(WerewolfGame, "play", play)
+    TournamentRunner()._run_seed(seed=7, strategy_version="seer_v1", target_role="Seer")
+    assert WerewolfGame.pace_phases is True
+
+
 def test_tournament_run_seed_injects_strategy_patch_into_llm_game() -> None:
     """Candidate patches must enter the LLM game path without post-hoc score edits."""
     runner = TournamentRunner()
@@ -733,3 +747,107 @@ def test_tournament_run_seed_injects_strategy_patch_into_llm_game() -> None:
     assert "strategy_patch_perturbation" not in candidate_metric.metadata
     assert isinstance(baseline_total, (int, float))
     assert isinstance(candidate_total, (int, float))
+
+
+def test_paired_safety_totals_and_seed_alignment() -> None:
+    baseline = [_metrics("baseline", 50, 0.3), _metrics("baseline", 70, 0.5)]
+    candidate = [_metrics("candidate", 90, 0.6), _metrics("candidate", 80, 0.5)]
+    baseline[0].metadata.update(tournament_seed=41, fallback_count=2, info_leak_count=1, invalid_action_count=1)
+    baseline[1].metadata.update(tournament_seed=17)
+    candidate[0].metadata.update(
+        tournament_seed=17, fallback_count=3, patch_caused_fallback_count=2, infra_fallback_count=1
+    )
+    candidate[1].metadata.update(tournament_seed=41, invalid_action_count=3, info_leak_count=2)
+    paired = TournamentRunner().compare_paired_seed_results(baseline, candidate, target_role="Seer")
+    assert [item.seed for item in paired.paired_results] == [41, 17]
+    assert paired.paired_results[0].candidate_metrics["game_id"] == candidate[1].game_id
+    assert paired.paired_results[0].deltas["invalid_action_delta"] == 2
+    assert paired.paired_results[0].deltas["info_leak_delta"] == 1
+    assert paired.paired_results[0].deltas["fallback_delta"] == -2
+    assert paired.total_info_leak_count == 2
+    assert paired.total_invalid_action_count == 3
+    assert paired.total_patch_caused_fallback_count == 2
+    assert paired.total_infra_fallback_count == 1
+    decision = AcceptancePolicy().decide(evolution_comparison=paired)
+    assert not decision.passed_hard_gates
+
+
+def test_paired_rejects_unsafe_candidate_even_after_score_lift() -> None:
+    from backend.eval.evolution import SimpleEvolutionLoop
+
+    for metadata in (
+        {"invalid_action_rate": 0.4},
+        {"invalid_action_count": 3},
+        {"fallback_count": 1},
+        {"patch_caused_fallback_count": 1},
+        {"info_leak_count": 1},
+    ):
+        baseline = [_metrics("baseline", 50, 0.3)]
+        candidate = [_metrics("candidate", 90, 0.7)]
+        candidate[0].metadata.update(metadata)
+        assert not SimpleEvolutionLoop().ab_compare(baseline, candidate, target_role="Seer").accepted, metadata
+
+
+def test_paired_refuses_unmatched_seed_sets() -> None:
+    import pytest
+
+    runner = TournamentRunner()
+    baseline = [_metrics("baseline", 50, 0.3)]
+    candidate = [_metrics("candidate", 90, 0.7)]
+    baseline[0].metadata["tournament_seed"] = 12
+    candidate[0].metadata["tournament_seed"] = 15
+    for left, right in (([], []), (baseline, []), (baseline, candidate), (baseline * 2, baseline * 2)):
+        with pytest.raises(ValueError):
+            runner.compare_paired_seed_results(left, right)
+
+
+def test_paired_computes_camp_win_delta_for_wolf_role() -> None:
+    baseline = [_metrics("baseline", 50, 0.3, winner="village")]
+    candidate = [_metrics("candidate", 90, 0.7, winner="wolf")]
+    for metric in baseline + candidate:
+        metric.player_scores[0].alignment = "wolf"
+        metric.player_scores[0].role = "Werewolf"
+    paired = TournamentRunner().compare_paired_seed_results(baseline, candidate, target_role="Werewolf")
+    assert paired.camp_win_rate_delta == 1
+    assert AcceptancePolicy().decide(evolution_comparison=paired).accepted
+
+
+def test_missing_evidence_or_missing_target_cannot_win_paired_comparison():
+    for missing in ("info_leak_count", "invalid_action_rate", "fallback_count", "target"):
+        left = _metrics("before", 50, 0.3)
+        right = _metrics("after", 90, 0.8)
+        if missing == "target":
+            right.player_scores[0].role = "Hunter"
+        else:
+            right.metadata.pop(missing)
+        result = TournamentRunner().compare_paired_seed_results([left], [right], target_role="Seer")
+        decision = AcceptancePolicy().decide(evolution_comparison=result)
+        assert not decision.accepted, missing
+        assert not decision.hard_gate_results["complete_paired_evidence"]
+
+
+def test_tournament_requires_twenty_distinct_integers_before_any_model_calls():
+    import pytest
+
+    def unexpected(*args):
+        raise AssertionError("must validate seeds before running games")
+
+    for seeds in ([], [3] * 20, [*range(19), False]):
+        with pytest.raises(ValueError):
+            TournamentRunner(game_runner=unexpected).run_ab_tournament(
+                baseline_version="a", candidate_version="b", target_role="Seer", seeds=seeds
+            )
+
+
+def test_pipeline_records_actual_rollback_and_uses_one_version_manager():
+    pipeline = EvolutionPipeline()
+    baseline = [_metrics("before", 50, 0.4)]
+    candidate = [_metrics("after", 85, 0.8)]
+    candidate[0].metadata["fallback_count"] = 2
+    summary = pipeline.run([_approved_report()], baseline_metrics=baseline, candidate_metrics=candidate)
+    assert pipeline.loop.version_manager is pipeline.loop.dream_job.version_manager
+    assert len(summary.rolled_back_versions) == 1
+    assert not summary.promoted_versions
+    version = pipeline.loop.version_manager.versions[summary.rolled_back_versions[0]]
+    assert version.status == "rolled_back"
+    assert pipeline.loop.version_manager.active_card(version.role).version == version.parent

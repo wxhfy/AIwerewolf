@@ -5,9 +5,38 @@ from datetime import datetime
 from datetime import timezone
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from backend.db.models import AgentDecision
+from backend.db.models import PublishedReview
 from backend.db.models import StrategyKnowledgeDoc
+from backend.db.models import TrackCPostGameJob
 from backend.eval.evolution import StrategyKnowledgeDoc as StrategyKnowledgeDocData
 from backend.infrastructure.persistence.common import _now
+
+
+def eligible_learning_sources(db: Session, sources: set[str]) -> set[str]:
+    """Reports can be published before learning completes, or from simulated games."""
+    if not sources:
+        return set()
+    return {
+        mid
+        for mid, metadata in db.query(PublishedReview.game_id, TrackCPostGameJob.extra_metadata)
+        .join(TrackCPostGameJob, TrackCPostGameJob.game_id == PublishedReview.game_id)
+        .filter(
+            PublishedReview.game_id.in_(sources),
+            PublishedReview.status == "approved",
+            PublishedReview.publish_allowed.is_(True),
+            TrackCPostGameJob.status == "completed",
+            ~select(AgentDecision.id)
+            .where(AgentDecision.game_id == PublishedReview.game_id, AgentDecision.provider == "fake")
+            .exists(),
+        )
+        if (metadata or {}).get("learning_status") == "completed"
+        and not metadata.get("learning_block_reason")
+        and not metadata.get("trace_gaps")
+    }
 
 
 def _to_iso(value: Any) -> str | None:

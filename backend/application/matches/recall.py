@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.db.models import AgentDecision
-from backend.db.models import PublishedReview
 from backend.db.models import StrategyKnowledgeDoc
-from backend.db.models import TrackCPostGameJob
 from backend.domains.werewolf.lessons import advice_for
+from backend.infrastructure.persistence.knowledge import eligible_learning_sources
 
 
 def snapshot_advice(db: Session, match_id: str, roles: list[str], player_count: int) -> dict[str, dict[str, list[str]]]:
@@ -34,24 +31,7 @@ def snapshot_advice(db: Session, match_id: str, roles: list[str], player_count: 
     sources = {mid for doc in docs for mid in (doc.source_report_ids or []) if isinstance(mid, str)}
     if not sources:
         return {}
-    # Reports may exist before the analysis job finishes. Missing jobs are
-    # unverified sources, as are failed attempts or completed but blocked jobs.
-    approved = {
-        mid
-        for mid, metadata in db.query(PublishedReview.game_id, TrackCPostGameJob.extra_metadata)
-        .join(TrackCPostGameJob, TrackCPostGameJob.game_id == PublishedReview.game_id)
-        .filter(
-            PublishedReview.game_id.in_(sources),
-            PublishedReview.status == "approved",
-            PublishedReview.publish_allowed.is_(True),
-            TrackCPostGameJob.status == "completed",
-            # Historical simulations may carry a completed learning flag.
-            ~select(AgentDecision.id)
-            .where(AgentDecision.game_id == PublishedReview.game_id, AgentDecision.provider == "fake")
-            .exists(),
-        )
-        if (metadata or {}).get("learning_status") == "completed"
-    }
+    approved = eligible_learning_sources(db, sources)
     result = {}
     for doc in docs:
         ids = set(doc.source_report_ids or [])

@@ -28,11 +28,13 @@ from backend.infrastructure.persistence.strategy import run_dream_job
 
 
 def run_evolution_cycle(report_ids: list[str] | None = None, *, seeds: list[int] | None = None) -> dict[str, Any]:
-    init_db()
-    dream = run_dream_job(report_ids, from_version="v1")
+    from backend.eval.evolution import PatchOperation
     from backend.eval.evolution import TournamentRunner
     from backend.eval.evolution import VersionManager
 
+    seeds = TournamentRunner.validate_seeds(seeds)
+    init_db()
+    dream = run_dream_job(report_ids, from_version="v1")
     manager = VersionManager()
     runner = TournamentRunner()
     patch_results: list[dict[str, Any]] = []
@@ -49,31 +51,31 @@ def run_evolution_cycle(report_ids: list[str] | None = None, *, seeds: list[int]
                 source_report_ids=list(patch_payload.get("source_report_ids", [])),
                 source_knowledge_doc_ids=list(patch_payload.get("source_knowledge_doc_ids", [])),
                 source_evidence_ids=list(patch_payload.get("source_evidence_ids", [])),
-                operations=[],
+                operations=[PatchOperation(**op) for op in patch_payload.get("operations", [])],
                 expected_effects=list(patch_payload.get("expected_effects", [])),
                 safety_checks=dict(patch_payload.get("safety_checks", {})),
                 status=patch_payload.get("status", "validated"),
             )
-            # Use DB payload for operations in persistence; VersionManager only needs new values.
-            patch.operations = []
-            for item in patch_payload.get("operations", []):
-                from backend.eval.evolution import PatchOperation
-
-                patch.operations.append(PatchOperation(**item))
             candidate_version = manager.create_candidate(patch)
             candidate_card = candidate_version.card
             tournament = runner.run_ab_tournament(
                 baseline_version=patch.from_version,
                 candidate_version=candidate_version.version,
                 target_role=patch.target_role,
-                seeds=seeds or list(range(1, 21)),
+                seeds=seeds,
+                candidate_patch_ops=patch.operations,
             )
-            if tournament.decision.get("accepted"):
+            patch_status = tournament.status
+            if patch_status == "promoted":
                 final_version = manager.promote(candidate_version.version)
-                patch_status = "promoted"
-            else:
+            elif patch_status == "rolled_back":
                 final_version = manager.rollback(candidate_version.version)
-                patch_status = "rolled_back"
+            else:
+                final_version = candidate_version
+            saved_patch = db.get(StrategyPatch, patch.patch_id)
+            if saved_patch is None:
+                raise RuntimeError("Candidate patch was not persisted")
+            saved_patch.status = patch_status
             baseline_version = _ensure_agent_version(
                 db,
                 patch.from_version,
@@ -112,7 +114,7 @@ def run_evolution_cycle(report_ids: list[str] | None = None, *, seeds: list[int]
                         - float(tournament.comparison.get("baseline_wins", 0)) / max(len(tournament.seeds), 1)
                     ),
                     accepted=bool(tournament.decision.get("accepted")),
-                    change_log=json.dumps(patch_payload, ensure_ascii=False),
+                    change_log=json.dumps({**patch_payload, "status": patch_status}, ensure_ascii=False),
                     finished_at=_now(),
                 )
             )
@@ -142,7 +144,9 @@ def run_evolution_cycle(report_ids: list[str] | None = None, *, seeds: list[int]
                 "info_leak_count": item["tournament"]["comparison"].get("info_leak_count"),
                 "invalid_action_rate": item["tournament"]["comparison"].get("invalid_action_rate"),
                 "fallback_count": item["tournament"]["comparison"].get("candidate_fallback_count"),
-                "decision": "promote" if item["tournament"]["decision"].get("accepted") else "rollback",
+                "decision": {"promoted": "promote", "rolled_back": "rollback"}.get(
+                    item["tournament"]["status"], "needs_more_trials"
+                ),
             }
             for item in patch_results
         ]
@@ -156,6 +160,9 @@ def run_evolution_cycle(report_ids: list[str] | None = None, *, seeds: list[int]
                     "validated_patches": len(dream.get("candidate_patches", [])),
                     "promoted": sum(1 for item in patch_results if item["patch"]["status"] == "promoted"),
                     "rolled_back": sum(1 for item in patch_results if item["patch"]["status"] == "rolled_back"),
+                    "needs_more_trials": sum(
+                        1 for item in patch_results if item["patch"]["status"] == "needs_more_trials"
+                    ),
                     "acceptance_pass_rate": acceptance_audit.get("overall_success_rate", 0.0),
                     "acceptance_passed": acceptance_audit.get("passed", False),
                 },

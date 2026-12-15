@@ -3,6 +3,9 @@ from __future__ import annotations
 import os
 import random
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import as_completed
+from contextlib import ExitStack
 from copy import deepcopy
 from typing import Any
 
@@ -20,6 +23,7 @@ from backend.domains.werewolf.capabilities import build_tool_gateway
 from backend.domains.werewolf.planner import LLMActionPlanner
 from backend.engine.models import Player
 from backend.llm import create_client
+from backend.llm.deepseek import provider_concurrency_limit
 
 StageResult = Callable[[DecisionRequest, HarnessResult, ActorMemoryState], None]
 
@@ -36,6 +40,7 @@ class RoutingHarnessRuntime:
         deadline_ms: int,
         memory: ActorMemoryService,
         event_repository: SqlHarnessEventRepository,
+        endpoints: dict[str, str] | None = None,
         stage_result: StageResult | None = None,
     ) -> None:
         self.harnesses = harnesses
@@ -44,7 +49,32 @@ class RoutingHarnessRuntime:
         self.deadline_ms = deadline_ms
         self.memory = memory
         self.event_repository = event_repository
+        self.endpoints = endpoints or {}
         self.stage_result = stage_result
+
+    def run_batch(
+        self, requests: list[DecisionRequest], on_progress: Callable[[], None] | None = None
+    ) -> dict[str, HarnessResult]:
+        """Schedule only frozen, unreplayed requests. Start the budget when a slot opens."""
+        results = {}
+        with ExitStack() as stack:
+            pools = {}
+            pending = {}
+            for request in requests:
+                endpoint = self.endpoints.get(request.actor.actor_id, "")
+                if endpoint not in pools:
+                    limit = provider_concurrency_limit(endpoint) or len(requests)
+                    pools[endpoint] = stack.enter_context(ThreadPoolExecutor(max_workers=min(limit, len(requests))))
+                pending[pools[endpoint].submit(self.run, request)] = request.request_id
+            try:
+                for future in as_completed(pending):
+                    results[pending[future]] = future.result()
+                    if on_progress:
+                        on_progress()
+            finally:
+                for future in pending:
+                    future.cancel()
+        return results
 
     def run(self, request: DecisionRequest) -> HarnessResult:
         try:
@@ -71,6 +101,7 @@ def build_harness_runtime(
     pool = _model_pool(config)
     rng = random.Random(int(config.get("seed", 7)))
     harnesses: dict[str, AgentHarness] = {}
+    endpoints: dict[str, str] = {}
     profiles: dict[str, dict[str, Any]] = {}
     definition_ids: dict[str, str] = {}
     skills = build_skill_registry()
@@ -99,6 +130,7 @@ def build_harness_runtime(
                 f"LLM provider {getattr(client, 'provider', '') or player_config.get('provider') or 'default'} "
                 "is unavailable; configure credentials before starting a match"
             )
+        endpoints[player.id] = str(getattr(client, "base_url", "") or "").rstrip("/")
         player.is_ai = True
         player.agent_type = "harness"
         player.model_name = str(getattr(client, "model", ""))
@@ -137,6 +169,7 @@ def build_harness_runtime(
         profiles,
         definition_ids,
         deadline_ms=max(100, deadline_ms),
+        endpoints=endpoints,
         memory=ActorMemoryService(SqlActorMemoryRepository()),
         event_repository=SqlHarnessEventRepository(),
         stage_result=stage_result,

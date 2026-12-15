@@ -66,3 +66,29 @@ def test_bigmodel_factory_retries_transient_failures_by_default(monkeypatch) -> 
 
     assert client.max_retries == 2
     client.close()
+
+
+def test_exercise_speeches_vary_by_seat_and_day_without_disclosing_private_inputs():
+    import json
+
+    from backend.llm.fake import FakeLLMClient
+
+    client = FakeLLMClient()
+
+    def utterance(seat, day):
+        payload = {
+            "decision_context": {
+                "identity": {"seat": seat, "role": "Werewolf", "actor_id": "private-id"},
+                "situation": {"day": day},
+                "confirmed_private_facts": ["不能公开"],
+            },
+            "action_options": [{"option_id": "talk", "response_schema": {"properties": {"speech": {}}}}],
+        }
+        result = client.complete([{"content": "AIWEREWOLF_HARNESS_DECISION\n" + json.dumps(payload)}])
+        body = json.loads(result["choices"][0]["message"]["content"])
+        return body["response"]["speech"]
+
+    speech = utterance(1, 1)
+    assert speech == utterance(1, 1)
+    assert len({speech, utterance(2, 1), utterance(1, 2)}) == 3
+    assert all(word not in speech for word in ("private-id", "不能公开", "Werewolf", "player"))

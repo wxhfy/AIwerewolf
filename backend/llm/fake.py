@@ -92,8 +92,26 @@ class FakeLLMClient:
         response: dict[str, Any] = {}
         schema = option.get("response_schema") or {}
         if "speech" in (schema.get("properties") or {}):
-            actor = payload.get("actor") or {}
-            response["speech"] = f"{actor.get('actor_id', 'player')} speaks from the visible evidence."
+            # Exercise dialogue is deterministic. Never quote the prompt or a private fact.
+            context = payload.get("decision_context") or {}
+            seat = (context.get("identity") or {}).get("seat") or 1
+            day = (context.get("situation") or {}).get("day") or 1
+            lines = (
+                "我想先听听大家最怀疑谁，理由比名字要紧。",
+                "先别急着跟票。谁愿意说说自己最拿不准的地方？",
+                "如果只能问一个人一句话，你会问谁？",
+                "我会记下大家现在的判断，投票时再对一遍。",
+                "我想听听不同的意见，尤其是还没站队的人。",
+                "谁要是改了主意，记得告诉大家是哪句话打动了你。",
+                "我更关心谁在替谁说话，先听完这一轮。",
+                "别只看谁说得多，也想想谁一直在避开问题。",
+                "我先不定人。报了身份的，能不能把前后顺序再讲一遍？",
+                "有一件事我想弄清楚，大家愿意把警徽交给谁？",
+                "我想听一个能让你改变判断的理由。",
+                "等这一轮说完，我会把相互矛盾的话挑出来。",
+            )
+            index = (seat - 1 + 5 * (day - 1)) if type(seat) is int and type(day) is int else 0
+            response["speech"] = lines[index % len(lines)]
         content = json.dumps(
             {
                 "option_id": option["option_id"],

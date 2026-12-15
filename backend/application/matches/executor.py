@@ -291,6 +291,8 @@ class MatchExecutor:
             lease_seconds=self.lease_seconds,
             turn_seconds=game.decision_runtime.deadline_ms / 1000,
         ) as progress:
+            # A sealed vote can span several provider slots with no public event in between.
+            game.on_decision_progress = progress
             state = game.play()
         if history or len(state.events) < len(prefix):
             raise RuntimeError("Recovered match does not cover all persisted actions")

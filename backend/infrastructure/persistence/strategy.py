@@ -21,10 +21,14 @@ from backend.infrastructure.persistence.common import _clean
 from backend.infrastructure.persistence.history import get_review_reports
 from backend.infrastructure.persistence.knowledge import _knowledge_row_to_dict
 from backend.infrastructure.persistence.knowledge import _upsert_strategy_knowledge_rows
+from backend.infrastructure.persistence.knowledge import eligible_learning_sources
 
 
 def extract_strategy_knowledge_from_game(game_id: str) -> list[dict[str, Any]]:
     init_db()
+    with SessionLocal() as db:
+        if game_id not in eligible_learning_sources(db, {game_id}):
+            return []
     payload = get_review_reports(game_id)
     if not payload or payload.get("status") != "approved":
         return []
@@ -213,9 +217,10 @@ def run_dream_job(report_ids: list[str] | None = None, *, from_version: str = "v
         if report_ids:
             query = query.filter(PublishedReview.id.in_(report_ids) | PublishedReview.game_id.in_(report_ids))
         rows = query.order_by(PublishedReview.published_at.desc(), PublishedReview.created_at.desc()).limit(30).all()
+        eligible = eligible_learning_sources(db, {row.game_id for row in rows})
         reports = []
         for row in rows:
-            if not row.report_json:
+            if row.game_id not in eligible or not row.report_json:
                 continue
             report = reconstruct_review_report(row.report_json)
             report.metadata["validation_result"] = row.validation_result or {

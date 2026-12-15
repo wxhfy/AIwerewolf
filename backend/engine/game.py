@@ -213,6 +213,7 @@ class WerewolfGame:
         self.on_decision_persist = on_decision_persist
         self.on_decisions_flush = on_decisions_flush
         self.replay_audits: dict[str, list[DecisionAudit]] = {}
+        self.on_decision_progress: Callable[[], None] | None = None
         self.decision_replayer = decision_replayer
         self.on_post_game = on_post_game
 
@@ -1582,8 +1583,6 @@ class WerewolfGame:
         return decisions[0] if decisions else None
 
     def _batch_ask_harness(self, players: list[Player], request: str) -> list[Any]:
-        import concurrent.futures as _futures
-
         runtime = self.decision_runtime
         if runtime is None:
             raise RuntimeError("Decision runtime is not attached")
@@ -1603,22 +1602,28 @@ class WerewolfGame:
             )
             prepared.append((player, view, decision_request))
 
-        results_by_index: dict[int, Any] = {}
         replayed_by_index: dict[int, Decision] = {}
         missing = []
-        if self.decision_replayer is not None:
-            for index, (player, _view, decision_request) in enumerate(prepared):
-                replayed = self.decision_replayer(decision_request.request_id, player, request)
-                if replayed is not None:
-                    replayed_by_index[index] = replayed[0]
-                else:
-                    missing.append((index, decision_request))
+        for index, (player, _view, decision_request) in enumerate(prepared):
+            replayed = (
+                self.decision_replayer(decision_request.request_id, player, request) if self.decision_replayer else None
+            )
+            if replayed is not None:
+                replayed_by_index[index] = replayed[0]
+            else:
+                missing.append(decision_request)
+
+        # Scheduling may stagger model calls, but no response changes another voter's view.
+        run_batch = getattr(runtime, "run_batch", None)
+        if run_batch is not None:
+            results = run_batch(missing, self.on_decision_progress)
         else:
-            missing = [(index, decision_request) for index, (_, _, decision_request) in enumerate(prepared)]
-        with _futures.ThreadPoolExecutor(max_workers=max(1, len(prepared))) as pool:
-            futures = {pool.submit(runtime.run, decision_request): index for index, decision_request in missing}
-            for future in _futures.as_completed(futures):
-                results_by_index[futures[future]] = future.result()
+            # Custom runtimes that only expose run() still receive the frozen requests.
+            results = {}
+            for item in missing:
+                results[item.request_id] = runtime.run(item)
+                if self.on_decision_progress:
+                    self.on_decision_progress()
 
         decisions: list[Any] = []
         for index, (player, view, decision_request) in enumerate(prepared):
@@ -1626,7 +1631,9 @@ class WerewolfGame:
                 decision = replayed_by_index[index]
                 self.state.decision_records.extend(self.replay_audits.pop(decision_request.request_id))
             else:
-                mapped = self.decision_adapter.to_engine_decisions(player, decision_request, results_by_index[index])
+                mapped = self.decision_adapter.to_engine_decisions(
+                    player, decision_request, results[decision_request.request_id]
+                )
                 if len(mapped) != 1:
                     raise RuntimeError(f"Batch harness request {request} returned {len(mapped)} engine decisions")
                 decision = mapped[0]

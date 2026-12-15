@@ -200,7 +200,9 @@ class MatchJobRepository:
         def renew():
             while not stop.wait(interval):
                 idle = monotonic() - last_progress
-                if idle < interval or idle > turn_seconds:
+                # A sealed ballot can keep reporting progress without writing any
+                # snapshots. Renew on the timer even while seats finish rapidly.
+                if idle > turn_seconds:
                     continue
                 try:
                     self.heartbeat(job.id, worker_id, lease_seconds=lease_seconds, attempt=job.attempts)

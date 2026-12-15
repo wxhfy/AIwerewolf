@@ -34,3 +34,24 @@ def test_awards_merge_by_player_id_only():
     html = renderer._build_mvp([first, second])
     assert html.count("陈小玉") == 1 and "全局" in html and "胜方" in html
     assert renderer._build_mvp([first, {**second, "player_id": "4"}]).count("陈小玉") == 2
+
+
+def test_scoreboard_separates_rank_from_confirmed_seat_even_for_identical_names():
+    people = [
+        {"id": "human", "name": "同名", "seat": 4, "is_ai": False},
+        {"id": "ai", "name": "同名", "seat": 1, "is_ai": True},
+        {"id": "legacy", "name": "旧局"},
+    ]
+    scores = [
+        {"rank": 1, "player_id": "human", "player_name": "同名", "adjusted_final_score": 88},
+        {"rank": 2, "player_id": "ai", "player_name": "同名", "adjusted_final_score": 41},
+        {"rank": 3, "player_id": "legacy", "player_name": "旧局"},
+    ]
+    doc = PublishedReviewDocument(
+        "r", "g", "approved", "moderator", "now", None, {"players": people}, {"scoreboard": scores}, "", [], [], {}
+    )
+    html = HTMLReviewRenderer().render(doc)
+    first, second, legacy = html.split('class="sb-row"')[1:]
+    assert "4 号" in first and "AI4" not in first
+    assert "AI1" in second and "41.0" in second and "02" in second
+    assert "sb-seat" not in legacy

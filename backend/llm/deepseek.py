@@ -110,7 +110,7 @@ def _should_retry(status_code: int, exc: Exception | None = None) -> bool:
     return False
 
 
-def _default_concurrency_limit(base_url: str) -> int:
+def provider_concurrency_limit(base_url: str) -> int:
     """Return a conservative default concurrency limit for a provider URL."""
     raw = os.getenv("LLM_MAX_CONCURRENT_REQUESTS", "").strip()
     if raw:
@@ -265,7 +265,7 @@ class DeepSeekClient:
     @contextmanager
     def _request_slot(self, wait: float | None = None) -> Iterator[None]:
         """Bound concurrent requests per provider to avoid upstream 5xx storms."""
-        limit = _default_concurrency_limit(self.base_url)
+        limit = provider_concurrency_limit(self.base_url)
         semaphore = _semaphore_for(self.base_url, limit)
         if semaphore is None:
             yield

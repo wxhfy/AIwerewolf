@@ -54,7 +54,12 @@ class HTMLReviewRenderer:
         score_max = max([float(e.get("adjusted_final_score", 0)) for e in scoreboard] + [1.0])
 
         # ---- build sections ----
-        scoreboard_html = self._build_scoreboard(scoreboard, score_max)
+        seat_labels = {}
+        for player in document.replay_bundle.get("players", []):
+            seat = player.get("seat")
+            if type(seat) is int and seat > 0 and isinstance(player.get("is_ai"), bool):
+                seat_labels[player["id"]] = f"AI{seat}" if player["is_ai"] else f"{seat} 号"
+        scoreboard_html = self._build_scoreboard(scoreboard, score_max, seat_labels)
         mvp_html = self._build_mvp(mvp_results)
         player_reviews_html = self._build_player_reviews(player_reviews, score_max)
         turning_html = self._build_turning_points(turning_points)
@@ -124,11 +129,13 @@ class HTMLReviewRenderer:
 <div class="mvp-grid">{"".join(cards)}</div>
 </section>"""
 
-    def _build_scoreboard(self, scoreboard, score_max):
+    def _build_scoreboard(self, scoreboard, score_max, seat_labels):
         rows = []
         for e in scoreboard:
             rank = int(e.get("rank", 0))
-            medal = f"{rank:02d}"
+            medal = f"#{rank:02d}"
+            label = seat_labels.get(e.get("player_id"))
+            seat_html = f'<span class="sb-seat">{label}</span> ' if label else ""
             name = escape(str(e.get("player_name", "")))
             role = _label(e.get("role", ""))
             align = escape(str(e.get("alignment", "")))
@@ -138,7 +145,7 @@ class HTMLReviewRenderer:
             rows.append(f"""<div class="sb-row">
   <span class="sb-medal">{medal}</span>
   <div class="sb-info">
-    <span class="sb-name">{name}</span>
+    {seat_html}<span class="sb-name">{name}</span>
     <span class="sb-meta">{role} · <span class="{side_cls}">{_label(align)}</span></span>
   </div>
   <div class="sb-bar-track"><div class="sb-bar" style="width:{pct:.0f}%"></div></div>

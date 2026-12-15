@@ -119,14 +119,21 @@ def eval_role_scores(role: Optional[str] = None):
 
 @router.post("/api/evolution/cycle")
 def run_evolution_cycle(payload: Optional[Dict[str, Any]] = None):
+    from backend.eval.evolution import TournamentRunner
     from backend.infrastructure.persistence.evolution import run_evolution_cycle
 
     body = payload or {}
     report_ids = body.get("report_ids")
     seeds = body.get("seeds")
+    if seeds is not None and not isinstance(seeds, list):
+        raise HTTPException(status_code=422, detail="seeds must be an array of integers")
+    try:
+        seeds = TournamentRunner.validate_seeds(seeds)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     return run_evolution_cycle(
         report_ids=list(report_ids) if isinstance(report_ids, list) else None,
-        seeds=[int(item) for item in seeds] if isinstance(seeds, list) else None,
+        seeds=seeds,
     )
 
 
