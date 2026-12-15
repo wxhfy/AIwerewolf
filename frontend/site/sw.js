@@ -49,11 +49,11 @@ self.addEventListener("install", (event) => {
             continue;
           }
           try {
-            await cache.add(new Request(url, { integrity, cache: "force-cache" }));
+            await cache.add(new Request(url, { integrity, priority: "low", cache: "force-cache" }));
           } catch {
             // Avoid retrying in the same network burst on small local servers.
             await new Promise((resolve) => setTimeout(resolve, 250));
-            await cache.add(new Request(url, { integrity, cache: "reload" }));
+            await cache.add(new Request(url, { integrity, priority: "low", cache: "reload" }));
           }
           report();
         }

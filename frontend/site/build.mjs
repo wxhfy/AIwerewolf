@@ -1,3 +1,4 @@
+import { prepareArt } from "./art.mjs";
 import { build, transform } from "esbuild";
 import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -34,6 +35,7 @@ cpSync("../public/moon", "dist/moon", {
     },
 });
 
+const art = await prepareArt();
 const read = (path) => readFileSync(path, "utf8");
 let html = read("index.html");
 for (const loader of ["css", "js"]) {
@@ -88,7 +90,7 @@ const reset = await postcss([tailwind({ content: [{ raw: "<body/>", extension: "
     "@tailwind base;",
     { from: undefined },
 );
-writeFileSync("dist/game.css", reset.css + "\n" + read("dist/game.css").replaceAll("/moon/", "./moon/"));
+writeFileSync("dist/game.css", reset.css + "\n" + read("dist/game.css").replaceAll("/moon/", "./moon/") + "\n" + art);
 const files = readdirSync("dist", { recursive: true })
     .filter((f) => statSync("dist/" + f).isFile())
     .sort();

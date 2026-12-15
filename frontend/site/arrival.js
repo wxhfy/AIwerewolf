@@ -103,6 +103,11 @@
     }
   };
   const deadline = setTimeout(window.arrival.failed, 45000);
+  const title = new Image();
+  title.src = "./moon/title.webp";
+  title.decode().then(() => {
+    document.documentElement.style.setProperty("--village-title", 'url("./moon/title.webp")');
+  }).catch(() => {}); // The inline title remains legible offline.
   window.villageStyle = new Promise(resolve => {
     const sheet = document.createElement("link");
     sheet.rel = "stylesheet";
