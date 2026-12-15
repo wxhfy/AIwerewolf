@@ -75,7 +75,7 @@ async function play(width, height, role) {
             const panel = page.locator(".commandPanel");
             await page.waitForFunction(() =>
                 document.querySelector(
-                    ".issue, .seat.legal:enabled, .controls .skip:enabled, .talkForm input:enabled, .actionBtns :enabled, .chapters",
+                    ".issue, .seat.legal:enabled, .controls .skip:enabled, .talkForm input:enabled, .actionBtns :enabled, .hearingPass:enabled, .chapters",
                 ),
             );
             assert.equal(await page.locator(".issue").count(), 0);
@@ -89,6 +89,8 @@ async function play(width, height, role) {
                 await page.locator(".sceneChange[open]").waitFor({ state: "hidden" });
                 await panel.locator("#talk:enabled").fill("我怀疑 3 号，想听听他的判断。");
                 await panel.locator(".talkForm button").click();
+            } else if (await panel.locator(".hearingPass:enabled").count()) {
+                await press("不接话，直接投票");
             } else if (await page.locator(".seat.legal").count()) {
                 await page.locator(".seat.legal").first().click();
                 await panel.locator(".goldBtn:enabled").first().click();
