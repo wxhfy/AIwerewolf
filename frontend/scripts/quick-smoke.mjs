@@ -63,23 +63,31 @@ async function play(width, height, role) {
             return images.map((img) => img.currentSrc);
         });
         assert.equal(new Set(portraits).size, portraits.length, "每席应使用不同的本地小像");
+        // Keep speech acknowledgement slower than a render. The previous input is
+        // still mounted but disabled until the confirmed snapshot arrives.
+        if (role) {
+            await page.route("**/api/v1/tables/*/moves", async (route) => {
+                if (route.request().postData()?.includes('"talk"')) await page.waitForTimeout(250);
+                await route.continue();
+            });
+        }
         for (let i = 0; i < 130; i++) {
             const panel = page.locator(".commandPanel");
             await page.waitForFunction(() =>
                 document.querySelector(
-                    ".issue, .seat.legal:enabled, .controls .skip:enabled, .talkForm input, .actionBtns :enabled, .chapters",
+                    ".issue, .seat.legal:enabled, .controls .skip:enabled, .talkForm input:enabled, .actionBtns :enabled, .chapters",
                 ),
             );
             assert.equal(await page.locator(".issue").count(), 0);
             await assertFit();
             if (await button("回看本局").count()) break;
             assert.equal(await page.locator(".chapters").count(), 0, "结算前不展示未来的章节");
-            const skip = panel.locator(".skip");
+            const skip = panel.locator(".skip:enabled");
             if (await skip.count()) {
                 await skip.click();
-            } else if (await panel.locator("#talk").count()) {
+            } else if (await panel.locator("#talk:enabled").count()) {
                 await page.locator(".sceneChange[open]").waitFor({ state: "hidden" });
-                await panel.locator("#talk").fill("我怀疑 3 号，想听听他的判断。");
+                await panel.locator("#talk:enabled").fill("我怀疑 3 号，想听听他的判断。");
                 await panel.locator(".talkForm button").click();
             } else if (await page.locator(".seat.legal").count()) {
                 await page.locator(".seat.legal").first().click();
@@ -87,7 +95,6 @@ async function play(width, height, role) {
             } else {
                 await panel.locator(".actionBtns button:enabled").last().click();
             }
-            await page.waitForTimeout(60);
         }
         await button("回看本局").waitFor();
         // 从这盘的公开发言取一条真实的点名记录，不能把 12 号算作 2 号。
