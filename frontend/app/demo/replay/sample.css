@@ -49,3 +49,17 @@
     display: none;
   }
 }
+
+.excerptScore {
+  display: block;
+  margin-top: 4px;
+  white-space: nowrap;
+  font: 600 clamp(11px, 1.05vw, 16px) / 1.4 var(--serif);
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+@media (min-width: 370px) and (max-width: 720px) {
+  .excerptScore {
+    font-size: 12px;
+  }
+}

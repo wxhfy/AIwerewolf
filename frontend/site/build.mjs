@@ -118,3 +118,9 @@ writeFileSync(
     "const VERSION=" + JSON.stringify(version) + ", FILES=" + JSON.stringify(integrity) + ";\n" + worker,
 );
 console.log("Pages", version, files.length, "assets");
+
+// Publish the optional film outside FILES. Let the host serve byte ranges
+// and keep the game cache version independent of edits to the recording.
+mkdirSync("dist/demo");
+cpSync("demo/index.html", "dist/demo/index.html");
+cpSync("../../docs/assets/moon-village.mp4", "dist/demo/moon-village.mp4");

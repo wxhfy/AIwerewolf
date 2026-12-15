@@ -15,6 +15,18 @@ try {
     });
     const page = await context.newPage();
     await page.addInitScript(() => {
+        // Deliver the last progress event after controllerchange, as on a busy main thread.
+        const sw = navigator.serviceWorker;
+        sw.addEventListener("message", function deferLast(event) {
+            if (event.data?.type !== "moon-cache" || event.data.saved !== event.data.total) return;
+            sw.removeEventListener("message", deferLast, true);
+            event.stopImmediatePropagation();
+            const dispatch = () => sw.dispatchEvent(new MessageEvent("message", {
+                data: event.data, source: event.source,
+            }));
+            if (sw.controller) dispatch();
+            else sw.addEventListener("controllerchange", dispatch, { once: true });
+        }, true);
         window.saved = [];
         new MutationObserver(() => {
             const progress = document.documentElement?.dataset.offlineProgress;
@@ -26,7 +38,12 @@ try {
     for (const path of ["engine.bin", "python_stdlib.zip", "decoder.wasm"]) {
         assert.equal(counts.get(path), 1, path + " should not be downloaded twice");
     }
+    await page.waitForFunction(() => {
+        const [saved, total] = (document.documentElement.dataset.offlineProgress || "").split("/");
+        return total && saved === total;
+    }, null, { timeout: 5000 });
     const saved = await page.evaluate(() => window.saved);
+    console.log("缓存进度", saved[0], saved.at(-1));
     await context.setOffline(true);
     await page.reload();
     await page.getByRole("link", { name: "七人选段" }).click();
@@ -40,6 +57,7 @@ try {
         const name = (await caches.keys()).find((key) => key.startsWith("moon-pages:"));
         return (await (await caches.open(name)).keys()).map((request) => request.url);
     });
+    assert.equal(assets.some((url) => url.includes("/demo/") || url.endsWith(".mp4")), false);
     assert.equal(new Set(portraits).size, 7);
     assert.deepEqual(assets.filter((src) => src.includes("/moon/cast/")).sort(), portraits.sort());
     await page.getByRole("link", { name: "回村" }).click();

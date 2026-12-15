@@ -160,7 +160,9 @@ try {
     await doc.locator(".report").waitFor({ timeout: 60000 });
     assert.equal(await doc.locator(".sb-row").count(), 7);
     assert.equal(await doc.locator(".pc-name").count(), 7);
-    const reportScore = doc.locator(".sb-row").filter({ hasText: ai1.name }).locator(".sb-score");
+    const reportRow = doc.locator(".sb-row").filter({ hasText: /\bAI1\b/ });
+    assert.equal(await reportRow.locator(".sb-name").innerText(), ai1.name);
+    const reportScore = reportRow.locator(".sb-score");
     assert.equal(await reportScore.innerText(), firstScore);
     const audit = await (await ctx.request.get("/api/v1/matches/" + match + "/analysis")).json();
     assert.equal(audit.job.status, "completed");

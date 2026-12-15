@@ -1,8 +1,64 @@
-.atTable {
-  --paper: linear-gradient(#fffdf4aa, #fffdf4aa), url("/moon/paper.webp");
+.moonApp.atTable {
+  --paper: #efe5ce url("/moon/paper.webp");
+  --stamp: #9e3021;
+  --detail: #43554b;
+  --accent: #24504b;
+  --rule: #253d345c;
+  --track: #1a372833;
+  --glaze: radial-gradient(ellipse at 75% 12%, #fff5d84d, transparent 60%);
+  background: var(--glaze), var(--paper);
+  min-height: 100dvh;
   --red: #9e3021;
   --ink: #1c342f;
   --line: #293d3433;
+}
+/* The visible chapter owns the palette, including when seeking backwards.
+   Keep the rules and identity cards on their own sheet of paper. */
+.atTable:has(> .byNight) {
+  color-scheme: dark;
+  --ink: #f2e7cd;
+  --muted: #b7c8c1;
+  --red: #f0c383;
+  --line: #b6c9bc42;
+  --rule: #c7d7c380;
+  --track: #acc6bb54;
+  --detail: #c4d3ca;
+  --accent: #99d3c8;
+  --glaze: radial-gradient(ellipse at 58% 15%, #30535a88, transparent 64%);
+  background-color: #0c242b;
+  background-blend-mode: normal, multiply;
+}
+.atTable:has(> .byNight) :is(.identity, .moonDialog) {
+  color-scheme: light;
+  --ink: #1c342f;
+  --red: #9e3021;
+  --line: #293d3433;
+  color: var(--ink);
+}
+.atTable:has(> .byNight) .seat.red {
+  --red: #ffa088;
+}
+.atTable .navBack {
+  text-shadow: none;
+}
+.byNight .panorama {
+  background-color: #0b2229;
+}
+.byNight .mistRibbon {
+  opacity: 0.18;
+}
+.byNight .seat:not(.gone, .acting, .selected, :hover) .face {
+  filter: saturate(0.78) brightness(0.94);
+}
+.atTable .byNight .goldBtn,
+.byNight .controls .roundControl {
+  background: var(--red);
+  border-color: var(--red);
+  color: #132c2c;
+}
+.byNight .controls .roundControl:hover {
+  color: #132c2c;
+  background: #f7d8a9;
 }
 .atTable .valley {
   display: none;
@@ -24,7 +80,7 @@
 }
 .playLayout {
   padding: clamp(20px, 3.6vh, 42px) 0;
-  --tone: #25483d;
+  --tone: var(--accent);
 }
 .playGrid {
   display: grid;
@@ -85,7 +141,6 @@
   inset: 0;
   z-index: -1;
   background: url("/moon/dawn.webp") center center/100% 100% no-repeat;
-  transition: opacity 0.6s;
 }
 .landscape::before {
   content: "";
@@ -93,14 +148,22 @@
   inset: 0;
   background: url("/moon/nocturne.webp") center/100% 100% no-repeat;
   opacity: 0;
-  transition: opacity 1.1s;
 }
 .byNight .landscape::before {
   opacity: 1;
 }
+.panorama:has(.speechText) .landscape::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #efe7d170, #efe7d1ed 51%, transparent 69%);
+}
+.byNight .panorama:has(.speechText) .landscape::after {
+  background: linear-gradient(90deg, #0b222952, #0b2229ed 51%, transparent 69%);
+}
 .announcement {
   padding: 1.5% 0 2.8% 6%;
-  width: 57%;
+  width: 54%;
   max-height: 100%;
   overflow: auto;
   scrollbar-width: thin;
@@ -156,7 +219,7 @@
   grid-template-columns: repeat(var(--seats), minmax(0, 1fr));
   margin: 0 -0.48%;
 }
-.moonApp .seat {
+.moonApp .seats .seat {
   opacity: 1;
   position: relative;
   display: flex;
@@ -229,7 +292,7 @@
 }
 .seatCaption small {
   font-size: 13px;
-  color: #58665e;
+  color: var(--muted);
   min-height: 1.25em;
 }
 .seat.red small,
@@ -251,7 +314,7 @@
   letter-spacing: 0.12em;
 }
 .seatVotes {
-  background: var(--red);
+  background: var(--stamp);
   animation: notice 0.25s ease-out;
 }
 .seat.legal {
@@ -346,7 +409,7 @@
   width: 44px;
   height: 44px;
   color: #fff3db;
-  background: var(--red);
+  background: var(--stamp);
 }
 .controls .roundControl:hover {
   color: white;
@@ -362,7 +425,7 @@
 .progress {
   flex: 1;
   height: 2px;
-  background: #1a372833;
+  background: var(--track);
 }
 .progress i {
   display: block;
@@ -411,14 +474,14 @@
   color: var(--muted);
 }
 .talkForm input {
-  background: #f5edd4ab;
+  background: #dbc38922;
   font-size: 16px;
-  border-bottom: 1px solid #24392e80;
+  border-bottom: 1px solid var(--rule);
   min-width: 0;
   padding: 10px 14px;
 }
 .talkForm input::placeholder {
-  color: #596459;
+  color: var(--muted);
 }
 .journal {
   display: flex;
@@ -451,7 +514,7 @@
   overflow-y: auto;
   padding: 4px 8px 16px 0;
   scrollbar-width: thin;
-  scrollbar-color: #65573c5c transparent;
+  scrollbar-color: var(--rule) transparent;
 }
 .line {
   margin-top: 14px;
@@ -466,7 +529,7 @@
   margin-bottom: 5px;
 }
 .line small {
-  color: #465549;
+  color: var(--detail);
   display: block;
   font: 13px/1.55 sans-serif;
 }
@@ -477,7 +540,7 @@
 }
 .line.personal,
 .line.night {
-  color: #24504b;
+  color: var(--accent);
 }
 .line.death,
 .line.end,
@@ -625,11 +688,11 @@
 .atTable .lineBtn,
 .atTable .goldBtn {
   background: none;
-  border: 1px solid #253d345c;
+  border: 1px solid var(--rule);
 }
 .atTable .goldBtn {
-  background: var(--red);
-  border-color: var(--red);
+  background: var(--stamp);
+  border-color: var(--stamp);
 }
 .atTable .lineBtn:hover:not(:disabled),
 .atTable .goldBtn:hover:not(:disabled) {
@@ -676,7 +739,7 @@
 .line small,
 .line.speech p,
 .line.vote {
-  color: #43554b;
+  color: var(--detail);
 }
 .line.vote {
   border-bottom: 1px solid var(--line);
@@ -768,10 +831,10 @@
     content: "";
     position: absolute;
     inset: 0;
-    background: linear-gradient(90deg, #efe7d1 5%, #efe7d1eb 40%, transparent 75%);
+    background: linear-gradient(90deg, #efe7d1 5%, #efe7d1ed 56%, transparent 78%);
   }
   .byNight .landscape:after {
-    background: linear-gradient(90deg, #0b2229 5%, #0b2229e6 40%, transparent 76%);
+    background: linear-gradient(90deg, #0b2229 5%, #0b2229ed 56%, transparent 78%);
   }
   .announcement {
     padding: 20px 0 24px 5%;
@@ -818,7 +881,7 @@
     gap: 14px 9px;
     margin: 0;
   }
-  .moonApp .seat {
+  .moonApp .seats .seat {
     margin: 0;
     gap: 5px;
   }
@@ -992,7 +1055,7 @@
 }
 .paperNotes button[aria-pressed="true"] {
   color: var(--red);
-  background: url("/moon/circle.webp") center/100% 100% no-repeat;
+  box-shadow: inset 0 -2px currentColor;
 }
 .paperNotes small {
   width: 100%;
@@ -1033,10 +1096,10 @@
 }
 @media (max-width: 720px) {
   .panorama:has(.speechText) .landscape:after {
-    background: linear-gradient(90deg, #ede4cd 7%, #ede4cdf5 59%, transparent 91%);
+    background: linear-gradient(90deg, #ede4cd 7%, #ede4cdf5 63%, transparent 86%);
   }
   .byNight .panorama:has(.speechText) .landscape:after {
-    background: linear-gradient(90deg, #0c232b 7%, #0c232bea 59%, transparent 91%);
+    background: linear-gradient(90deg, #0c232b 7%, #0c232bf5 63%, transparent 86%);
   }
   .paperNotes select,
   .paperNotes button {

@@ -11,7 +11,7 @@
   padding: 0;
   margin: 0;
   border: 0;
-  --base: #ede5cf;
+  --base: #e7dcc1;
   --text: #142f2b;
   --light: #a03523;
   background: var(--base);
@@ -36,23 +36,40 @@
 }
 .sceneSky {
   background: url("/moon/sunrise.webp") 68% 46% / cover no-repeat;
-  animation: mountainReveal var(--duration) ease-out both;
+  transform-origin: 74% 40%;
+  animation: dawnLift var(--duration) ease-out both;
 }
 .dusk .sceneSky {
   background-image: url("/moon/nightfall.webp");
+  animation: moonApproach var(--duration) ease-out both;
+}
+.sceneSky::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(0deg, #ffc57877, #ffd78e22 62%, transparent);
+  animation: firstLight var(--duration) ease-out both;
+}
+.dusk .sceneSky::after {
+  background: radial-gradient(ellipse at 75% 43%, transparent 8%, #00121788 56%, #001217ec);
+  animation: nightClose var(--duration) ease-in both;
 }
 .sceneMist {
   inset: 15% -40% 0;
   background: url("/moon/river-mist.webp") 50% 70% / 100% 65% no-repeat;
-  opacity: 0.48;
-  animation: drift var(--duration) linear both;
+  animation: fogLift var(--duration) ease-out both;
 }
 .dusk .sceneMist {
-  opacity: 0.24;
+  opacity: 0.28;
+  animation: drift var(--duration) linear both;
 }
 .scenePines {
   background: url("/moon/pines.webp") left bottom/cover no-repeat;
   animation: forestReveal var(--duration) ease-out both;
+}
+.dusk .scenePines {
+  transform-origin: center bottom;
+  animation: pinesClose var(--duration) ease-out both;
 }
 .sceneType {
   position: absolute;
@@ -97,15 +114,40 @@
   position: absolute;
   background: var(--light);
   width: 4px;
-  height: 8px;
-  border-radius: 100% 0;
-  animation: fall 3s linear infinite;
-}
-.dusk .sceneLights i {
   height: 4px;
   border-radius: 50%;
   box-shadow: 0 0 8px 3px #fddb9066;
   animation: firefly 3s linear infinite;
+}
+.sceneBirds {
+  position: absolute;
+  left: 56%;
+  top: 17%;
+  width: 24%;
+  height: 16%;
+  animation: takeFlight var(--duration) ease-out both;
+}
+.sceneBirds i {
+  position: absolute;
+  width: clamp(14px, 2vw, 38px);
+  aspect-ratio: 2.4;
+  background: #193531;
+  clip-path: polygon(0 12%, 28% 16%, 51% 66%, 72% 18%, 100% 0, 73% 40%, 52% 100%, 43% 70%, 27% 37%);
+  transform-origin: center 80%;
+  animation: wingbeat 0.64s ease-in-out infinite alternate;
+}
+.sceneBirds i:nth-child(even) {
+  width: clamp(9px, 1.35vw, 24px);
+  animation-duration: 0.42s;
+}
+@keyframes wingbeat {
+  from { transform: rotate(-9deg) scaleY(1); }
+  to { transform: rotate(7deg) scaleY(-0.32); }
+}
+@keyframes takeFlight {
+  from { transform: translate(70%, 142%) scale(0.45); opacity: 0; }
+  30% { opacity: 0.9; }
+  to { transform: translate(-34%, -45%); }
 }
 @keyframes firefly {
   0%,
@@ -122,18 +164,26 @@
     transform: translate(22px, -75px);
   }
 }
-@keyframes fall {
-  0% {
-    opacity: 0;
-    transform: translate(60px, -56px) rotate(-35deg);
-  }
-  50% {
-    opacity: 0.72;
-  }
-  100% {
-    opacity: 0;
-    transform: translate(-85px, 54px) rotate(190deg);
-  }
+@keyframes fogLift {
+  from { transform: translateY(28%); opacity: 0.9; }
+  to { transform: translate(-7%, -16%); opacity: 0; }
+}
+@keyframes dawnLift {
+  from { transform: scale(1.24) translateY(7%); }
+  to { transform: none; }
+}
+@keyframes firstLight {
+  from { opacity: 0; transform: translateY(32%); }
+  45% { opacity: 1; }
+  to { opacity: 0; transform: translateY(-32%); }
+}
+@keyframes nightClose {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes pinesClose {
+  from { transform: scale(1.3); }
+  to { transform: scale(1); }
 }
 @keyframes curtain {
   0%,
@@ -145,13 +195,9 @@
     opacity: 1;
   }
 }
-@keyframes mountainReveal {
-  from {
-    transform: scale(1.09) translateY(2%);
-  }
-  to {
-    transform: scale(1);
-  }
+@keyframes moonApproach {
+  from { transform: scale(1); }
+  to { transform: scale(1.18); }
 }
 @keyframes forestReveal {
   from {
@@ -184,11 +230,36 @@
     transform: translateY(-8px);
   }
 }
+@media (aspect-ratio > 4/3) {
+  .sceneChange[data-phase="night"] .sceneType {
+    left: 20%;
+    top: 48%;
+    writing-mode: vertical-rl;
+  }
+  .sceneChange[data-phase="night"] strong {
+    font-size: min(6.5vw, 14vh);
+    margin: 0 0.1em -0.17em;
+    animation: nightScript var(--duration) ease-out both;
+  }
+}
+@keyframes nightScript {
+  0%, 10% { clip-path: inset(0 0 100% 0); }
+  48%, 100% { clip-path: inset(0); }
+}
 @media (max-aspect-ratio: 4/3) {
   .sceneSky {
     background-size: auto 78%;
-    background-position: 77% 100%;
+    background-position: 73% 100%;
     mask-image: linear-gradient(transparent 24%, black 43%);
+  }
+  .dusk .sceneSky {
+    background-position: 80% 100%;
+  }
+  .sceneBirds {
+    left: 28%;
+    top: 42%;
+    width: 48%;
+    height: 9%;
   }
   .sceneType {
     left: 0;
@@ -197,6 +268,20 @@
   }
   .scenePines {
     background-size: auto 60%;
+    background-position: center bottom;
+  }
+}
+@media (max-aspect-ratio: 3/4) {
+  .sceneChange[data-phase="night"] .sceneType {
+    left: 9%;
+    right: auto;
+    top: 24%;
+    writing-mode: vertical-rl;
+  }
+  .sceneChange[data-phase="night"] strong {
+    font-size: min(11vw, 6.3svh);
+    margin: 0 0.1em -0.17em;
+    animation: nightScript var(--duration) ease-out both;
   }
 }
 @media (prefers-reduced-motion: reduce) {

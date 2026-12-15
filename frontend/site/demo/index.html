@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#0c2024" />
+    <title>月隐村 · 55 秒实机演示</title>
+    <link rel="icon" href="data:," />
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        color: #f4e8ce;
+        background: #0c2024 url("../moon/paper.webp");
+        background-blend-mode: multiply;
+        font: 16px/1.7 "Songti SC", "Noto Serif SC", serif;
+      }
+      main { margin: auto; width: min(94%, 1120px); padding: 3vh 0; }
+      header, nav, footer { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 24px; }
+      header, footer { justify-content: space-between; }
+      h1 { font-size: clamp(20px, 4vw, 30px); letter-spacing: 0.1em; margin: 0; }
+      a, button { color: #f0c88d; text-underline-offset: 5px; }
+      video {
+        display: block;
+        margin: 18px auto;
+        width: 100%;
+        max-height: 69svh;
+        aspect-ratio: 1280 / 874;
+        background: #041416;
+      }
+      nav { justify-content: center; border-block: 1px solid #e1d4b336; }
+      button { font: inherit; min-height: 46px; border: 0; background: none; cursor: pointer; }
+      button:hover { text-decoration: underline; }
+      p { color: #c1d1ca; }
+      @media (max-width: 640px) {
+        nav { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
+        main { width: 92%; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>月隐村 · 实机演示</h1>
+        <a href="../">入村试玩 →</a>
+      </header>
+      <video controls playsinline preload="none" poster="../moon/nightfall.webp" src="moon-village.mp4"
+        aria-label="九人单机入座与七人历史回放，55 秒，无声，含中文字幕"></video>
+      <nav aria-label="跳到演示片段">
+        <button data-at="0">00:00　入座</button>
+        <button data-at="7.28">00:07　查验</button>
+        <button data-at="17.8">00:18　竞选</button>
+        <button data-at="31.92">00:32　回放</button>
+        <button data-at="49.12">00:49　评分</button>
+      </nav>
+      <p>前半段在九人单机局扮演预言家，其他席位由本地策略控制。后半段换到另一场七人模型局的历史选段，按章节回看线索与终局评分。全片无声，附中文字幕。</p>
+      <p role="status" hidden>当前浏览器未能播放，请下载 MP4 后观看。</p>
+      <footer>
+        <a href="../#/demo/replay">亲自回看七人局</a>
+        <a href="moon-village.mp4" download>下载 MP4</a>
+        <a href="https://github.com/wxhfy/AIwerewolf">项目主页</a>
+      </footer>
+    </main>
+    <script>
+      const film = document.querySelector("video");
+      const statusLine = document.querySelector('[role="status"]');
+      film.addEventListener("error", () => { statusLine.hidden = false; });
+      film.addEventListener("playing", () => { statusLine.hidden = true; });
+      for (const button of document.querySelectorAll("[data-at]")) {
+        button.addEventListener("click", () => {
+          film.currentTime = Number(button.dataset.at);
+          film.play().catch((error) => {
+            if (error.name !== "AbortError") statusLine.hidden = false;
+          });
+        });
+      }
+    </script>
+  </body>
+</html>

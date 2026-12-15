@@ -22,8 +22,12 @@ function App() {
 }
 createRoot(document.getElementById("root")).render(<App />);
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.addEventListener("message", ({ data }) => {
-    if (data?.type !== "moon-cache" || navigator.serviceWorker.controller) return;
+  navigator.serviceWorker.addEventListener("message", ({ data, source }) => {
+    // Activation can overtake queued install messages. Accept the current worker's last
+    // update, but never let a waiting release change an active game's progress.
+    if (data?.type !== "moon-cache") return;
+    const controller = navigator.serviceWorker.controller;
+    if (controller && controller !== source) return;
     const progress = data.saved + "/" + data.total;
     document.documentElement.style.setProperty("--cache-progress", JSON.stringify(progress));
     document.documentElement.dataset.offlineProgress = progress;

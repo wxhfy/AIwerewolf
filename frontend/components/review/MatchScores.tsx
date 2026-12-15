@@ -17,7 +17,7 @@ export function MatchScores({ matchId, offline }: { matchId: string; offline: bo
       : error === "failed"
         ? "赛后分析未能生成评分。"
         : error
-          ? "暂时无法读取评分。"
+          ? error === "waiting" ? "自动刷新已暂停，点击重新读取查看进度。" : "暂时无法读取评分。"
           : status.status === "ready"
             ? "这份复盘没有可展示的席位评分。"
             : "正在整理决策与席位评分，完成后自动显示。";

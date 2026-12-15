@@ -60,11 +60,11 @@ export const demoReplay = {
     { id: "P7-01a471", seat: 7, name: "云锦", role: "Werewolf", camp: "wolf", mbti: "ENFJ", style: "rallier", aliveAtEnd: false, finalScore: 45.3, processScore: 53.2 },
   ] satisfies DemoReplayPlayer[],
   chapters: [
-    { label: "首夜查杀", stepIndex: 4, note: "预言家查验 7 号云锦为狼人，形成第一天主线。" },
+    { label: "首夜查验", stepIndex: 4, note: "预言家查验 7 号云锦为狼人，形成第一天主线。" },
     { label: "警徽竞选", stepIndex: 7, note: "猎人、狼人、女巫同时竞选，焦点集中到 7 号。" },
     { label: "第一天放逐", stepIndex: 11, note: "多名好人根据发言跟票行为归票 7 号。" },
-    { label: "第二天误推出守卫", stepIndex: 15, note: "票型解释冲突扩大，守卫被放逐并留下 4 号狼面线索。" },
-    { label: "女巫终局毒杀", stepIndex: 16, note: "女巫根据守卫遗言和票型逻辑毒杀最后一狼。" },
+    { label: "次日遗言", stepIndex: 15, note: "票型解释冲突扩大，守卫被放逐并留下 4 号狼面线索。" },
+    { label: "第三夜用药", stepIndex: 16, note: "女巫根据守卫遗言和票型逻辑毒杀最后一狼。" },
   ],
   evidence: [
     "Track B 将预言家查验、Day 1 归票和女巫关键毒杀列为高价值决策。",

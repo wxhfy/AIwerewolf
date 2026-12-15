@@ -64,7 +64,8 @@ export function useReviewStatus(
     async function probe() {
       setIsChecking(true);
       let finished = false;
-      let delay = pollIntervalMs;
+      // Slow reviews can take several minutes. Keep the request cap while spacing out later probes.
+      let delay = pollIntervalMs * (attempts < 10 ? 1 : attempts < 30 ? 2 : 5);
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
       try {
         const [review, summary] = await Promise.all([
@@ -76,7 +77,13 @@ export function useReviewStatus(
           throw new Error("missing");
         }
         for (const res of [review, summary]) {
-          if (res.status === 429) delay = Math.max(delay, Number(res.headers.get("Retry-After") || 1) * 1000);
+          if (res.status === 429) {
+            const value = res.headers.get("Retry-After");
+            if (value) {
+              const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+              if (Number.isFinite(ms)) delay = Math.max(delay, ms);
+            }
+          }
         }
         if (!review.ok) throw new Error("unavailable");
         const payload: ReviewStatus = await review.json();

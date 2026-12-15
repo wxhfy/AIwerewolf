@@ -2,6 +2,7 @@
 import { browserOnly } from "@/components/table/transport";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import VillageTitle from "@/components/table/VillageTitle";
 import Shell, { chime, Modal } from "@/components/table/Shell";
 import { Icon, Sigil } from "@/components/table/Icon";
 import { Board, boards, createTable, Mode, Role, roles, TableError } from "@/components/table/model";
@@ -28,12 +29,7 @@ export default function LobbyPage() {
     <Shell>
       <main className="wrap lobbyBody">
         <section className="menu">
-          <h1>
-            狼人杀
-            <span className="seal" aria-hidden="true">
-              月隐村
-            </span>
-          </h1>
+          <VillageTitle />
           <div className="boards" role="group" aria-label="选择人数">
             {boards.map((b, i) => (
               <button

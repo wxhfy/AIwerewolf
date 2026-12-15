@@ -58,16 +58,16 @@ export function Modal({ title, close, children }: { title: string; close: () => 
   );
 }
 
-function Guide({ model }: { model: boolean }) {
+function Guide({ model, excerpt }: { model: boolean; excerpt: boolean }) {
   return (
     <>
       <p className="hint">
-        {model && browserOnly
+        {excerpt
           ? "七人选段收录了一场历史对局中的部分决策。可暂停或跳到关键时刻。 "
           : model
             ? "模型房由服务端推进。播放键只控制本地回看，暂停对局才会让后台在行动间歇停下。"
             : "其他村民由本地程序扮演。试着说「我怀疑 3 号」，听听谁会接话。"}
-        {!(model && browserOnly) &&
+        {!excerpt &&
           "「笔记」里能查到每个人说了什么、谁提到过他、票投给了谁。入座后可给身份未知的村民做标记。终局后，从笔记或票型可以回到当时的牌桌。"}
       </p>
       <div className="rules">
@@ -76,7 +76,8 @@ function Guide({ model }: { model: boolean }) {
         <br />
         <b>好人</b> 淘汰所有狼人获胜。
         <br />
-        <b>狼人</b> 人数追平好人，或淘汰全部神职或全部村民即获胜。第 10 天到达回合上限，狼队获胜。
+        <b>狼人</b> 人数追平好人，或淘汰全部神职或全部村民即获胜。
+        {!excerpt && (model ? "模型房默认上限为 20 天，达到上限时狼队获胜。" : "快速桌上限为 10 天，达到上限时狼队获胜。")}
       </div>
       <div className="ruleList">
         {(Object.keys(roles) as Role[]).map((role) => (
@@ -135,11 +136,13 @@ export default function Shell({
   children,
   table = false,
   model = false,
+  excerpt = false,
   onHelp,
 }: {
   children: ReactNode;
   table?: boolean;
   model?: boolean;
+  excerpt?: boolean;
   onHelp?: (open: boolean) => void;
 }) {
   const [overlay, setOverlay] = useState<"guide" | "history" | null>(null);
@@ -229,7 +232,7 @@ export default function Shell({
             onHelp?.(false);
           }}
         >
-          {overlay === "guide" ? <Guide model={model} /> : <History viewer={viewer} />}
+          {overlay === "guide" ? <Guide model={model} excerpt={excerpt} /> : <History viewer={viewer} />}
         </Modal>
       )}
     </div>

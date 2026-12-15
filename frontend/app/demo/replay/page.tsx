@@ -15,7 +15,10 @@ const night = (i: number) => steps[i]?.phaseLabel.startsWith("夜晚");
 
 // This historical excerpt only has selected decisions. It cannot reconstruct a full model table or its ballot counts.
 export default function FixedReplayDemoPage() {
-  const [index, seek] = useState(0);
+  const [{ index, previous }, move] = useState({ index: 0, previous: -1 });
+  function seek(target: number) {
+    move((current) => ({ index: target, previous: current.index }));
+  }
   const [running, play] = useState(true);
   const [help, showHelp] = useState(false);
   const [speed, setSpeed] = useState(1);
@@ -24,7 +27,9 @@ export default function FixedReplayDemoPage() {
   const actor = player(step.actorId)!;
   const target = player(step.targetId);
   const dark = !done && night(index);
-  const change = index === 0 || night(index - 1) !== dark;
+  const activeChapter = chapters.findLast((chapter) => chapter.stepIndex <= index);
+  // Chapter buttons can skip over the first action of a new day.
+  const change = previous < 0 || previous === steps.length || night(previous) !== dark;
   const kind = done ? "end" : dark ? "night" : "day";
   useEffect(() => {
     if (!running || done || help) return;
@@ -39,7 +44,7 @@ export default function FixedReplayDemoPage() {
     play(false);
   }
   return (
-    <Shell table model onHelp={showHelp}>
+    <Shell table model excerpt onHelp={showHelp}>
       {(change || done) && (
         <Scene
           key={index}
@@ -106,7 +111,11 @@ export default function FixedReplayDemoPage() {
                     <strong>{p.name}</strong>
                     <small>
                       {roles[p.role as Role][0]}
-                      {done ? " · AI" + p.seat + " · " + p.finalScore.toFixed(1) + " 分" : ""}
+                      {done && (
+                        <span className="excerptScore">
+                          AI{p.seat} · {p.finalScore.toFixed(1)} 分
+                        </span>
+                      )}
                     </small>
                   </span>
                 </div>
@@ -142,12 +151,12 @@ export default function FixedReplayDemoPage() {
                 <button
                   key={c.label}
                   onClick={() => jump(c.stepIndex)}
-                  aria-current={index === c.stepIndex ? "step" : undefined}
+                  aria-current={!done && activeChapter === c ? "step" : undefined}
                 >
                   {c.label}
                 </button>
               ))}
-              <button onClick={() => jump(steps.length)}>终局</button>
+              <button aria-current={done ? "step" : undefined} onClick={() => jump(steps.length)}>终局</button>
             </div>
           </div>
           <aside>
@@ -160,7 +169,7 @@ export default function FixedReplayDemoPage() {
             {chapters.map((c) => (
               <button key={c.label} onClick={() => jump(c.stepIndex)}>
                 <b>{c.label}</b>
-                {c.note}
+                {index >= c.stepIndex && c.note}
               </button>
             ))}
             <h2>当时的评估</h2>

@@ -39,13 +39,13 @@ export function Scene({ turn, result, speed }: { turn: Turn; result: string; spe
       <div className="sceneSky" />
       <div className="sceneMist" />
       <div className="scenePines" />
-      <div className="sceneLights" aria-hidden="true">
-        {Array.from({ length: dark ? 26 : 9 }, (_, i) => (
+      <div className={dark ? "sceneLights" : "sceneBirds"} aria-hidden="true">
+        {Array.from({ length: dark ? 20 : 6 }, (_, i) => (
           <i
             key={i}
             style={{
-              left: ((i * 37) % 100) + "%",
-              top: 19 + ((i * 29) % 79) + "%",
+              left: (dark ? (i * 37) % 100 : (i * 23) % 94) + "%",
+              top: (dark ? 48 + (i * 29) % 48 : (i * 37) % 86) + "%",
               animationDelay: -(i * 139) + "ms",
             }}
           />
