@@ -18,6 +18,12 @@ _STANCE = re.compile(
 )
 
 
+def public_stance(text: str) -> int | None:
+    # Reuse the direct-statement grammar for selectable public evidence.
+    calls = _STANCE.findall(numbers(text))
+    return int(calls[-1][1]) if calls else None
+
+
 _VOUCH = re.compile(r"(?:^|[，。！？；、,.!?;])\s*(?:这轮|今天)?我(?:先|愿意|想|来)?(?:保|力保|信)\s*(\d{1,2})\s*号")
 _LINES = json.loads(Path(__file__).with_name("table_lines.json").read_text(encoding="utf-8"))
 
@@ -283,7 +289,7 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
     challenged = debate and target in debate.accusers.get(me["id"], ()) and target not in pack
     if personality and options[0].action_type == "retort":
         seat, line = personality.retort(
-            promised or target, others, debate, votes, checks, suspects, claims, pack, revealed
+            promised or target, others, debate, votes, checks, suspects, claims, pack, revealed, version=version
         )
         if not personality.calls:
             line += f"我投{seat}号。"

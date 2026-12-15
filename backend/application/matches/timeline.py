@@ -87,15 +87,21 @@ def project_timeline(source: Iterable[dict], seats: dict[str, int], viewer: int 
                     else {}
                 ),
                 **(
-                    {"addressed": seats[str(data["target_id"])]}
-                    if kind == "speech" and data.get("kind") == "question"
-                    else {}
-                ),
-                **(
                     {"retort": seats[str(data["target_id"])]}
                     if kind == "speech" and data.get("kind") == "retort"
                     else {}
                 ),
+                **(
+                    {"hearing": data["kind"][8:]}
+                    if kind == "speech" and data.get("kind") in {"hearing_question", "hearing_cite", "hearing_reply"}
+                    else {}
+                ),
+                **(
+                    {"addressed": seats[str(data["target_id"])]}
+                    if kind == "speech" and data.get("kind") in {"question", "hearing_question"}
+                    else {}
+                ),
+                **({"reference": data["reference"]} if kind == "speech" and data.get("kind") == "hearing_cite" else {}),
                 **({"order": data["kind"]} if kind == "whisper" else {}),
                 **({"weight": data.get("vote_weight", 1)} if kind == "vote" else {}),
             }

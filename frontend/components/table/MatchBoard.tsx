@@ -218,7 +218,9 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
                       ? "终局"
                       : event.kind === "whisper"
                         ? "狼队密议"
-                        : event.retort
+                        : event.hearing
+                          ? "票前对质"
+                          : event.retort
                           ? "回应追问"
                           : event.pledge
                             ? "当面回应"
@@ -383,6 +385,11 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
                   reply={reply}
                   players={players}
                   followups={visible.filter((e) => e.day === event.day && e.retort)}
+                  hearingLines={
+                    prompt.kind === "HEARING"
+                      ? visible.filter((e) => !e.private && e.kind === "speech" && e.day === event.day)
+                      : undefined
+                  }
                   firstVote={
                     !visible.some((e) => e.day === event.day && e.phase === "DAY_VOTE" && e.kind === "vote")
                   }

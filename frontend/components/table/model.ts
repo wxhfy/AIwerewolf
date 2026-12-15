@@ -42,13 +42,20 @@ export type Turn = {
   weight?: number;
   pledge?: number;
   retort?: number;
+  hearing?: "question" | "cite" | "reply";
+  reference?: number;
   addressed?: number;
   actor: number | null;
   target: number | null;
   text: string;
   private: boolean;
 };
-export type Option = { id: string; type: string; target: number | null };
+export type Option = {
+  id: string;
+  type: string;
+  target: number | null;
+  evidence?: { seq: number; subject: number };
+};
 export type Prompt = { kind: string; phase: string; options: Option[] };
 export type Table = {
   players: Player[];

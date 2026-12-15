@@ -76,6 +76,26 @@ assert (events[33]["kind"], events[33]["actor"], events[33]["target"]) == ("vote
 
 第五版按规则识别否定、改票、引用和比较。比如只说「别投４号。」并没有建议改投 4 号。自由文本超出可识别范围时，不能假定对手理解了全部语义。旧存档重演时要传回原策略版本。
 
+## 第六版的票前对质
+
+[票前对质](../../backend/domains/werewolf/table_hearing.py)在首次收集放逐票之前读取当前玩家能看到的当日发言。只用仍有投票权的公开发言者和在场候选人，选出一位点名者及最多两条原话。引用作为普通操作回放。引擎照常收齐选票，随后公布和计票。
+
+```mermaid
+sequenceDiagram
+    participant P as 真人
+    participant Q as 快速桌
+    participant B as 点名者
+    P->>Q: 完成本轮发言
+    Q-->>P: 公开质疑和可引用的当日原话
+    P->>Q: cite:序号 或 pass
+    Q-->>P: 确认选择并进入放逐票
+    P->>Q: vote:座号
+    Q->>B: 计算通常选票并核对引用
+    Q-->>P: 收齐后公布全部选票
+```
+
+[固定用例](../../tests/test_table_hearing.py)使用九人村民、种子 1 和策略 6。依次提交 `stay`、`vote:3`、`talk`（「我怀疑3号。」）。3 号点名后，提交 `cite:23` 再投 `vote:4`，3 号也投 4 号。改用 `pass` 后提交相同的放逐票，3 号会投 1 号。第 23 条是 8 号归票 4 号的公开发言，序号仅用于这组输入。
+
 ## 换成狼队视角
 
 ```mermaid

@@ -39,6 +39,7 @@ export class Temperament {
         this.grievance = new Map();
         this.calls = new Map();
         this.previous = "";
+        this.campaignChecks = [];
         for (const event of events) {
             const { kind, actor, target, order, text } = event;
             if (kind === "vote" && event.phase === "DAY_VOTE" && target === this.me)
@@ -49,6 +50,7 @@ export class Temperament {
                 if (order === "intent" && actor === this.me) this.intent = target;
             } else if (kind === "speech") {
                 this.question = numbers(text);
+                if (actor === this.me && event.phase === "DAY_BADGE_SPEECH") this.campaignChecks.push(this.question);
                 const call = event.pledge || event.retort;
                 if (!call) continue;
                 this.last = actor;
@@ -105,7 +107,7 @@ export class Temperament {
         if (!votes.has(n) && !suspects.has(n) && !shield.has(n) && !shield.has(me) && recent?.[1] !== me)
             return voice.opening.replaceAll("{n}", n);
     }
-    retort(target, others, observed, pack, revealed) {
+    retort(target, others, observed, pack, revealed, version, normalizeDigits) {
         const { checks, votes, stated, broken, claims, pointed, shield, suspects, refuted, exposed, spoken, accusers } =
             observed;
         const { question: q, me, voice, calls, last } = this;
@@ -113,6 +115,14 @@ export class Temperament {
         const n = this.position || target;
         const subject = named.find((p) => p !== me) ?? (last !== me ? last : undefined);
         const focus = subject ?? n;
+        if (version >= 6 && accusers.get(focus)?.has(me) && /竞选|警上|上警|警长发言/.test(q) &&
+            /突然|晚报|没报|不报|才报|为什么|何时|什么时候/.test(q) && /验|查杀/.test(q)) {
+            const recorded = this.campaignChecks.some(text =>
+                [...normalizeDigits(text).matchAll(/(?:查杀|查验|验了|验过)\s*(\d{1,2})\s*号/g)]
+                    .some(([, seat]) => Number(seat) === focus));
+            if (recorded) return [n, `我在警上就报过${focus}号，翻竞选记录就能核对。`];
+            return [n, `我警上没报${focus}号的查验，白天才亮出来。你可以质疑我晚报，但我现在还认这张查杀。`];
+        }
         const rival = Number(suggest.exec(q)?.[1]);
         const explicit = checks.get(n) || refuted.has(n) || accusers.get(me)?.has(n);
         const author = (seat) => Math.min(...[...(accusers.get(seat) ?? [])].filter((a) => !refuted.has(a)));

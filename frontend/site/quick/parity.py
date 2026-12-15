@@ -41,7 +41,7 @@ def games(seeds):
     for seed in seeds if seeds is not None else [None]:
         for count in (8, 9, 10, 12):
             roles = dict.fromkeys(role.value for role in get_role_configuration(count))
-            for version in (1, 2, 3, 4, 5):
+            for version in (1, 2, 3, 4, 5, 6):
                 for choice in ("watch", None, *roles):
                     watch = choice == "watch"
                     yield {
@@ -55,8 +55,36 @@ def games(seeds):
                     index += 1
 
 
+def replay_fixtures():
+    # A one-vote counterfactual and a question from a public Pages playthrough.
+    opening = [{"option": "stay"}, {"option": "vote:3"}, {"option": "talk", "speech": "我怀疑3号。"}]
+    for reply in ("cite:23", "pass"):
+        for moves in (opening, [*opening, {"option": reply}, {"option": "vote:4"}]):
+            yield {"seed": 1, "count": 9, "mode": "play", "role": "Villager", "bot_version": 6, "moves": moves}
+    yield {
+        "seed": 3202130269,
+        "count": 9,
+        "mode": "play",
+        "role": "Seer",
+        "bot_version": 6,
+        "moves": [
+            {"option": "divine:4"},
+            {"option": "join"},
+            {"option": "talk", "speech": "我是预言家，首夜查验4号北辰是狼。今天先出4号。"},
+            {"option": "press:6", "speech": "6号，你竞选时只说听8号发言，现在为什么突然说昨晚验了8号？"},
+        ],
+    }
+
+
+def write_case(stream, game, table):
+    stream.write(json.dumps({"game": game, "expected": table}, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
 def generate(stream, seeds):
     matches = turns = 0
+    for game in replay_fixtures():
+        write_case(stream, game, QuickTable(**game).play_turn())
+        turns += 1
     for game in games(seeds):
         # Player choices use a separate stream, independent of bot randomness.
         player = Random(game["seed"] ^ 0xAA55)
@@ -64,9 +92,7 @@ def generate(stream, seeds):
             table = QuickTable(**game).play_turn()
             if table["revision"] != revision:
                 raise RuntimeError(f"unexpected Python revision at {game}")
-            stream.write(
-                json.dumps({"game": game, "expected": table}, ensure_ascii=False, separators=(",", ":")) + "\n"
-            )
+            write_case(stream, game, table)
             turns += 1
             if table["winner"]:
                 matches += 1

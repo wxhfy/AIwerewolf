@@ -9,6 +9,7 @@ type Props = {
   prompt: Prompt;
   players: Player[];
   followups: Turn[];
+  hearingLines?: Turn[];
   role?: Role;
   nightAction?: Turn;
   reply?: Turn;
@@ -24,6 +25,7 @@ export function TurnActions({
   prompt,
   players,
   followups,
+  hearingLines,
   role,
   nightAction,
   reply,
@@ -44,6 +46,36 @@ export function TurnActions({
     (updated && updated !== reply.pledge
       ? `${reply.actor} 号先报 ${reply.pledge} 号，后改口投 ${updated} 号`
       : `${reply.actor} 号报票 ${reply.pledge} 号`);
+  if (kind === "HEARING") {
+    const question = hearingLines?.findLast((event) => event.hearing === "question");
+    const challenger = question?.actor && players[question.actor - 1];
+    return (
+      <section className="hearing" aria-labelledby="hearing-title">
+        <div className="hearingHeading">
+          <h2 id="hearing-title">票前对质</h2>
+          {challenger && <span>{challenger.seat} 号 {challenger.name} 点你的名</span>}
+        </div>
+        <p>可公开引用一句桌上的原话。引用可能影响对方，票型仍会在收齐后公开。</p>
+        <div className="hearingOptions">
+          {prompt.options.map(({ id, evidence }) => {
+            if (!evidence) return null;
+            const source = hearingLines?.find((event) => event.seq === evidence.seq);
+            const speaker = source?.actor && players[source.actor - 1];
+            if (!source || !speaker) return null;
+            return (
+              <button key={id} type="button" disabled={busy} onClick={() => send(id)}>
+                <strong>引用 {speaker.seat} 号 {speaker.name} 的原话 · 指向 {evidence.subject} 号</strong>
+                <q>{source.text}</q>
+              </button>
+            );
+          })}
+        </div>
+        <button className="lineBtn hearingPass" type="button" disabled={busy} onClick={() => send("pass")}>
+          不接话，直接投票
+        </button>
+      </section>
+    );
+  }
   if (prompt.options[0].type === "talk") {
     const canAsk = prompt.options.some((o) => o.type === "ask");
     const answer = prompt.phase === "DAY_SPEECH" ? reply : undefined;

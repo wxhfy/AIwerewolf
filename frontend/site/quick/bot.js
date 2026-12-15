@@ -28,6 +28,10 @@ function decimalDigit(char) {
 
 export const digits = text => text.replace(/\p{Nd}/gu, decimalDigit);
 
+export function publicStance(text) {
+    return Number([...digits(numbers(text)).matchAll(stance)].at(-1)?.[2]) || null;
+}
+
 function observe({ events, day, me, players, version }) {
     const personality = version >= 5 ? new Temperament({ me, day, events }) : null;
     const legacy = version === 1;
@@ -185,7 +189,7 @@ export function chooseMove(view) {
     const challenged = challenges(target);
     if (personality && options[0].type === "retort") {
         personality.question = digits(personality.question);
-        const [seat, line] = personality.retort(promised || target, others, observed, pack, revealed);
+        const [seat, line] = personality.retort(promised || target, others, observed, pack, revealed, version, digits);
         return move(options.find(o => o.target === seat), line + (personality.calls.size ? "" : `我投${seat}号。`));
     }
     if (answering) {

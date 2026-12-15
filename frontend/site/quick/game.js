@@ -5,6 +5,7 @@ import { Random } from "./rng.js";
 import { chooseMove, digits } from "./bot.js";
 import { optionsFor } from "./options.js";
 import { segments } from "./speech.js";
+import { hearingPlan } from "./hearing.js";
 
 const names = "初雪 林深 岚音 北辰 长夏 星野 白露 暮川 青禾 南柯 知秋 云舟".split(" ");
 const roles = {
@@ -47,6 +48,7 @@ class Table {
         this.moves = game.moves;
         this.cursor = 0;
         this.prompt = null;
+        this.citation = null;
         this.winner = null;
         this.history = [];
         this.state = {
@@ -91,7 +93,15 @@ class Table {
             }
             return this.select(kind, options);
         }
-        return this.bot(kind, player, options);
+        const move = this.bot(kind, player, options);
+        if (kind !== "VOTE" || this.state.tied.length || this.citation?.challenger !== player.seat) return move;
+        const { subject, support } = this.citation;
+        if (move.option.target !== this.human || support < (profile(player.seat).resolve >= 3 ? 2 : 1) ||
+            (wolf(player) && wolf(this.player(subject)))) return move;
+        const checks = this.visible(player.seat).filter(event => event.kind === "check" && event.actor === player.seat);
+        if (checks.some(event => (event.target === this.human && event.text === "狼人") ||
+            (event.target === subject && event.text === "好人"))) return move;
+        return { ...move, option: options.find(option => option.target === subject) ?? move.option };
     }
 
     bot(kind, player, options) {
@@ -321,10 +331,31 @@ class Table {
         return false;
     }
 
+    hearing(voters) {
+        this.citation = null;
+        const plan = hearingPlan(this.visible(this.human), this.state.day, this.human,
+            new Set(voters.map(seatOf)), new Set(this.alive.map(seatOf)));
+        if (!plan) return;
+        const line = (actor, hearing, text, data) => {
+            this.emit("speech", actor, null, text);
+            Object.assign(this.history.at(-1).event, { hearing, ...data });
+        };
+        const { challenger, evidence } = plan;
+        line(challenger, "question", "1号，我还是怀疑你。还有哪句原话，你希望大家开票前再听一次？", { addressed: this.human });
+        const options = evidence.map(({ seq, subject }) => ({ id: "cite:" + seq, type: "cite", target: null, evidence: { seq, subject } }));
+        const { option } = this.select("HEARING", [...options, button("pass")]);
+        if (option.type !== "cite") return;
+        const { seq, subject } = option.evidence;
+        this.citation = { challenger, subject, support: evidence.find(item => item.seq === seq).support };
+        line(this.human, "cite", "请回听这句原话，再决定你那一票。", { reference: seq });
+        line(challenger, "reply", "好，话先记下。等大家都交票了再看。");
+    }
+
     exile() {
         const state = this.state;
         state.phase = "DAY_VOTE";
         const voters = this.alive.filter(p => p.seat !== state.revealed && !state.tied.includes(p.seat));
+        if (this.version >= 6 && this.human && !state.tied.length) this.hearing(voters);
         const top = this.poll(voters, false);
         state.phase = "DAY_RESOLVE";
         if (!top.length) return;

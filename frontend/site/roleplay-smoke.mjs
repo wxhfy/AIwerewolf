@@ -28,7 +28,7 @@ async function play(seed, role, width) {
     async function reach(selector) {
         for (let i = 0; i < 90; i++) {
             await page
-                .locator(".skip:enabled, .seat.legal:enabled, #talk:enabled, .actionBtns :enabled, .ending, .issue")
+                .locator(".skip:enabled, .seat.legal:enabled, #talk:enabled, .actionBtns :enabled, .hearingPass:enabled, .ending, .issue")
                 .first()
                 .waitFor();
             if (await page.locator(selector).count()) return;
@@ -37,6 +37,7 @@ async function play(seed, role, width) {
                 await draft.fill("过。");
                 await click("结束发言");
             } else if (await button("不上警").count()) await click("不上警");
+            else if (await page.locator(".hearingPass:enabled").count()) await click("不接话，直接投票");
             else if (await page.locator(".seat.legal:enabled").count()) {
                 await page.locator(".seat.legal:enabled").first().click();
                 await confirm();

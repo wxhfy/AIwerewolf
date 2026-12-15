@@ -60,6 +60,7 @@ class Temperament:
         self.plan = self.intent = self.position = None
         self.calls = {}
         self.question = ""
+        self.campaign_checks = set()
         self.last = None
         self.previous_reply = ""
         for e in history:
@@ -76,6 +77,10 @@ class Temperament:
                     self.intent = data["target_id"]
             elif e["type"] == "CHAT_MESSAGE":
                 self.question = numbers(data["speech"])
+                if actor == self.me and e["phase"] == "DAY_BADGE_SPEECH":
+                    self.campaign_checks.update(
+                        str(int(n)) for n in re.findall(r"(?:查杀|查验|验了|验过)\s*(\d{1,2})\s*号", self.question)
+                    )
                 if kind in {"pledge", "retort"}:
                     self.last = actor
                     self.calls[actor] = data["target_id"]
@@ -142,7 +147,7 @@ class Temperament:
             return self.voice["opening"].format(n=target)
         return None
 
-    def retort(self, target, others, debate, votes, checks, suspects, claims, pack, revealed):
+    def retort(self, target, others, debate, votes, checks, suspects, claims, pack, revealed, *, version=5):
         """Answer a live challenge. We can change a stance but never erase a pledge."""
         q = self.question
         me = self.me
@@ -152,6 +157,16 @@ class Temperament:
         if not subject and self.last and self.last != me:
             subject = self.last
         focus = subject or n
+        if (
+            version >= 6
+            and me in debate.accusers.get(focus, ())
+            and re.search(r"竞选|警上|上警|警长发言", q)
+            and re.search(r"突然|晚报|没报|不报|才报|为什么|何时|什么时候", q)
+            and re.search(r"验|查杀", q)
+        ):
+            if focus in self.campaign_checks:
+                return n, f"我在警上就报过{focus}号，翻竞选记录就能核对。"
+            return n, f"我警上没报{focus}号的查验，白天才亮出来。你可以质疑我晚报，但我现在还认这张查杀。"
         suggestion = _SUGGEST.search(q)
         rival = str(int(suggestion[1])) if suggestion else None
         explicit = checks.get(n) or n in debate.refuted or n in debate.accusers.get(me, ())

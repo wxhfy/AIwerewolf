@@ -21,7 +21,7 @@ try {
 
     async function advanceUntil(selector) {
         for (let i = 0; i < 60; i++) {
-            await page.locator(".skip:enabled, .seat.legal:enabled, #talk:enabled, .actionBtns :enabled, .ending").first().waitFor();
+            await page.locator(".skip:enabled, .seat.legal:enabled, #talk:enabled, .actionBtns :enabled, .hearingPass:enabled, .ending").first().waitFor();
             if (await page.locator(selector).count()) return;
             const skip = page.locator(".skip:enabled");
             if (await skip.count()) await skip.click();
@@ -29,6 +29,7 @@ try {
                 await draft.fill("过。");
                 await press("结束发言");
             } else if (await button("不上警").count()) await press("不上警");
+            else if (await page.locator(".hearingPass:enabled").count()) await press("不接话，直接投票");
             else if (await page.locator(".seat.legal").count()) {
                 await page.locator(".seat.legal").first().click();
                 await confirm();

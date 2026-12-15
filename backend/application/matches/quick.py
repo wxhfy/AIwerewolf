@@ -10,6 +10,7 @@ from backend.agent_harness.contracts import ResolvedAction
 from backend.application.matches.timeline import project_timeline
 from backend.domains.werewolf.decision_adapter import WerewolfDecisionAdapter
 from backend.domains.werewolf.table_bot import choose_move
+from backend.domains.werewolf.table_hearing import hearing_plan
 from backend.domains.werewolf.table_roleplay import council
 from backend.domains.werewolf.table_roleplay import numbers
 from backend.domains.werewolf.table_roleplay import profile
@@ -69,7 +70,7 @@ class _LocalAdapter(WerewolfDecisionAdapter):
         return self.public + self._reasoning_events(view.private_events)
 
 
-CURRENT_BOT_VERSION = 5
+CURRENT_BOT_VERSION = 6
 
 
 class QuickTable(WerewolfGame):
@@ -109,6 +110,7 @@ class QuickTable(WerewolfGame):
         self.moves = moves
         self.cursor = 0
         self.prompt = None
+        self.citation = None
         self.entropy = Random(seed ^ 0xCAFE)
 
     def _select(self, kind: str, options: list[ActionOption]) -> tuple[ActionOption, str]:
@@ -121,6 +123,7 @@ class QuickTable(WerewolfGame):
                         "id": o.option_id,
                         "type": o.action_type,
                         "target": int(o.parameters["target_id"]) if "target_id" in o.parameters else None,
+                        **({"evidence": o.parameters["evidence"]} if o.action_type == "cite" else {}),
                     }
                     for o in options
                 ],
@@ -273,6 +276,65 @@ class QuickTable(WerewolfGame):
             else:
                 tactics = []
 
+    def _vote_phase(self):
+        if self.bot_version >= 6 and self.human and not self.state.pk_targets and not self._phase_done(Phase.DAY_VOTE):
+            self.citation = None
+            voters = {p.seat for p in self._eligible_day_voters()}
+            alive = {p.seat for p in self.state.alive_players}
+            plan = hearing_plan(self._timeline(), self.state.day, self.human, voters, alive)
+            if plan:
+                self._set_phase(Phase.DAY_VOTE)
+                challenger, evidence = plan
+                self._hearing_line(
+                    challenger,
+                    "question",
+                    "1号，我还是怀疑你。还有哪句原话，你希望大家开票前再听一次？",
+                    target_id=str(self.human),
+                )
+                options = [
+                    ActionOption(
+                        f"cite:{item['seq']}", "cite", {"evidence": {"seq": item["seq"], "subject": item["subject"]}}
+                    )
+                    for item in evidence
+                ]
+                choice, _ = self._select("HEARING", [*options, ActionOption("pass", "pass")])
+                if choice.action_type == "cite":
+                    picked = choice.parameters["evidence"]
+                    support = next(e["support"] for e in evidence if e["seq"] == picked["seq"])
+                    self.citation = (challenger, picked["subject"], support)
+                    self._hearing_line(self.human, "cite", "请回听这句原话，再决定你那一票。", reference=picked["seq"])
+                    self._hearing_line(challenger, "reply", "好，话先记下。等大家都交票了再看。")
+        return super()._vote_phase()
+
+    def _hearing_line(self, seat, tag, speech, **detail):
+        self._log(
+            EventType.CHAT_MESSAGE,
+            "public",
+            {"actor_id": str(seat), "speech": speech, "kind": "hearing_" + tag, **detail},
+        )
+
+    def _consider_citation(self, view, player, chosen, options):
+        # The quotation never overrides facts known by this voter or the legal tally.
+        challenger, subject, support = self.citation
+        target = str(subject)
+        if (
+            player.seat != challenger
+            or chosen.parameters.get("target_id") != str(self.human)
+            or support < (2 if profile(challenger)["resolve"] >= 3 else 1)
+            or any(wolf["id"] == target for wolf in view.known_wolves)
+        ):
+            return chosen
+        for event in view.private_events:
+            fact = event["payload"]
+            if fact.get("kind") == "seer_result" and (
+                fact["target_id"] == str(self.human)
+                and fact["is_wolf"]
+                or fact["target_id"] == target
+                and not fact["is_wolf"]
+            ):
+                return chosen
+        return next((o for o in options if o.parameters.get("target_id") == target), chosen)
+
     def _strategy(self, request, view):
         metadata = {**request.domain_metadata, "bot_version": self.bot_version}
         for event in view.public_events:
@@ -301,6 +363,8 @@ class QuickTable(WerewolfGame):
         options = [o for o in decision.action_space.options if o.action_type != "witch_save_and_poison"]
         if player.is_ai:
             chosen, speech = choose_move(self._strategy(decision, view), options, self.entropy)
+            if request == "VOTE" and self.citation and not self.state.pk_targets:
+                chosen = self._consider_citation(view, player, chosen, options)
             if self.bot_version >= 5 and request == "WOLF_TEAM_VOTE":
                 self._council(view, options, (chosen, speech))
         elif self.bot_version >= 5 and request == "WOLF_TEAM_VOTE":

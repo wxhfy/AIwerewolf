@@ -90,7 +90,9 @@ def test_drama_is_deterministic_across_turns_and_signup():
             speeches.append(move["speech"])
         moves.append(move)
     assert table["winner"] and speeches
-    assert [e["text"] for e in table["events"] if e["actor"] == 1 and e["kind"] == "speech"] == speeches
+    assert [
+        e["text"] for e in table["events"] if e["actor"] == 1 and e["kind"] == "speech" and not e.get("hearing")
+    ] == speeches
     assert QuickTable(22, 9, "play", "Seer", moves).play_turn() == table
 
 

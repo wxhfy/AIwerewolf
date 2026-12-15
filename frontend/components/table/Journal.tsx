@@ -174,7 +174,8 @@ export const Journal = memo(function Journal({
               players={players}
               human={human}
               seat={notebook ? seat : undefined}
-              revisit={notebook ? revisit : undefined}
+              revisit={notebook || e.reference ? revisit : undefined}
+              source={e.reference ? visible.find((item) => item.seq === e.reference && !item.private) : undefined}
             />
           ))
         )}
@@ -190,8 +191,10 @@ const JournalLine = memo(function JournalLine({
   human,
   seat,
   revisit,
+  source,
 }: {
   e: Turn;
+  source?: Turn;
   firstVote: boolean;
   players: Player[];
   human: number | null;
@@ -208,13 +211,15 @@ const JournalLine = memo(function JournalLine({
               {seat && "第 " + e.day + (e.kind === "whisper" ? " 夜 · " : " 天 · ")}
               {e.kind === "whisper"
                 ? "狼队密议"
-                : e.addressed
-                  ? `问 ${e.addressed} 号`
-                  : e.retort
-                    ? "回应追问"
-                    : e.pledge
-                      ? `当面报票 · ${e.pledge} 号`
-                      : phaseText[e.phase]}
+                : e.hearing
+                  ? { question: "票前对质", cite: "引用原话", reply: "回应对质" }[e.hearing]
+                  : e.addressed
+                    ? `问 ${e.addressed} 号`
+                    : e.retort
+                      ? "回应追问"
+                      : e.pledge
+                        ? `当面报票 · ${e.pledge} 号`
+                        : phaseText[e.phase]}
             </small>
           </b>
           <p>
@@ -224,6 +229,14 @@ const JournalLine = memo(function JournalLine({
                   .map((part, i) => (namesSeat(part, seat) ? <mark key={i}>{part}</mark> : part))
               : e.text}
           </p>
+          {source && (
+            <p className="quotedLine">
+              {source.actor} 号 <q>{source.text}</q>
+              {revisit && (
+                <button className="revisit" onClick={() => revisit(source.seq)}>听原话</button>
+              )}
+            </p>
+          )}
         </>
       ) : (
         <>

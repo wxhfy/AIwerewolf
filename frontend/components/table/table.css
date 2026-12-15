@@ -1333,3 +1333,40 @@
   .talkActions .sendQuestion { grid-area: 3/1; font-size: 14px; }
   .talkActions .talkForm button { grid-area: 3/2; }
 }
+
+.hearing {
+  display: grid;
+  gap: 8px;
+  padding: 5px 0;
+  min-width: 0;
+}
+.hearingHeading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.hearingHeading h2 { margin: 0; font-size: 19px; }
+.hearingHeading span { color: var(--accent); font-weight: 650; }
+.hearing p { margin: 0; font-size: 14px; }
+.hearingOptions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+  gap: 8px;
+}
+.hearingOptions button {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.hearingOptions button:not(:disabled):hover,
+.hearingOptions button:focus-visible { border-color: var(--accent); }
+.hearingOptions strong { color: var(--accent); font-size: 13px; }
+.hearingOptions q, .quotedLine { font-size: 14px; }
+.hearingPass { justify-self: start; min-height: 40px; }
+.quotedLine { border-inline-start: 2px solid var(--accent); padding-inline-start: 8px; }
