@@ -173,7 +173,8 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
     evidence = Counter()
     recent = []
     promised = None
-    debate = _Debate() if request.domain_metadata.get("bot_version") == 3 else None
+    version = request.domain_metadata.get("bot_version", 2)
+    debate = _Debate() if version >= 3 else None
     pledge = options[0].action_type == "pledge"
     legacy = request.domain_metadata.get("bot_version") == 1
     revealed = None if legacy else request.domain_metadata.get("revealed_idiot")
@@ -354,6 +355,17 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
         confirmed = {pid for pid, is_wolf in checks.items() if not is_wolf and not legacy}
         if revealed:
             confirmed.add(revealed)
+        if version >= 4 and not pack and kind in {"TRANSFER_BADGE", "GUARD"}:
+            # An unverified claim cannot outweigh a public contradiction or our own check.
+            avoid = set(debate.refuted) | set(debate.accusers.get(me["id"], ()))
+            avoid.update(pid for pid, is_wolf in checks.items() if is_wolf)
+            if kind == "TRANSFER_BADGE":
+                avoid.add(votes.get(me["id"]))
+            avoid.difference_update(confirmed)
+            viable = [o for o in targets if o.parameters["target_id"] not in avoid]
+            if not viable and kind == "TRANSFER_BADGE":
+                return next(o for o in options if not o.parameters.get("target_id")), ""
+            targets = viable or targets
         trusted = [o for o in targets if o.parameters["target_id"] in (pack or confirmed or claims)]
         return rng.choice(trusted or targets), ""
     return max(targets, key=lambda o: scores.get(o.parameters["target_id"], 0)), ""
@@ -402,7 +414,7 @@ def _speak(request, rng, target, seats, checks, votes, claims, pack, suspects, r
         )
     # With just a single good check, quieter seers can wait for a rival to claim.
     wait = (
-        request.domain_metadata.get("bot_version") == 3
+        request.domain_metadata.get("bot_version", 2) >= 3
         and day == 1
         and not claims
         and seats[me] % 3 != 0

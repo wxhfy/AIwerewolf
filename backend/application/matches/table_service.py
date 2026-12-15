@@ -2,6 +2,7 @@ import secrets
 
 from sqlalchemy import update
 
+from backend.application.matches.quick import CURRENT_BOT_VERSION
 from backend.application.matches.quick import IllegalMove
 from backend.application.matches.quick import QuickTable
 from backend.core.errors import ServiceError
@@ -17,7 +18,7 @@ def _run(setup: dict, moves: list) -> dict:
 
 
 def create(owner: str, setup: dict) -> str:
-    setup = {**setup, "bot_version": 3, "seed": secrets.randbits(60)}
+    setup = {**setup, "bot_version": CURRENT_BOT_VERSION, "seed": secrets.randbits(60)}
     projection = _run(setup, [])
     with SessionLocal.begin() as db:
         table = TableSession(owner=owner, setup=setup, moves=[], projection=projection)

@@ -85,7 +85,7 @@ class Table {
     ask(kind, player) {
         const options = optionsFor(kind, player, this.players, this.state);
         if (player.seat === this.human) {
-            if (this.version === 3 && kind === "TALK" && this.state.phase === "DAY_SPEECH") {
+            if (this.version >= 3 && kind === "TALK" && this.state.phase === "DAY_SPEECH") {
                 return this.discussionTurn(options);
             }
             return this.select(kind, options);

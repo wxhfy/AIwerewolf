@@ -66,11 +66,22 @@ class _LocalAdapter(WerewolfDecisionAdapter):
         return self.public + self._reasoning_events(view.private_events)
 
 
+CURRENT_BOT_VERSION = 4
+
+
 class QuickTable(WerewolfGame):
     pace_phases = False
     reveal_exile = True
 
-    def __init__(self, seed: int, count: int, mode: str, role: str | None, moves: list[dict], bot_version: int = 3):
+    def __init__(
+        self,
+        seed: int,
+        count: int,
+        mode: str,
+        role: str | None,
+        moves: list[dict],
+        bot_version: int = CURRENT_BOT_VERSION,
+    ):
         self.bot_version = bot_version
         roles = list(get_role_configuration(count))
         self.human = 1 if mode == "play" else None
@@ -193,7 +204,7 @@ class QuickTable(WerewolfGame):
             if event["type"] == "SYSTEM_MESSAGE" and event["payload"].get("notice") == "idiot":
                 metadata["revealed_idiot"] = event["payload"]["player_id"]
                 break
-        if self.bot_version == 3 and request.domain_metadata["request_kind"] == "WOLF_TEAM_VOTE":
+        if self.bot_version >= 3 and request.domain_metadata["request_kind"] == "WOLF_TEAM_VOTE":
             metadata["pack_proposal"] = next(
                 (
                     e["payload"]["target_id"]
@@ -215,7 +226,7 @@ class QuickTable(WerewolfGame):
         options = [o for o in decision.action_space.options if o.action_type != "witch_save_and_poison"]
         if player.is_ai:
             chosen, speech = choose_move(self._strategy(decision, view), options, self.entropy)
-        elif self.bot_version == 3 and request == "TALK" and self.state.phase == Phase.DAY_SPEECH:
+        elif self.bot_version >= 3 and request == "TALK" and self.state.phase == Phase.DAY_SPEECH:
             chosen, speech = self._discussion(player, options)
         else:
             chosen, speech = self._select(request, options)

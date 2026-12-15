@@ -41,7 +41,7 @@ def games(seeds):
     for seed in seeds if seeds is not None else [None]:
         for count in (8, 9, 10, 12):
             roles = dict.fromkeys(role.value for role in get_role_configuration(count))
-            for version in (1, 2, 3):
+            for version in (1, 2, 3, 4):
                 for choice in ("watch", None, *roles):
                     watch = choice == "watch"
                     yield {

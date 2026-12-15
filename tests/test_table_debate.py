@@ -165,3 +165,76 @@ def test_a_villager_challenges_the_person_who_falsely_claimed_to_check_them():
     assert f"{liar.seat}号" in reply.speech and "查杀" in reply.speech
     game.state.phase = Phase.DAY_VOTE
     assert game._ask(me, "VOTE").target_id == liar.id
+
+
+def test_sheriff_does_not_reward_a_disproved_accuser_but_old_game_keeps_its_badge():
+    moves = [
+        {"option": "attack:2"},
+        {"option": "stay"},
+        {"option": "vote:3"},
+        {"option": "ask:3"},
+        {"option": "talk", "speech": "我跳预言家，查杀3号。"},
+        {"option": "vote:3"},
+    ]
+
+    def transfer(version):
+        table = QuickTable(6, 9, "play", "Werewolf", moves, bot_version=version).play_turn()
+        assert any(e["actor"] == 3 and e.get("pledge") == 7 for e in table["events"])
+        assert any(e["actor"] == 3 and e["text"] == "放逐" and e["target"] == 1 for e in table["events"])
+        return next(e["target"] for e in table["events"] if e["kind"] == "badge" and e["actor"] == 3)
+
+    assert transfer(3) == 1
+    assert transfer(4) not in (1, 3)
+
+
+def test_seer_passes_badge_to_own_good_check_even_if_another_seat_claims_seer():
+    from backend.engine.models import EventType
+    from backend.engine.models import Phase
+    from backend.engine.models import Role
+
+    game = QuickTable(1, 9, "watch", None, [], bot_version=4)
+    me = next(p for p in game.state.players if p.role == Role.SEER)
+    liar, good = [p for p in game.state.players if p.id != me.id][:2]
+    game.state.day = 1
+    game.state.phase = Phase.NIGHT_SEER_ACTION
+    game._log(
+        EventType.PRIVATE_INFO,
+        "private",
+        {"kind": "seer_result", "target_id": good.id, "is_wolf": False},
+        visible_to=[me.id],
+    )
+    game.state.phase = Phase.DAY_SPEECH
+    game._log(EventType.CHAT_MESSAGE, "public", {"actor_id": liar.id, "speech": "我是预言家。"})
+    game.state.phase = Phase.BADGE_TRANSFER
+    me.alive = False
+    assert game._ask(me, "TRANSFER_BADGE").target_id == good.id
+
+
+def test_guard_reconsiders_a_claim_only_after_a_public_flip():
+    from backend.engine.models import EventType
+    from backend.engine.models import Phase
+    from backend.engine.models import Role
+
+    def choices(revealed):
+        game = QuickTable(2, 10, "watch", None, [], bot_version=4)
+        guard = next(p for p in game.state.players if p.role == Role.GUARD)
+        liar, victim = [p for p in game.state.players if p.id != guard.id][:2]
+        game.state.day = 1
+        game.state.phase = Phase.DAY_SPEECH
+        game._log(
+            EventType.CHAT_MESSAGE,
+            "public",
+            {"actor_id": liar.id, "speech": f"我是预言家，查杀{victim.seat}号。"},
+        )
+        game.state.phase = Phase.DAY_RESOLVE
+        data = {"player_id": victim.id}
+        if revealed:
+            data["revealed_camp"] = "village"
+        game._log(EventType.PLAYER_DIED, "public", data)
+        victim.alive = False
+        game.state.day = 2
+        game.state.phase = Phase.NIGHT_GUARD_ACTION
+        return {game._ask(guard, "GUARD").target_id == liar.id for _ in range(8)}
+
+    assert choices(False) == {True}
+    assert choices(True) == {False}

@@ -34,7 +34,7 @@ function observe({ events, day, me, players, version }) {
     const claims = new Set(), cleared = new Set(), suspects = new Set();
     const pressure = [], evidence = [];
     const today = new Set(), mine = new Set();
-    const debate = version === 3;
+    const debate = version >= 3;
     const stated = new Map(), broken = new Map(), refuted = new Map(), pointed = new Map(), accusers = new Map();
     const spoken = new Set();
     const vouches = new Map(), shield = new Map(), exposed = new Map();
@@ -155,7 +155,7 @@ export function chooseMove(view) {
             if (suspects.has(seat)) value += 6;
             if (cleared.has(seat) || claims.has(seat)) value -= 3.5;
         }
-        if (version === 3) {
+        if (version >= 3) {
             if (challenges(seat)) value += pack.length ? 7 : 14;
             if (!pack.length) {
                 if (exposed.has(seat)) value += 3.4;
@@ -190,7 +190,7 @@ export function chooseMove(view) {
         promised = target;
     }
     if (talk) {
-        if (version === 3 && kind === "TALK" && view.phase === "DAY_SPEECH") {
+        if (version >= 3 && kind === "TALK" && view.phase === "DAY_SPEECH") {
             const n = target;
             let line;
             if (challenged && !checks.size) {
@@ -233,7 +233,7 @@ export function chooseMove(view) {
         targets = prefer(targets, o => o.target !== revealed);
         targets = prefer(targets, o => !checks.has(o.target));
     } else if (kind === "WOLF_TEAM_VOTE") {
-        const proposal = version === 3 && view.events.find(e => e.day === day && e.private && e.kind === "skill" && e.text === "提议夜袭")?.target;
+        const proposal = version >= 3 && view.events.find(e => e.day === day && e.private && e.kind === "skill" && e.text === "提议夜袭")?.target;
         if (proposal && rng.random() < (claims.has(proposal) ? 0.86 : 0.58)) {
             const agreement = targets.find(o => o.target === proposal);
             if (agreement) return move(agreement);
@@ -251,6 +251,14 @@ export function chooseMove(view) {
         const confirmed = new Set();
         if (version !== 1) for (const [seat, wolf] of checks) if (!wolf) confirmed.add(seat);
         if (revealed) confirmed.add(revealed);
+        if (version >= 4 && !pack.length && (kind === "TRANSFER_BADGE" || kind === "GUARD")) {
+            const avoid = new Set([...refuted.keys(), ...(observed.accusers.get(me.seat) ?? [])]);
+            for (const [seat, wolf] of checks) if (wolf) avoid.add(seat);
+            if (kind === "TRANSFER_BADGE") avoid.add(votes.get(me.seat));
+            const viable = targets.filter(o => confirmed.has(o.target) || !avoid.has(o.target));
+            if (!viable.length && kind === "TRANSFER_BADGE") return move(options.find(o => o.target == null));
+            if (viable.length) targets = viable;
+        }
         const trusted = pack.length ? new Set(pack) : confirmed.size ? confirmed : claims;
         return move(rng.choice(prefer(targets, o => trusted.has(o.target))));
     }
@@ -276,7 +284,7 @@ function speak({ kind, me, players, events, phase, pack, rng, version, day }, ob
         ];
         return fresh(claimed ? lines : lines.slice(0, 1));
     }
-    const wait = version === 3 && day === 1 && !claims.size && me.seat % 3 !== 0 && kind === "TALK" && phase === "DAY_SPEECH";
+    const wait = version >= 3 && day === 1 && !claims.size && me.seat % 3 !== 0 && kind === "TALK" && phase === "DAY_SPEECH";
     if (checks.size && !wait && (kind !== "SHERIFF_CLOSING" || !claimed)) {
         const last = [...checks.keys()].at(-1);
         if (checks.get(last)) return `我验的是${last}号，确实是狼，可惜已经出局了。现在我怀疑${n}号。`;
