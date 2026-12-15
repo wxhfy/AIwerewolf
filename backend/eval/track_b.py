@@ -825,11 +825,12 @@ class TrackBValidator:
                     )
                 )
                 continue
-            expected = round(
-                float(score_payload.get("adjusted_final_score") or score_payload.get("final_score") or 0.0), 2
-            )
+            # Review penalties can legitimately reduce a nonzero base score to zero.
+            adjusted = score_payload.get("adjusted_final_score")
+            source = adjusted if adjusted is not None else score_payload.get("final_score")
+            expected = round(float(source), 2) if source is not None else None
             actual = round(float(entry.get("adjusted_final_score") or 0.0), 2)
-            if expected != actual:
+            if expected != actual or entry.get("adjusted_final_score") is None:
                 issues.append(
                     self._issue(
                         "ScoreConsistencyGate",

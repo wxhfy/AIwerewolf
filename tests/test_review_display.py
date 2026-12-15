@@ -55,3 +55,30 @@ def test_scoreboard_separates_rank_from_confirmed_seat_even_for_identical_names(
     assert "4 号" in first and "AI4" not in first
     assert "AI1" in second and "41.0" in second and "02" in second
     assert "sb-seat" not in legacy
+
+
+def test_adjusted_zero_is_a_valid_final_score_and_mismatches_still_block():
+    from backend.eval.track_b import TrackBValidator
+
+    score = {"player_id": "p5", "final_score": 1.3, "adjusted_final_score": 0.0}
+    row = {"player_id": "p5", "adjusted_final_score": 0.0}
+    report = {"metadata": {"player_scores": [score]}, "scoreboard": [row]}
+    check = TrackBValidator()._score_consistency
+    assert not check(report, "0.0")
+    del row["adjusted_final_score"]
+    assert any(item.blocking for item in check(report, "0.0"))
+    row["adjusted_final_score"] = 1.3
+    assert any(item.issue_type == "score_mismatch" and item.blocking for item in check(report, "1.3"))
+    del score["adjusted_final_score"]
+    assert not check(report, "1.3")
+
+
+def test_score_rounding_matches_table_to_fixed_one_at_binary_midpoints():
+    renderer = HTMLReviewRenderer()
+    for score, expected in ((66.25, "66.3"), (65.75, "65.8"), (0, "0.0"), (84.35, "84.3")):
+        rows = [{"player_id": "a", "adjusted_final_score": score}]
+        board = renderer._build_scoreboard(rows, 100, {"a": "AI1"})
+        assert f'class="sb-score">{expected}</span>' in board
+        card = renderer._build_player_reviews(rows, 100)
+        assert f">{expected}</span>" in card
+        assert f"最终得分</span><strong>{expected}</strong>" in card

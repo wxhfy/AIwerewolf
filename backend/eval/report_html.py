@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import ROUND_HALF_UP
+from decimal import Decimal
 from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -10,6 +12,11 @@ if TYPE_CHECKING:
     from backend.eval.track_b import PublishedReviewDocument
 
 REPORT_CSS = Path(__file__).with_name("report.css").read_text(encoding="utf-8")
+
+
+def _display_score(value: float) -> str:
+    """Match Number.toFixed(1) on the same binary float, including exact ties."""
+    return str(Decimal.from_float(value).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
 
 
 def _label(value) -> str:
@@ -149,7 +156,7 @@ class HTMLReviewRenderer:
     <span class="sb-meta">{role} · <span class="{side_cls}">{_label(align)}</span></span>
   </div>
   <div class="sb-bar-track"><div class="sb-bar" style="width:{pct:.0f}%"></div></div>
-  <span class="sb-score">{score:.1f}</span>
+  <span class="sb-score">{_display_score(score)}</span>
 </div>""")
         return f"""<section class="section">
 <h2 class="section-title">玩家评分榜</h2>
@@ -184,15 +191,15 @@ class HTMLReviewRenderer:
   <span class="pc-index">#{i + 1}</span>
   <span class="pc-name">{name}</span>
   <span class="pc-role">{role} · {_label(align)}</span>
-  <span class="pc-score-badge" style="--pct:{pct:.0f}%">{score:.1f}</span>
+  <span class="pc-score-badge" style="--pct:{pct:.0f}%">{_display_score(score)}</span>
   <svg class="pc-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
 </summary>
 <div class="pc-body">
   <p class="pc-overall">{overall}</p>
   <div class="pc-score-grid">
-    <div class="pc-score-item"><span class="pc-sl">过程分</span><strong>{process:.1f}</strong></div>
-    <div class="pc-score-item"><span class="pc-sl">胜负加成</span><strong>{outcome:.1f}</strong></div>
-    <div class="pc-score-item"><span class="pc-sl">最终得分</span><strong>{score:.1f}</strong></div>
+    <div class="pc-score-item"><span class="pc-sl">过程分</span><strong>{_display_score(process)}</strong></div>
+    <div class="pc-score-item"><span class="pc-sl">胜负加成</span><strong>{_display_score(outcome)}</strong></div>
+    <div class="pc-score-item"><span class="pc-sl">最终得分</span><strong>{_display_score(score)}</strong></div>
   </div>
   <p class="pc-speech">{speech}</p>
   <p class="pc-score-note">{score_summary}</p>
