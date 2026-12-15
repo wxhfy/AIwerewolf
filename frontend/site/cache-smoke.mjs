@@ -2,13 +2,14 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 
+const assetsToShare = ["engine-0.bin", "engine-1.bin", "engine-2.bin", "engine-3.bin", "stdlib.bin", "decoder.wasm", "rules.zip"];
 const browser = await chromium.launch();
 try {
     const context = await browser.newContext();
     const counts = new Map();
     await context.route("**/*", async (route) => {
         const path = new URL(route.request().url()).pathname.split("/").at(-1);
-        if (["engine.bin", "python_stdlib.zip", "decoder.wasm"].includes(path)) {
+        if (assetsToShare.includes(path)) {
             counts.set(path, (counts.get(path) || 0) + 1);
         }
         await route.continue();
@@ -35,7 +36,7 @@ try {
     });
     await page.goto(process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/");
     await page.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes");
-    for (const path of ["engine.bin", "python_stdlib.zip", "decoder.wasm"]) {
+    for (const path of assetsToShare) {
         assert.equal(counts.get(path), 1, path + " should not be downloaded twice");
     }
     await page.waitForFunction(() => {
@@ -86,12 +87,33 @@ try {
     await partial.close();
 
     const retry = await browser.newPage();
-    await retry.route("**/engine.bin", (route) => route.abort(), { times: 1 });
+    let failLast;
+    const hold = new Promise(resolve => { failLast = resolve; });
+    let firstPartRequests = 0;
+    await retry.route("**/engine-1.bin", async route => {
+        firstPartRequests++;
+        await route.continue();
+    });
+    await retry.route("**/engine-0.bin", async route => {
+        await hold;
+        await route.abort();
+    }, { times: 1 });
     await retry.goto(process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/");
+    await retry.evaluate(async () => {
+        const until = performance.now() + 20000;
+        while (performance.now() < until) {
+            const key = (await caches.keys()).find(name => name.startsWith("moon-boot:"));
+            if (key && await (await caches.open(key)).match("./engine-1.bin")) return;
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        throw new Error("First verified part was never saved");
+    });
+    failLast();
     await retry.waitForFunction(() => document.documentElement.dataset.engine === "failed", null, { timeout: 15000 });
     await retry.getByRole("button", { name: "旁观", exact: true }).click();
     await retry.locator(".seat").first().waitFor();
-    console.log("PASS 首次下载中断后可原页重试");
+    assert.equal(firstPartRequests, 1);
+    console.log("PASS 首次中断原页重试，复用已校验的引擎分片");
 } finally {
     await browser.close();
 }

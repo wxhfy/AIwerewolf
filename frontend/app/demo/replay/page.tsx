@@ -3,6 +3,8 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { demoReplay as record } from "@/lib/demoReplayData";
 import Shell from "@/components/table/Shell";
+import Speech from "@/components/table/Speech";
+import { cue } from "@/components/table/sound";
 import Portrait from "@/components/table/Portrait";
 import { Scene } from "@/components/table/Scene";
 import { roles, Role } from "@/components/table/model";
@@ -31,6 +33,10 @@ export default function FixedReplayDemoPage() {
   // Chapter buttons can skip over the first action of a new day.
   const change = previous < 0 || previous === steps.length || night(previous) !== dark;
   const kind = done ? "end" : dark ? "night" : "day";
+  const sound = change || done ? kind : step.kind;
+  useEffect(() => {
+    cue(sound);
+  }, [sound, index]);
   useEffect(() => {
     if (!running || done || help) return;
     const timeout = setTimeout(
@@ -73,7 +79,11 @@ export default function FixedReplayDemoPage() {
                   第 {step.day} {dark ? "夜" : "天"}<span>{done ? "终局" : step.phaseLabel}</span>
                 </div>
                 <h1 className="announcer">{done ? result.winnerLabel : actor.seat + " 号 " + actor.name}</h1>
-                <p aria-live="polite">{done ? "全局 MVP " + result.mvp : step.text}</p>
+                {!done && step.kind === "talk" ? (
+                  <Speech text={step.text} animate={running && speed === 1} />
+                ) : (
+                  <p aria-live="polite">{done ? "全局 MVP " + result.mvp : step.text}</p>
+                )}
               </div>
             </section>
             <div className="gameBar">

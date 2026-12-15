@@ -2,6 +2,10 @@ import type { Table } from "./model";
 import { TableError } from "./errors";
 
 export const browserOnly = false;
+// Service tables are always created by the API, without a browser runtime.
+export async function waitForTable() {
+  return true;
+}
 const api = "/api/v1/tables";
 
 export async function post(path: string, payload: object) {

@@ -1,4 +1,4 @@
-import { build } from "esbuild";
+import { build, transform } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { brotliCompressSync } from "node:zlib";
 import { createHash } from "node:crypto";
@@ -36,14 +36,35 @@ cpSync("../public/moon", "dist/moon", {
         return !normalized.includes("/.") && (!statSync(src).isFile() || /\.(webp|woff2|txt)$/.test(src));
     },
 });
-cpSync("index.html", "dist/index.html");
-for (const file of ["pyodide.asm.js", "pyodide-lock.json"])
-    cpSync("node_modules/pyodide/" + file, "dist/" + file);
+
 const read = (path) => readFileSync(path, "utf8");
-// Pages does not allow custom Content-Encoding headers. The worker decodes
-// this binary in the background, independently of browser Brotli support.
-writeFileSync("dist/engine.bin", brotliCompressSync(readFileSync("node_modules/pyodide/pyodide.asm.wasm")));
+let html = read("index.html");
+for (const loader of ["css", "js"]) {
+    const { code } = await transform(read("arrival." + loader), { loader, minify: true });
+    html = html.replace("/* arrival." + loader + " */", () => code);
+}
+writeFileSync("dist/index.html", html);
+cpSync("node_modules/pyodide/pyodide.asm.js", "dist/pyodide.asm.js");
+// No third-party Python packages are installed by the offline game.
+const { info } = JSON.parse(read("node_modules/pyodide/pyodide-lock.json"));
+writeFileSync("dist/pyodide-lock.json", JSON.stringify({ info, packages: {} }));
+// Pages doesn't support custom Content-Encoding. Split after compression so
+// small parallel requests share a dictionary and retries can reuse good parts.
+const engine = brotliCompressSync(readFileSync("node_modules/pyodide/pyodide.asm.wasm"));
+const size = Math.ceil(engine.length / 4);
+const parts = Array.from({ length: 4 }, (_, i) => {
+    const name = `engine-${i}.bin`;
+    writeFileSync("dist/" + name, engine.subarray(i * size, (i + 1) * size));
+    return name;
+});
+writeFileSync("dist/stdlib.bin", brotliCompressSync(readFileSync("dist/python_stdlib.zip")));
+rmSync("dist/python_stdlib.zip");
 cpSync("node_modules/brotli-dec-wasm/pkg/brotli_dec_wasm_bg.wasm", "dist/decoder.wasm");
+const bootFiles = [...parts, "stdlib.bin", "decoder.wasm", "rules.zip"];
+const digest = (file) => "sha256-" + createHash("sha256").update(readFileSync("dist/" + file)).digest("base64");
+const boot = Object.fromEntries(bootFiles.map(file => [
+    file, { size: statSync("dist/" + file).size, integrity: digest(file) },
+]));
 // Only the bundled Pyodide loader receives our fetch adapter.
 const loader = read("node_modules/pyodide/pyodide.js");
 await build({
@@ -51,7 +72,11 @@ await build({
     outfile: "dist/worker.js",
     bundle: true,
     platform: "browser",
-    define: { "import.meta.url": "self.location.href" },
+    define: {
+        "import.meta.url": "self.location.href",
+        BOOT_FILES: JSON.stringify(boot),
+        ENGINE_PARTS: JSON.stringify(parts),
+    },
     banner: { js: `function installRuntime(fetch) {\n${loader}\n}` },
 });
 writeFileSync(
@@ -101,15 +126,7 @@ writeFileSync("dist/game.css", reset.css + "\n" + read("dist/game.css").replaceA
 const files = readdirSync("dist", { recursive: true })
     .filter((f) => statSync("dist/" + f).isFile())
     .sort();
-const integrity = Object.fromEntries(
-    files.map((file) => [
-        file,
-        "sha256-" +
-            createHash("sha256")
-                .update(readFileSync("dist/" + file))
-                .digest("base64"),
-    ]),
-);
+const integrity = Object.fromEntries(files.map(file => [file, digest(file)]));
 const hash = createHash("sha256").update(JSON.stringify(integrity));
 const worker = read("sw.js");
 const version = hash.update(worker).digest("hex").slice(0, 16);

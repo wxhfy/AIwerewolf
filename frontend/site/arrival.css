@@ -1,0 +1,103 @@
+body { margin: 0; background: #f1e8cf }
+#arrival {
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  text-align: center;
+  color: #29453c;
+  background: radial-gradient(ellipse at 50% 40%, #fff9e8, #f2ead4 57%, #e3ddc8);
+  font: 15px/1.7 "Songti SC", SimSun, serif;
+  letter-spacing: .08em;
+}
+#arrival[open] { display: grid; place-content: safe center }
+#arrival [hidden], #arrival:not([open]) { display: none }
+#arrival::backdrop { background: #f2ead4 }
+#arrival .mountains { display: block; width: min(84vw, 400px); margin: 0 auto -8px }
+#arrival strong { font: 600 clamp(30px, 6vw, 42px)/1.4 "Songti SC", SimSun, serif; letter-spacing: .35em; padding-left: .35em }
+#arrival p { margin: 8px auto; font: inherit }
+#arrival button {
+  box-sizing: border-box;
+  font: inherit;
+  color: inherit;
+  background: none;
+  padding: 0;
+  border: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+#arrival button:focus-visible { outline: 2px dashed #923821; outline-offset: 2px }
+#lights {
+  position: relative;
+  width: min(91vw, 380px);
+  margin: 16px auto 0;
+  display: flex;
+  justify-content: center;
+}
+#lights::before { content: ""; position: absolute; inset: -12px 0 auto; height: 18px; border-bottom: 1px solid #785a35; border-radius: 0 0 50% 50% }
+#lights button { width: 19%; height: 106px; position: relative; color: #796b50 }
+#lights button:nth-child(2n) { padding-top: 4px }
+#lights button:nth-child(3) { padding-top: 6px }
+#lights button svg { display: block; width: min(16vw, 62px); margin: auto; overflow: visible; transform-origin: 50% 0 }
+#lights button::after { content: attr(data-key); font-size: 13px; font-variant-numeric: tabular-nums }
+#lights button[data-lit] { color: #a4301a; font-weight: bold }
+#lights [data-lit] svg { filter: drop-shadow(0 5px 9px #e68d2d88) }
+#lights [data-lit] .shade { fill: #c03920 }
+#lights [data-lit] .rib { stroke: #ffd88e }
+#arrival #streak { display: block; color: #923821; min-height: 26px; font-size: 15px }
+#arrival .meter {
+  position: relative;
+  width: min(62vw, 272px);
+  margin: 23px auto 12px;
+}
+#percent {
+  position: absolute;
+  left: calc(100% + 9px);
+  top: 50%;
+  transform: translateY(-50%);
+  font: 14px/1 Georgia, serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: normal;
+}
+#arrival progress {
+  display: block; appearance: none; width: 100%; height: 5px;
+  margin: 0; background: #29453c22; border: 0; color: #a43823;
+}
+#arrival progress::-webkit-progress-bar { background: transparent }
+#arrival progress::-webkit-progress-value { background: #a43823 }
+#arrival progress::-moz-progress-bar { background: #a43823 }
+#arrival progress:indeterminate { background: linear-gradient(90deg, transparent, #a43823, transparent) center/45% 100% no-repeat, #29453c22 }
+#arrivalText { font-size: 14px; letter-spacing: .04em; font-variant-numeric: tabular-nums }
+#arrival .routes { min-height: 54px; margin-top: 12px }
+#arrival .routes button { padding: 7px 20px; color: #873520; border: 1px solid #96371f99; font-size: 16px }
+@media (prefers-reduced-motion: no-preference) {
+  #arrival progress::-webkit-progress-value { transition: width .14s linear }
+  #arrival progress:indeterminate { animation: arrivalBrush 1.6s ease-in-out infinite alternate }
+  @keyframes arrivalBrush { from { background-position-x: 0 } to { background-position-x: 100% } }
+  #lights [data-lit] svg { animation: lanternSwing 1.5s ease-in-out infinite alternate }
+  @keyframes lanternSwing { from { transform: rotate(-6deg) } to { transform: rotate(6deg) } }
+}
+@media (max-height: 520px) {
+  #arrival .mountains { display: none }
+  #arrival #lights, #arrival .meter { margin-top: 8px }
+  #arrival strong { font-size: 24px }
+  #arrival p { margin: 2px auto }
+  #arrival .routes { margin-top: 5px; min-height: 42px }
+  #lights button { height: 86px }
+  #lights button svg { width: 48px }
+}
+#arrival > div:focus { outline: none }
+@media (prefers-reduced-motion: no-preference) {
+  #arrival, #arrival::backdrop {
+    transition: opacity .24s ease, display .24s allow-discrete, overlay .24s allow-discrete;
+  }
+  #arrival:not([open]), #arrival:not([open])::backdrop { opacity: 0; pointer-events: none }
+  #arrival[open] > div { animation: spreadInk .28s ease-out }
+  @keyframes spreadInk { from { opacity: .65; transform: translateY(5px) } }
+}

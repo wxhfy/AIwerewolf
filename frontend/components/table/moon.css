@@ -197,7 +197,9 @@
 }
 .goldBtn {
   color: #fff3d6;
-  background: url("/moon/paint.webp") center/100% 100% no-repeat;
+  background:
+    url("/moon/paint.webp") center/100% 100% no-repeat,
+    linear-gradient(#a53523, #a53523) center/80% 62% no-repeat;
 }
 .lineBtn {
   color: var(--ink);
@@ -682,3 +684,35 @@
     display: none;
   }
 }
+
+.villageLinks {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  margin-top: 8px;
+}
+.villageLinks button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 42px;
+  font: 600 16px var(--serif);
+  text-shadow: 0 1px 4px #fff5df;
+}
+.villageLinks button:hover { color: var(--red) }
+.villageLinks + .siteNote { margin-top: 3px }
+@media (prefers-reduced-motion: no-preference) {
+  .moonDialog[open] { animation: openSheet .22s cubic-bezier(.2,.7,.2,1) }
+  .moonDialog[open]::backdrop { animation: soften .2s ease-out }
+  .moonApp .lineup, .moonApp .playLayout, .moonApp .lobbyBody, .moonApp .excerpt {
+    animation: enterVillage .25s ease-out;
+  }
+  .moonApp .loading:not([role="alert"]) { animation: soften .16s ease .18s backwards }
+  @keyframes enterVillage { from { opacity: .35; translate: 0 5px } }
+  @keyframes openSheet { from { opacity: 0; transform: translateY(10px) scale(.99) } }
+  @keyframes soften { from { opacity: 0 } }
+}
+
+.moonDialog[data-closing] { pointer-events: none }
+.moonDialog[data-closing]::backdrop { opacity: 0; transition: opacity .13s }

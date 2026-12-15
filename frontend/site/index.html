@@ -9,15 +9,59 @@
       content="月隐村，水墨山村中的狼人杀。选一个身份入座，或旁观一局。支持 8、9、10、12 人局，本机自动存档。"
     />
     <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="./game.css" />
-    <link rel="preload" as="image" href="./moon/title.webp" fetchpriority="high" />
-    <link rel="preload" as="image" href="./moon/ink.webp" fetchpriority="high" />
-    <link rel="preload" as="font" type="font/woff2" href="./moon/hand.woff2" crossorigin />
+    <link rel="preload" as="script" href="./game.js" fetchpriority="high" />
+    <link rel="preload" as="style" href="./game.css" />
+    <link rel="preload" as="image" href="./moon/title.webp" />
     <link rel="license" href="./licenses.txt" />
     <title>月隐村 · AI 狼人杀</title>
+    <style>/* arrival.css */</style>
   </head>
   <body>
-    <div id="root">正在进入月隐村…</div>
-    <script defer src="./game.js"></script>
+    <div id="root"></div>
+    <dialog id="arrival" aria-label="月隐村 · 灯火引路">
+      <div tabindex="-1" autofocus>
+        <svg class="mountains" aria-hidden="true" viewBox="0 0 400 108">
+          <defs>
+            <linearGradient id="mist" x2="0" y2="1">
+              <stop stop-color="#315049"/><stop offset="1" stop-color="#315049" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+          <circle cx="238" cy="37" r="19" fill="#bd5038"/>
+          <g fill="url(#mist)">
+            <path opacity=".42" d="M0 96 64 73 82 74 122 53 136 54 170 21 178 28 189 24 208 48 218 51 226 60 288 77 313 67 400 96Z"/>
+            <path opacity=".78" d="M24 98 82 78 102 81 117 70 128 69 156 54 171 61 208 85 229 81 260 57 269 60 286 42 298 54 305 53 324 70 374 98Z"/>
+            <path d="M50 103 110 96 148 80 161 81 173 73 214 94 236 91 256 81 275 85 294 73 354 103Z"/>
+          </g>
+          <path d="M93 34q6 0 9 5 1-6 8-9m-1-9q4 0 6 3 1-4 5-5" stroke="#29453c" fill="none" stroke-width="1.5"/>
+        </svg>
+        <strong>月隐村</strong>
+        <p>点红灯，或按对应数字键</p>
+        <div id="lights" role="group" aria-label="灯火引路"></div>
+        <output id="streak" aria-live="polite">连中 0 盏</output>
+        <div class="meter">
+          <progress aria-label="加载进度"></progress>
+          <span id="percent"></span>
+        </div>
+        <div id="arrivalText">加载中</div>
+        <div class="routes">
+          <button id="leave" hidden>先逛大厅</button>
+          <button id="reload" hidden onclick="location.reload()">重新加载</button>
+        </div>
+      </div>
+    </dialog>
+    <template id="lantern">
+      <button type="button">
+        <svg aria-hidden="true" viewBox="0 0 60 80" fill="none" stroke="currentColor">
+          <path d="M30 0v14m0 44v15m-2-6-1 10m5-10 1 10"/>
+          <path fill="currentColor" d="M20 12h20v4H20zm0 45h20v4H20z"/>
+          <rect class="shade" x="7" y="16" width="46" height="41" rx="17" fill="#efe2c3"/>
+          <path class="rib" opacity=".72" d="M23 17c-12 8-12 32 0 39m14-39c12 8 12 32 0 39m-7-39v39M9 29h42M9 44h42"/>
+          <path d="M26 64h8" stroke-width="3"/>
+        </svg>
+      </button>
+    </template>
+    <noscript>请开启 JavaScript 后重新打开游戏。</noscript>
+    <script>/* arrival.js */</script>
+    <script defer src="./game.js" onerror="window.arrival.failed()"></script>
   </body>
 </html>

@@ -1,5 +1,6 @@
 "use client";
 
+import Speech from "./Speech";
 import type { useRoomStream } from "@/hooks/useRoomStream";
 import { apiUrl } from "@/lib/api";
 import Link from "next/link";
@@ -208,13 +209,17 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
                   <span>{finished ? "终局" : phaseName}</span>
                 </div>
                 <h1 className="announcer">{headline}</h1>
-                <p aria-live="polite">
-                  {event.kind === "night"
-                    ? "夜幕降临，村民回到了各自的家中。"
-                    : event.kind === "day" && !overnight.length
-                      ? "新的一天开始了。"
-                      : summary}
-                </p>
+                {event.kind === "speech" ? (
+                  <Speech text={summary} animate={!paused && speed === 1} />
+                ) : (
+                  <p aria-live="polite">
+                    {event.kind === "night"
+                      ? "夜幕降临，村民回到了各自的家中。"
+                      : event.kind === "day" && !overnight.length
+                        ? "新的一天开始了。"
+                        : summary}
+                  </p>
+                )}
               </div>
             </section>
             <div className="gameBar">
@@ -304,7 +309,7 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
                 );
               })}
             </div>
-            <div className="commandPanel">
+            <div className="commandPanel" data-your-turn={(!!prompt && !busy) || undefined}>
               {finished ? (
                 <div className="ending">
                   <div className="turnRow">

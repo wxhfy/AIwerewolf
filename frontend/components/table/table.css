@@ -1075,25 +1075,33 @@
 .seat .badge {
   animation: sealFall 0.55s ease-out;
 }
-.seat.acting .avatar::before {
+/* The light follows the current actor, not their private role. */
+.seat.acting:not(.gone) .avatar::before {
   content: "";
   position: absolute;
-  bottom: 0;
-  width: 100%;
+  z-index: 1;
+  inset: auto 6% 0;
   height: 3px;
-  left: 0;
-  background: #ffdd8b;
-  transform-origin: left;
-  animation: speaking 1.5s ease-in-out infinite alternate;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, #ffd682 24%, #fff4ba 50%, #ffd682 76%, transparent);
+  box-shadow: 0 -3px 13px 2px #f6b555cc;
+  animation: breathing 2.4s ease-in-out infinite;
 }
-@keyframes speaking {
-  0% {
-    transform: scaleX(0.1);
-  }
-  100% {
-    transform: scaleX(1);
-  }
+.commandPanel[data-your-turn] { position: relative }
+.commandPanel[data-your-turn]::before {
+  content: "";
+  position: absolute;
+  inset: 0 12% auto;
+  height: 2px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--red), transparent);
+  animation: breathing 2.4s ease-in-out infinite;
 }
+@keyframes breathing {
+  0%, 100% { opacity: .42; transform: scaleX(.72) }
+  48% { opacity: 1; transform: scaleX(1) }
+}
+.announcement p[data-typing] { cursor: pointer }
 @media (max-width: 720px) {
   .panorama:has(.speechText) .landscape:after {
     background: linear-gradient(90deg, #ede4cd 7%, #ede4cdf5 63%, transparent 86%);

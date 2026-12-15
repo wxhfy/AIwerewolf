@@ -30,28 +30,50 @@ let worker;
 let serial = 0;
 let loadingTimer;
 let ready = false;
+let waiting;
 function failed() {
   clearTimeout(loadingTimer);
   ready = false;
   worker?.terminate();
   worker = undefined;
   document.documentElement.dataset.engine = "failed";
-  for (const { reject } of pending.values()) reject(new TableError(503, "引擎加载失败，请联网后重试。"));
+  waiting?.reject(new TableError(503, "加载中断，请检查网络后重试。"));
+  waiting = undefined;
+  window.arrival.update("failed");
+  for (const { reject } of pending.values()) reject(new TableError(503, "加载失败，请联网后重试。"));
   pending.clear();
 }
 export function prepare() {
   if (worker) return;
   document.documentElement.dataset.engine = "loading";
+  window.arrival.update("loading");
   // Downloading Python on a cold connection can take longer than a move.
-  worker = new Worker("./worker.js");
+  const early = window.earlyEngine;
+  delete window.earlyEngine;
+  document.documentElement.style.removeProperty("--loaded");
+  try {
+    worker = early?.worker ?? new Worker("./worker.js");
+  } catch {
+    failed();
+    return;
+  }
   loadingTimer = setTimeout(failed, 10 * 60 * 1000);
   worker.onerror = failed;
   worker.onmessage = ({ data }) => {
+    if (data.progress) {
+      const { received, total } = data.progress;
+      window.arrival.update("loading", received, total);
+      document.documentElement.style.setProperty("--loaded", (received * 100 / total) + "%");
+      return;
+    }
     if (data.ready) {
       clearTimeout(loadingTimer);
       ready = true;
       for (const task of pending.values()) task.start();
       document.documentElement.dataset.engine = "ready";
+      window.arrival.update("ready");
+      waiting?.resolve(true);
+      waiting = undefined;
       window.dispatchEvent(new Event("moon-ready"));
       return;
     }
@@ -62,9 +84,24 @@ export function prepare() {
     if (data.error) task.reject(new TableError(422, data.error));
     else task.resolve(data.result);
   };
+  if (early?.data) worker.onmessage({ data: early.data });
+}
+// Only queue the intent. Cancellation never creates or persists a table.
+export async function waitForTable() {
+  prepare();
+  if (!worker) throw new TableError(503, "此浏览器暂时无法启动牌桌。");
+  if (ready) return true;
+  return new Promise((resolve, reject) => {
+    waiting = { resolve, reject };
+    window.arrival.queue(() => {
+      waiting = undefined;
+      resolve(false);
+    });
+  });
 }
 function simulate(game) {
   prepare();
+  if (!worker) return Promise.reject(new TableError(503, "此浏览器暂时无法启动牌桌。"));
   const id = ++serial;
   let timeout;
   return new Promise((resolve, reject) => {

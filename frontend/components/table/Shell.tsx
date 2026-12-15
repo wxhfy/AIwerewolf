@@ -6,27 +6,10 @@ import Link from "next/link";
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { Icon, Sigil } from "./Icon";
 import { historyList, Role, roles, wolf } from "./model";
+import { chime, silence } from "./sound";
 import "./moon.css";
 
-let context: AudioContext | undefined;
-export function chime(frequency = 440) {
-  if (localStorage.getItem("moon.sound") !== "yes" || !window.AudioContext) return;
-  context ??= new AudioContext();
-  if (context.state === "suspended") void context.resume();
-  const start = context.currentTime;
-  [1, 1.5, 2].forEach((ratio, i) => {
-    const oscillator = context!.createOscillator(),
-      gain = context!.createGain();
-    oscillator.frequency.value = frequency * ratio;
-    const when = start + i * 0.055;
-    gain.gain.setValueAtTime(0, when);
-    gain.gain.linearRampToValueAtTime(0.045 / (i + 1), when + 0.024);
-    gain.gain.exponentialRampToValueAtTime(0.0001, when + 1.6);
-    oscillator.connect(gain).connect(context!.destination);
-    oscillator.start(when);
-    oscillator.stop(when + 1.65);
-  });
-}
+export { chime };
 
 export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -35,20 +18,34 @@ export function Modal({ title, close, children }: { title: string; close: () => 
     dialog.showModal();
     return () => dialog.close();
   }, []);
+  function dismiss() {
+    const dialog = ref.current;
+    if (!dialog || dialog.dataset.closing) return;
+    if (!dialog.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) return close();
+    dialog.dataset.closing = "true";
+    const fade = dialog.animate([{ opacity: 1 }, { opacity: 0, transform: "translateY(6px)" }], 130);
+    fade.onfinish = () => {
+      delete dialog.dataset.closing;
+      if (dialog.open) close();
+    };
+  }
   return (
     <dialog
       className="moonDialog"
       ref={ref}
       aria-label={title}
-      onCancel={close}
+      onCancel={(event) => {
+        event.preventDefault();
+        dismiss();
+      }}
       onClick={(e) => {
-        if (e.target === ref.current) close();
+        if (e.target === ref.current) dismiss();
       }}
     >
       <div className="modalPane">
         <div className="between">
           <h2>{title}</h2>
-          <button aria-label="关闭" className="circleBtn" onClick={close}>
+          <button aria-label="关闭" className="circleBtn" onClick={dismiss}>
             <Icon name="close" />
           </button>
         </div>
@@ -160,7 +157,8 @@ export default function Shell({
   function toggleSound() {
     localStorage.setItem("moon.sound", sound ? "no" : "yes");
     setSound(!sound);
-    chime(392);
+    if (sound) silence();
+    else chime(392);
   }
   return (
     <div className={table ? "moonApp atTable" : "moonApp"}>

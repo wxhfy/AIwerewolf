@@ -1,7 +1,9 @@
 "use client";
-import { browserOnly } from "@/components/table/transport";
+import { browserOnly, waitForTable } from "@/components/table/transport";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import VillageCases from "@/components/table/VillageCases";
+import RoleBook from "@/components/table/RoleBook";
 import VillageTitle from "@/components/table/VillageTitle";
 import Shell, { chime, Modal } from "@/components/table/Shell";
 import { Icon, Sigil } from "@/components/table/Icon";
@@ -10,6 +12,8 @@ import { Board, boards, createTable, Mode, Role, roles, TableError } from "@/com
 export default function LobbyPage() {
   const router = useRouter();
   const [board, setBoard] = useState<Board>(boards[1]);
+  const [puzzle, setPuzzle] = useState(false);
+  const [book, setBook] = useState(false);
   const [picking, setPicking] = useState(false);
   const [role, setRole] = useState<Role>();
   const [busy, setBusy] = useState(false);
@@ -19,6 +23,10 @@ export default function LobbyPage() {
     setError("");
     chime(330);
     try {
+      if (!(await waitForTable())) {
+        setBusy(false);
+        return;
+      }
       router.push(await createTable(board, mode, mode === "play" ? role : undefined));
     } catch (e) {
       setError(e instanceof TableError ? e.message : "连接牌桌失败，请检查服务后重试。");
@@ -73,6 +81,14 @@ export default function LobbyPage() {
               {busy && !picking ? "开局中" : "旁观"}
             </button>
           </div>
+          <div className="villageLinks">
+            <button disabled={busy} onClick={() => setBook(true)}>
+              <Icon name="book" size={18} />角色图鉴
+            </button>
+            <button disabled={busy} onClick={() => setPuzzle(true)}>
+              <Icon name="pen" size={18} />村口推理
+            </button>
+          </div>
           {browserOnly && (
             <p className="siteNote">
               <span>单机版 · 存档留在本浏览器</span>
@@ -88,6 +104,19 @@ export default function LobbyPage() {
           )}
         </section>
       </main>
+      {puzzle && <VillageCases close={() => setPuzzle(false)} />}
+      {book && (
+        <RoleBook
+          close={() => setBook(false)}
+          onChoose={(chosen, available) => {
+            setBoard(available);
+            setRole(chosen);
+            setError("");
+            setBook(false);
+            setPicking(true);
+          }}
+        />
+      )}
       {picking && (
         <Modal
           title={"选择身份　" + board.count + " 人" + board.name}

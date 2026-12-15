@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Table } from "./model";
 import { saveSession } from "./offline";
-import { chime } from "./Shell";
+import { cue } from "./sound";
 
 export function usePlayback(id: string, table: Table | undefined, blocked: boolean, advance?: () => void) {
   const [cursor, seek] = useState(1);
@@ -36,11 +36,15 @@ export function usePlayback(id: string, table: Table | undefined, blocked: boole
   useEffect(() => {
     if (kind) saveSession("moon.cursor." + id, cursor);
   }, [kind, cursor, id]);
+  // Reconnecting or unblocking the same event must not play a second cue.
+  const lastCue = useRef("");
+  const sound = prompt ? "prompt" : kind;
   useEffect(() => {
-    if (blocked) return;
-    if (kind === "night" || kind === "day" || kind === "end") chime(kind === "night" ? 174 : 349);
-    else if (kind === "vote") chime(246);
-  }, [kind, cursor, blocked]);
+    const key = id + ":" + cursor + ":" + sound;
+    if (!sound || blocked || lastCue.current === key) return;
+    lastCue.current = key;
+    if (speed === 1 || sound === "prompt" || sound === "end") cue(sound);
+  }, [id, sound, cursor, blocked, speed]);
   return {
     cursor,
     seek,

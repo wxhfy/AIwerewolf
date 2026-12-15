@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import Lobby from "../app/page";
 import Table from "../app/table/[id]/page";
@@ -7,11 +8,19 @@ import { prepare } from "./store";
 import "./site.css";
 
 function App() {
+  useEffect(() => { window.arrival.mounted(); }, []);
   const [route, go] = useState(location.hash);
   useEffect(() => {
     const change = () => {
-      go(location.hash);
-      window.scrollTo(0, 0);
+      const route = location.hash;
+      const swap = () => {
+        if (route !== location.hash) return;
+        flushSync(() => go(route));
+        window.scrollTo(0, 0);
+      };
+      if (document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches)
+        document.startViewTransition(swap);
+      else swap();
     };
     window.addEventListener("hashchange", change);
     return () => window.removeEventListener("hashchange", change);
@@ -20,7 +29,7 @@ function App() {
   if (/^#\/table\/[0-9a-f-]{36}$/.test(route)) return <Table key={route} />;
   return <Lobby />;
 }
-createRoot(document.getElementById("root")).render(<App />);
+window.villageStyle.then(() => createRoot(document.getElementById("root")).render(<App />));
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.addEventListener("message", ({ data, source }) => {
     // Activation can overtake queued install messages. Accept the current worker's last

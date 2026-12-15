@@ -43,4 +43,5 @@ with (
 ):
     for item in source.infolist():
         if item.filename.partition("/")[0].removesuffix(".py") not in unused:
-            output.writestr(ZipInfo(item.filename), source.read(item), compress_type=ZIP_DEFLATED, compresslevel=9)
+            # Compress the archive as a whole in build.mjs so modules share a dictionary.
+            output.writestr(ZipInfo(item.filename), source.read(item))
