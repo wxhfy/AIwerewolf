@@ -4,6 +4,8 @@ from typing import Any
 
 from backend.agent_harness.contracts import DecisionRequest
 from backend.agent_harness.contracts import PlannerContext
+from backend.domains.werewolf.discussion import SPEAKING_TURNS
+from backend.domains.werewolf.discussion import public_discussion
 from backend.domains.werewolf.strategy import build_strategy_snapshot
 
 
@@ -28,7 +30,7 @@ def build_decision_context_v1(
         request.information_state.visible_history,
         key=lambda event: int(event.get("seq") or 0),
     )
-    public_events = [event for event in ordered_history if str(event.get("visibility") or "public") != "private"]
+    public_events = [event for event in ordered_history if event.get("visibility") == "public"]
     private_events = [event for event in ordered_history if str(event.get("visibility") or "") == "private"]
     timeline = [
         item
@@ -95,6 +97,7 @@ def build_decision_context_v1(
         "external_knowledge": external_knowledge,
         "current_task": {
             "decision_frame": _decision_frame(request),
+            **({"discussion": public_discussion(request)} if request.decision_point.kind in SPEAKING_TURNS else {}),
             "guidance": list(strategy.get("decision_guidance") or []),
             "prior_reflections": list(planner_context.reflections)[-2:],
             "remaining_ms": planner_context.remaining_ms,
@@ -216,42 +219,8 @@ def _decision_frame(request: DecisionRequest) -> dict[str, Any]:
             "Prefer a coherent stance supported by one or two relevant observations over listing the whole context.",
         ],
     }
-    if kind in {
-        "werewolf.talk",
-        "werewolf.badge_speech",
-        "werewolf.pk_speech",
-        "werewolf.sheriff_closing",
-        "werewolf.last_words",
-    }:
-        if kind == "werewolf.last_words":
-            return {
-                **common,
-                "objective": "Leave a final, useful public record before elimination: clarify your strongest read, unresolved claim, or actionable clue.",
-                "conversation_moves": [
-                    "state the most important evidence other players should revisit",
-                    "separate confidence from uncertainty and identify what could prove you wrong",
-                    "make a final recommendation only when it follows from visible or confirmed evidence",
-                ],
-                "avoid": [
-                    "starting a routine introduction",
-                    "repeating the entire day's discussion",
-                    "revealing private facts that the role has not publicly claimed",
-                ],
-            }
-        return {
-            **common,
-            "objective": "Advance your current social strategy with a concise, natural public statement.",
-            "conversation_moves": [
-                "respond to a relevant new claim, accusation, vote, or question",
-                "maintain or revise an earlier read and give the reason when useful",
-                "ask, hedge, challenge, ally, disclose, or commit when it fits the moment",
-            ],
-            "avoid": [
-                "treating these moves as a required template",
-                "mechanically summarizing every player",
-                "repeating your previous speech without new evidence",
-            ],
-        }
+    if kind in SPEAKING_TURNS:
+        return {"objective": SPEAKING_TURNS[kind]}
     if kind in {"werewolf.vote", "werewolf.badge_election"}:
         return {
             **common,
@@ -388,6 +357,9 @@ def _public_event(event: dict[str, Any], names: dict[str, str]) -> dict[str, Any
         target_id = str(payload.get("target_id") or "")
         return {
             **base,
+            "phase": event.get("phase"),
+            "is_pk_vote": bool(payload.get("is_pk_vote")),
+            "vote_weight": payload.get("vote_weight", 1),
             "voter_id": voter_id,
             "voter_name": str(payload.get("voter_name") or names.get(voter_id) or voter_id),
             "target_id": target_id,

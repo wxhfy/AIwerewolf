@@ -38,7 +38,9 @@ class ContextTokenBudgetManager:
             pruned[category] += 1
         manifest = result.setdefault("context_manifest", {})
         decision = result.get("decision_context") or {}
-        state = decision.get("agent_state") or {} if isinstance(decision, dict) else {}
+        if not isinstance(decision, dict):
+            decision = {}
+        state = decision.get("agent_state") or {}
         included = manifest.setdefault("included", {})
         for source, key in (
             ("confirmed_private_facts", "private_facts"),
@@ -48,7 +50,7 @@ class ContextTokenBudgetManager:
             ("inferences", "inferences"),
             ("external_knowledge", "external_knowledge"),
         ):
-            included[key] = len(decision.get(source) or []) if isinstance(decision, dict) else 0
+            included[key] = len(decision.get(source) or [])
         if isinstance(state, dict):
             for source in ("attention_focus", "recalled_episodes", "social_reads"):
                 included[source] = len(state.get(source) or [])
@@ -62,8 +64,21 @@ class ContextTokenBudgetManager:
             "minimum_required_estimated_input_tokens": minimum,
             "pruned_counts": dict(pruned),
             "estimator": self.ESTIMATOR,
+            "cross_episode_tips_in_prompt": sum(
+                len(item["content"]) for item in decision.get("external_knowledge") or [] if self._is_phase_advice(item)
+            ),
         }
         return result
+
+    @staticmethod
+    def _is_phase_advice(item: Any) -> bool:
+        return (
+            isinstance(item, dict)
+            and item.get("source") == "track_c"
+            and item.get("version") == "advice-v2"
+            and isinstance(item.get("content"), list)
+            and 0 < len(item["content"]) <= 2
+        )
 
     @classmethod
     def estimate(cls, value: Any, *, fixed_parts: tuple[str, ...] = ()) -> int:
@@ -79,6 +94,8 @@ class ContextTokenBudgetManager:
             for key in ("current_task", "agent_state"):
                 value = decision.get(key)
                 if isinstance(value, dict):
+                    if key == "current_task" and "discussion" in value:
+                        value["discussion"] = {"speeches": [], "ballots": []}
                     for optional in (
                         "prior_reflections",
                         "recalled_episodes",
@@ -119,8 +136,11 @@ class ContextTokenBudgetManager:
         for index, item in enumerate(decision.get("inferences") or []):
             confidence = self._confidence_value(item.get("confidence")) if isinstance(item, dict) else 0.0
             candidates.append((("decision_context", "inferences", index), "inferences", 25 + int(confidence * 20)))
-        for index, _item in enumerate(decision.get("external_knowledge") or []):
-            candidates.append((("decision_context", "external_knowledge", index), "external_knowledge", 10))
+        for index, item in enumerate(decision.get("external_knowledge") or []):
+            # Keep short, phase-specific advice ahead of speculative reads and stale
+            # summaries. Current objectives, recent speech and key votes still win.
+            priority = 48 if self._is_phase_advice(item) else 10
+            candidates.append((("decision_context", "external_knowledge", index), "external_knowledge", priority))
         state = decision.get("agent_state") or {}
         if isinstance(state, dict):
             for key, priority, category in (
@@ -135,6 +155,16 @@ class ContextTokenBudgetManager:
                     candidates.append((("decision_context", "agent_state", key, index), category, priority))
         task = decision.get("current_task") or {}
         if isinstance(task, dict):
+            # Keep at least one attributed voice and ballot ahead of duplicate
+            # timeline entries. On tiny budgets they too are optional.
+            discussion = task.get("discussion") or {}
+            for key in ("speeches", "ballots"):
+                items = discussion.get(key) or []
+                if items:
+                    index = 0 if key == "speeches" else len(items) - 1
+                    priority = 75 if len(items) > 1 else 80 if key == "speeches" else 85
+                    path = ("decision_context", "current_task", "discussion", key, index)
+                    candidates.append((path, "discussion", priority))
             for index, _item in enumerate(task.get("prior_reflections") or []):
                 candidates.append(
                     (("decision_context", "current_task", "prior_reflections", index), "prior_reflections", 12)
@@ -164,7 +194,7 @@ class ContextTokenBudgetManager:
     def _timeline_priority(item: Any) -> int:
         if not isinstance(item, dict):
             return 20
-        kind = str(item.get("kind") or item.get("event_type") or "").lower()
+        kind = str(item.get("kind") or item.get("event_type") or item.get("type") or "").lower()
         if any(token in kind for token in ("death", "vote", "reveal", "check", "claim")):
             return 65
         return 20

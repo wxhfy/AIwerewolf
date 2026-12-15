@@ -80,7 +80,7 @@ def test_bad_seeds_do_not_start_dream_or_model_work(monkeypatch):
 
 def test_manual_learning_reuses_recall_eligibility(sessions, monkeypatch):
     with sessions.begin() as db:
-        for mid in ("missing", "blocked", "fake", "ok"):
+        for mid in ("missing", "blocked", "fake", "empty", "ok"):
             db.add(Game(id=mid, status="finished"))
             db.add(PublishedReview(game_id=mid, status="approved", publish_allowed=True, report_json={"game_id": mid}))
             if mid != "missing":
@@ -91,10 +91,11 @@ def test_manual_learning_reuses_recall_eligibility(sessions, monkeypatch):
                         extra_metadata={"learning_status": "blocked" if mid == "blocked" else "completed"},
                     )
                 )
-        player = Player(game_id="fake", name="模拟", seat_no=1, role="Seer")
-        db.add(player)
-        db.flush()
-        db.add(AgentDecision(game_id="fake", player_id=player.id, provider="fake"))
+            if mid != "empty":
+                player = Player(game_id=mid, name="示例", seat_no=1, role="Seer")
+                db.add(player)
+                db.flush()
+                db.add(AgentDecision(game_id=mid, player_id=player.id, provider="fake" if mid == "fake" else "local"))
 
     seen = []
 
@@ -117,6 +118,6 @@ def test_manual_learning_reuses_recall_eligibility(sessions, monkeypatch):
     monkeypatch.setattr(
         strategy, "get_review_reports", lambda mid: {"status": "approved", "review_report": {"game_id": mid}}
     )
-    for mid in ("missing", "blocked", "fake"):
+    for mid in ("missing", "blocked", "fake", "empty"):
         assert strategy.extract_strategy_knowledge_from_game(mid) == []
     assert seen == ["ok"]

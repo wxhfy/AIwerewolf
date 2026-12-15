@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
+from collections.abc import Iterable
 from datetime import datetime
 from datetime import timezone
 from typing import Any
 
+from sqlalchemy import func
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.db.models import AgentDecision
+from backend.db.models import Game
 from backend.db.models import PublishedReview
 from backend.db.models import StrategyKnowledgeDoc
 from backend.db.models import TrackCPostGameJob
@@ -16,27 +20,94 @@ from backend.eval.evolution import StrategyKnowledgeDoc as StrategyKnowledgeDocD
 from backend.infrastructure.persistence.common import _now
 
 
+def provider_block_reason(providers: Iterable[str | None]) -> str | None:
+    """A missing decision ledger cannot prove model provenance."""
+    names = {(value or "").strip().lower() for value in providers}
+    if "fake" in names:
+        return "simulated_model"
+    return None if names - {""} else "missing_provider"
+
+
 def eligible_learning_sources(db: Session, sources: set[str]) -> set[str]:
     """Reports can be published before learning completes, or from simulated games."""
     if not sources:
         return set()
-    return {
-        mid
-        for mid, metadata in db.query(PublishedReview.game_id, TrackCPostGameJob.extra_metadata)
+    providers = (
+        select(AgentDecision.game_id, AgentDecision.provider)
+        .where(AgentDecision.game_id.in_(sources))
+        .distinct()
+        .subquery()
+    )
+    rows = (
+        db.query(PublishedReview.game_id, TrackCPostGameJob.extra_metadata, providers.c.provider)
         .join(TrackCPostGameJob, TrackCPostGameJob.game_id == PublishedReview.game_id)
+        .join(Game, Game.id == PublishedReview.game_id)
+        .join(providers, providers.c.game_id == PublishedReview.game_id)
         .filter(
             PublishedReview.game_id.in_(sources),
+            Game.status == "finished",
             PublishedReview.status == "approved",
             PublishedReview.publish_allowed.is_(True),
             TrackCPostGameJob.status == "completed",
-            ~select(AgentDecision.id)
-            .where(AgentDecision.game_id == PublishedReview.game_id, AgentDecision.provider == "fake")
-            .exists(),
         )
-        if (metadata or {}).get("learning_status") == "completed"
-        and not metadata.get("learning_block_reason")
-        and not metadata.get("trace_gaps")
-    }
+    )
+    by_game = defaultdict(set)
+    for mid, metadata, provider in rows:
+        if (
+            (metadata or {}).get("learning_status") == "completed"
+            and not metadata.get("learning_block_reason")
+            and not metadata.get("trace_gaps")
+        ):
+            by_game[mid].add(provider)
+    return {mid for mid, names in by_game.items() if not provider_block_reason(names)}
+
+
+def advice_source_filter(db, game_id: str):
+    # The indexed primary source is not the only source after cross-match deduplication.
+    ids = StrategyKnowledgeDoc.source_report_ids
+    if db.get_bind().dialect.name == "postgresql":
+        return (StrategyKnowledgeDoc.source_game_id == game_id) | ids.contains([game_id])
+    items = func.json_each(ids).table_valued("value")
+    extra_source = select(1).select_from(items).where(items.c.value == game_id).exists()
+    return (StrategyKnowledgeDoc.source_game_id == game_id) | extra_source
+
+
+def promote_advice(db: Session, game_id: str) -> int:
+    """Use the same completed-source gate as match recall, within the caller's transaction."""
+    docs = (
+        db.query(StrategyKnowledgeDoc)
+        .filter(
+            advice_source_filter(db, game_id),
+            StrategyKnowledgeDoc.doc_version == "advice-v2",
+            StrategyKnowledgeDoc.doc_type == "per_step_lesson",
+            StrategyKnowledgeDoc.status == "candidate",
+            StrategyKnowledgeDoc.quality_score >= 0.75,
+            StrategyKnowledgeDoc.experiment_id.is_(None),
+            StrategyKnowledgeDoc.deidentified.is_(True),
+            StrategyKnowledgeDoc.contains_current_game_private_info.is_(False),
+            StrategyKnowledgeDoc.persona_scope.is_(None),
+            StrategyKnowledgeDoc.visibility_scope.in_(("public", "global_deidentified")),
+        )
+        .order_by(StrategyKnowledgeDoc.id)
+        .with_for_update()
+        .all()
+    )
+    eligible = eligible_learning_sources(
+        db, {mid for d in docs for mid in d.source_report_ids or [] if isinstance(mid, str)}
+    )
+    promoted = 0
+    for doc in docs:
+        sources = set(doc.source_report_ids or [])
+        if (
+            game_id in sources
+            and len(sources) >= 2
+            and sources.issubset(eligible)
+            and doc.human_verdict not in {"rejected", "revised"}
+            and not doc.contradiction_count
+        ):
+            doc.status = "active"
+            promoted += 1
+    return promoted
 
 
 def _to_iso(value: Any) -> str | None:
@@ -134,7 +205,7 @@ def _upsert_strategy_knowledge_rows(db, docs: list[StrategyKnowledgeDocData]) ->
     New rows start as candidates. The lifecycle job governs promotion.
     """
     saved: list[dict[str, Any]] = []
-    seen_in_batch: set[str] = set()
+    pending: dict[tuple, StrategyKnowledgeDoc] = {}
 
     for doc in docs:
         # ── Content quality gates ──
@@ -171,15 +242,10 @@ def _upsert_strategy_knowledge_rows(db, docs: list[StrategyKnowledgeDocData]) ->
         # ── Cross-game dedup key ──
         key = (doc.role, doc.phase or "", action, doc.doc_type, doc.experiment_id, doc.doc_version)
 
-        # Dedup within batch
-        if str(key) in seen_in_batch:
-            continue
-        seen_in_batch.add(str(key))
-
         # Serialize short read/merge/write transactions across analysis workers. No provider calls under lock.
-        if len(seen_in_batch) == 1 and getattr(db, "bind", None) is not None and db.bind.dialect.name == "postgresql":
+        if not pending and getattr(db, "bind", None) is not None and db.bind.dialect.name == "postgresql":
             db.connection().exec_driver_sql("SELECT pg_advisory_xact_lock(hashtext('werewolf_strategy_merge'))")
-        existing = (
+        existing = pending.get(key) or (
             db.query(StrategyKnowledgeDoc)
             .filter(
                 StrategyKnowledgeDoc.role == doc.role,
@@ -193,6 +259,7 @@ def _upsert_strategy_knowledge_rows(db, docs: list[StrategyKnowledgeDocData]) ->
         )
 
         if existing is not None:
+            pending[key] = existing
             # ── Merge with existing ──
             previous_sources = set(existing.source_report_ids or [])
             existing_games = len(previous_sources)
@@ -231,16 +298,14 @@ def _upsert_strategy_knowledge_rows(db, docs: list[StrategyKnowledgeDocData]) ->
             existing.last_used_at = _parse_datetime(getattr(doc, "last_used_at", None)) or existing.last_used_at
             existing.updated_at = _now()
 
-            # Note: promotion from candidate → active is handled explicitly
-            # via scripts/promote.py (quality/cluster/feedback/prune modes).
-            # New entries always start as candidate; cross-game dedup still
-            # merges quality scores and source IDs for future promotion decisions.
-
             saved.append(_knowledge_row_to_dict(existing))
         else:
             # ── New entry ──
             row = StrategyKnowledgeDoc(id=doc.doc_id)
             db.add(row)
+            # SessionLocal disables autoflush. Later sources in the same batch
+            # must still find this row and merge their independent evidence.
+            pending[key] = row
             row.doc_type = doc.doc_type
             row.role = doc.role
             row.phase = doc.phase

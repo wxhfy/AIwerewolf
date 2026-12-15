@@ -14,6 +14,9 @@ from backend.db.models import PublishedReview
 from backend.db.models import StrategyKnowledgeDoc
 from backend.db.models import TrackCPostGameJob
 from backend.db.transactions import write_transaction
+from backend.infrastructure.persistence.knowledge import advice_source_filter
+from backend.infrastructure.persistence.knowledge import promote_advice
+from backend.infrastructure.persistence.knowledge import provider_block_reason
 from backend.infrastructure.persistence.reviews import trace_gaps
 
 CURRENT_VERSION = "per-step-v4"
@@ -37,16 +40,6 @@ def _latest_scores(db, game_id: str):
     return db.query(DecisionEvaluation).filter(
         DecisionEvaluation.id.in_(select(ranked.c.id).where(ranked.c.position == 1))
     )
-
-
-def _source_filter(db, game_id: str):
-    # The indexed primary source is not the only source after cross-match deduplication.
-    ids = StrategyKnowledgeDoc.source_report_ids
-    if db.get_bind().dialect.name == "postgresql":
-        return (StrategyKnowledgeDoc.source_game_id == game_id) | ids.contains([game_id])
-    items = func.json_each(ids).table_valued("value")
-    extra_source = select(1).select_from(items).where(items.c.value == game_id).exists()
-    return (StrategyKnowledgeDoc.source_game_id == game_id) | extra_source
 
 
 class AnalysisRepository:
@@ -100,34 +93,10 @@ class AnalysisRepository:
             return persisted
 
     def promote_advice(self, game_id: str) -> int:
-        with SessionLocal() as db, db.begin():
+        """Recheck candidates from a completed analysis, for offline maintenance."""
+        with write_transaction(SessionLocal) as db:
             guard_analysis_write(db)
-            docs = (
-                db.query(StrategyKnowledgeDoc)
-                .filter(
-                    _source_filter(db, game_id),
-                    StrategyKnowledgeDoc.doc_version == "advice-v2",
-                    StrategyKnowledgeDoc.doc_type == "per_step_lesson",
-                    StrategyKnowledgeDoc.status == "candidate",
-                    StrategyKnowledgeDoc.quality_score >= 0.75,
-                    StrategyKnowledgeDoc.experiment_id.is_(None),
-                    StrategyKnowledgeDoc.deidentified.is_(True),
-                    StrategyKnowledgeDoc.contains_current_game_private_info.is_(False),
-                )
-                .order_by(StrategyKnowledgeDoc.id)
-                .with_for_update()
-                .all()
-            )
-            promoted = 0
-            for doc in docs:
-                if (
-                    len(set(doc.source_report_ids or [])) >= 2
-                    and doc.human_verdict not in {"rejected", "revised"}
-                    and not doc.contradiction_count
-                ):
-                    doc.status = "active"
-                    promoted += 1
-            return promoted
+            return promote_advice(db, game_id)
 
     def get_summary(self, game_id: str) -> dict[str, Any] | None:
         with SessionLocal() as db:
@@ -158,7 +127,7 @@ class AnalysisRepository:
             review = db.query(PublishedReview).filter(PublishedReview.game_id == game_id).first()
             strategy_rows = (
                 db.query(StrategyKnowledgeDoc.status, func.count(StrategyKnowledgeDoc.id))
-                .filter(_source_filter(db, game_id))
+                .filter(advice_source_filter(db, game_id))
                 .group_by(StrategyKnowledgeDoc.status)
                 .all()
             )
@@ -167,10 +136,10 @@ class AnalysisRepository:
             learning_block_reason = job_metadata.get("learning_block_reason")
             # Old jobs can say completed even when the recorded provider was fake.
             if learning_status == "completed" and not learning_block_reason:
-                has_simulation = db.query(AgentDecision.id).filter_by(game_id=game_id, provider="fake").first()
-                if has_simulation:
+                providers = db.query(AgentDecision.provider).filter_by(game_id=game_id).distinct()
+                learning_block_reason = provider_block_reason(provider for (provider,) in providers)
+                if learning_block_reason:
                     learning_status = "blocked"
-                    learning_block_reason = "simulated_model"
             gaps = trace_gaps(game_id, db) if game.status == "finished" else 0
             if gaps:
                 learning_status = "blocked"

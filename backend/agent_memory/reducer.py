@@ -165,7 +165,7 @@ class CognitiveMemoryReducer:
     def _update_phase_summaries(self, state: ActorMemoryState, events: list[dict[str, Any]]) -> None:
         """Build compact public phase summaries from only actor-visible deltas."""
         for event in events:
-            if str(event.get("visibility") or "public") == "private":
+            if event.get("visibility") != "public":
                 continue
             payload = dict(event.get("payload") or {})
             day = int(event.get("day") or 0)
@@ -210,6 +210,8 @@ class CognitiveMemoryReducer:
                     {
                         "seq": seq,
                         "voter_id": str(payload.get("voter_id") or ""),
+                        "vote_weight": payload.get("vote_weight", 1),
+                        "is_pk_vote": bool(payload.get("is_pk_vote")),
                         "target_id": str(payload.get("target_id") or ""),
                     }
                 )

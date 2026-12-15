@@ -317,8 +317,10 @@ def test_two_games_produce_one_recallable_tip_and_retries_do_not_count_twice(sta
     from backend.application.analysis import repository
     from backend.application.matches.recall import snapshot_advice
     from backend.db import database
+    from backend.db.models import AgentDecision
     from backend.db.models import Base
     from backend.db.models import Game
+    from backend.db.models import Player as PlayerRow
     from backend.db.models import PublishedReview
     from backend.db.models import StrategyKnowledgeDoc
     from backend.db.models import TrackCPostGameJob
@@ -342,6 +344,10 @@ def test_two_games_produce_one_recallable_tip_and_retries_do_not_count_twice(sta
     for index, gid in enumerate(["g1", "g2"]):
         with sessions.begin() as db:
             db.add(Game(id=gid, status="finished"))
+            player = PlayerRow(game_id=gid, name="示例", seat_no=1, role="Seer")
+            db.add(player)
+            db.flush()
+            db.add(AgentDecision(id="decision-" + gid, game_id=gid, player_id=player.id, provider="local"))
             db.add(PublishedReview(game_id=gid, status="approved", publish_allowed=True))
             db.add(TrackCPostGameJob(game_id=gid, status="running"))
         state.id = gid
@@ -355,12 +361,13 @@ def test_two_games_produce_one_recallable_tip_and_retries_do_not_count_twice(sta
         lessons = KnowledgeAbstractor().abstract_from_game(reviews)["Seer"]
         assert store_lessons_to_db(lessons) == 1
         assert store_lessons_to_db(lessons) == 0
-        assert repository.AnalysisRepository().promote_advice(gid) == index
-        assert snapshot() == {}  # Even a promoted doc requires successful completion.
+        assert repository.AnalysisRepository().promote_advice(gid) == 0
+        assert snapshot() == {}  # Promotion also requires successful completion.
         with sessions.begin() as db:
             job = db.query(TrackCPostGameJob).filter_by(game_id=gid).one()
             job.status = "completed"
             job.extra_metadata = {"learning_status": "completed"}
+        assert repository.AnalysisRepository().promote_advice(gid) == index
         if index == 0:
             assert snapshot() == {}
     assert snapshot() == {"Seer": {"DAY_VOTE": [advice_for("DAY_VOTE", "Seer", "vote")]}}

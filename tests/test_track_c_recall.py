@@ -57,6 +57,12 @@ def test_recall_requires_two_approved_sources_and_freezes_only_general_tips():
         jobs[1].status = "running"
         assert snap() == {}
         jobs[1].status = "completed"
+        assert snap() == {}  # Missing provider evidence is not a verified source.
+        for mid in sources:
+            player = Player(game_id=mid, seat_no=2, name="示例", role="Seer")
+            db.add(player)
+            db.flush()
+            db.add(AgentDecision(game_id=mid, player_id=player.id, provider="local"))
         assert snap()["Seer"]["DAY_VOTE"] == [advice]
         assert all(mid not in str(snap()) for mid in sources)
         assert snapshot_advice(db, sources[0], ["Seer"], 9) == {}

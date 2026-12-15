@@ -1,6 +1,6 @@
 """Post-game Track B→C pipeline: score decisions → extract lessons → store.
 
-Called from the engine after game end with access to ground truth
+Called by the analysis worker after game end with access to ground truth
 (true roles/alignments) for accurate per-step scoring.
 """
 
@@ -25,19 +25,21 @@ logger = logging.getLogger(__name__)
 
 def run_post_game_scoring(
     game_state: Any, game_id: str, *, return_details: bool = False, allow_learning: bool = False
-) -> int | dict[str, int]:
+) -> int | dict[str, Any]:
     """Score all decisions and extract knowledge after game end.
 
     Has access to ground truth (true roles/alignments from game_state)
     for accurate deterministic scoring.
 
-    Returns number of knowledge lessons stored.
+    The analysis worker receives prepared documents for its completion transaction.
+    Standalone calls return the number stored.
     """
     try:
         from backend.application.analysis.repository import AnalysisRepository
         from backend.db.database import SessionLocal
         from backend.db.models import AgentDecision
         from backend.eval.knowledge_abstractor import KnowledgeAbstractor
+        from backend.eval.knowledge_abstractor import lesson_documents
         from backend.eval.knowledge_abstractor import store_lessons_to_db
         from backend.eval.per_step_scorer import PerStepScorer
         from backend.llm import create_client
@@ -145,20 +147,9 @@ def run_post_game_scoring(
             return {"decisions_scored": decisions_scored, "lessons_stored": 0, "promoted_count": 0}
         return 0
 
-    # 9. Store lessons as candidate docs
-    stored = store_lessons_to_db(all_lessons)
-    logger.info(f"Post-game knowledge: {stored} lessons stored for game {game_id}")
-
-    # Promote only curated advice supported by this match. Global maintenance is an explicit operation.
-    promoted = AnalysisRepository().promote_advice(game_id)
-
     if return_details:
-        return {
-            "decisions_scored": decisions_scored,
-            "lessons_stored": int(stored or 0),
-            "promoted_count": int(promoted or 0),
-        }
-    return stored
+        return {"decisions_scored": decisions_scored, "advice_docs": lesson_documents(all_lessons)}
+    return store_lessons_to_db(all_lessons)
 
 
 def build_learning_reviews(

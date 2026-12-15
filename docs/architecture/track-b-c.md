@@ -18,7 +18,7 @@ Track B 用已执行的事件解释本局表现。Track C 从符合条件的决�
 | 能否作为学习来源 | `review_status`、`learning_status`、`learning_block_reason` | 已完成但缺少新版学习标记的历史任务为 `unknown`，页面显示「旧局未核验」 |
 | 本局贡献了哪些候选 | `strategy_counts` | 按状态统计关联的知识条目。该值无法说明后续模型是否采用了建议 |
 
-整局允许学习要求 `trace_gaps=0`、复盘 `approved` 且允许发布，并且没有任何一条落库决策的 `provider` 为 `fake`。即使只混入一个模拟席位，整局仍标记 `learning_status=blocked`、`learning_block_reason=simulated_model`，只做规则评分，不抽取建议、不晋升、不生成跨局反思。之后更换 Worker 的模型配置不会改变这局的来源。参见[模拟局异步验收](../../tests/test_api.py)和[历史来源验证](../../tests/test_track_c_recall.py)。
+整局允许学习要求 `trace_gaps=0`、复盘 `approved` 且允许发布，并且落库决策中至少有一个非空的 `provider`，缺失时标记 `missing_provider`。`provider` 去除首尾空白并转为小写后，任何一条为 `fake` 都会阻止学习。即使只混入一个模拟席位，整局仍标记 `learning_status=blocked`、`learning_block_reason=simulated_model`，只做规则评分，不抽取建议、不晋升、不生成跨局反思。之后更换 Worker 的模型配置不会改变这局的来源。参见[模拟局异步验收](../../tests/test_api.py)和[历史来源验证](../../tests/test_track_c_recall.py)。
 
 ## 决策证据
 
@@ -54,11 +54,13 @@ Track B 用已执行的事件解释本局表现。Track C 从符合条件的决�
 服务端当前自动回流的是 `advice-v2`，每个环节的数量要分开统计。
 
 1. **抽取前筛选**。逐步评分保留 `learning_block_reason`。无效、真人、明确非模型、角色规则覆写、兜底、安全降级、发言违规或改写、重复修复、证据不符与评审冲突等步骤被排除。其余步骤还要匹配[角色、阶段和动作白名单](../../backend/domains/werewolf/lessons.py)。`overall_score >= 0.75` 记为亮点，`<= 0.30` 记为失误。
-2. **抽取与写入**。[抽取器](../../backend/eval/knowledge_abstractor.py)在同局、同角色、同阶段、同实验中为相同建议选取质量最高的样本，并用步骤 ID 处理并列。[持久化层](../../backend/infrastructure/persistence/knowledge.py)过滤质量低于 0.70、空建议、原始玩家记录等条目。相同建议合并证据，按新增独立局数更新质量。同局重试不能增加来源局数。`lessons_stored` 可以包含合并操作。
-3. **晋升**。赛后任务的 [promote_advice](../../backend/application/analysis/repository.py) 只处理本局支持的非实验、已脱敏、无当前局私有信息的 `per_step_lesson` 候选。质量至少 0.75、至少两局不同来源、无矛盾且未被人工拒绝或修订时，可转为 `active`。全库维护和实验策略版本使用不同入口。
+2. **抽取与写入**。[抽取器](../../backend/eval/knowledge_abstractor.py)在同局、同角色、同阶段、同实验中为相同建议选取质量最高的样本，并用步骤 ID 处理并列。[持久化层](../../backend/infrastructure/persistence/knowledge.py)过滤质量低于 0.70、空建议、原始玩家记录等条目。相同建议合并证据，按新增独立局数更新质量。同一批里的不同局分别计入，重试同一局不能增加来源局数。`lessons_stored` 可以包含合并操作。
+3. **提交与晋升**。[任务完成事务](../../backend/infrastructure/persistence/analysis_jobs.py)核对领取令牌，复核当前来源，将任务完成、候选合并、晋升和完成事件入队一并提交。入队失败时这几项一起回滚，已完成的评分和复盘仍可查。[晋升规则](../../backend/infrastructure/persistence/knowledge.py)只处理本局支持的非实验、已脱敏、公开或全局脱敏、无当前局私有信息且非人格专属的 `per_step_lesson` 候选。质量至少 0.75、至少两局不同来源、所有来源通过复核、无矛盾且未被人工拒绝或修订时，可转为 `active`。
 4. **首次领取**。[任务仓库](../../backend/application/matches/repository.py)在首次领取、可解析名单且尚无快照时生成 `recall_by_role`。`TRACK_C_RECALL_ENABLED` 默认开启。关闭它或设置 `TIER_EXPERIMENT_ID` 会固定空快照。接管沿用已保存的内容，来源失效只影响之后新生成的快照。
-5. **来源复核**。[召回实现](../../backend/application/matches/recall.py)从本局角色范围内预筛最多 128 条高质量、已启用、公开或全局脱敏、非实验和非人格专属的合格建议。排除本局来源，要求至少两局独立来源，且每个来源均已批准、可发布、分析与学习完成、无模拟决策。还要检查适用人数、角色、阶段、人工裁决、矛盾与白名单，无法验证的附加条件会阻止召回。
-6. **传给角色**。每个角色和阶段最多保留两条不重复建议。[适配器](../../backend/domains/werewolf/decision_adapter.py)只把当前阶段的建议放入 `knowledge_context`，不附带来源局号、玩家身份或原始发言。后续[上下文裁剪](../agents/COGNITIVE_MEMORY.md)可能移除建议。已写入、已晋升、进入快照、实际送到模型和模型采用应分别计量。
+5. **来源复核**。[召回实现](../../backend/application/matches/recall.py)从本局角色范围内预筛最多 128 条高质量、已启用、公开或全局脱敏、非实验和非人格专属的合格建议。排除本局来源，要求至少两局独立来源，且每个来源均已终局、报告已批准且可发布、分析与学习完成、没有已记录的轨迹缺口或学习阻断原因、具备模型来源记录且无模拟决策。还要检查适用人数、角色、阶段、人工裁决、矛盾与白名单，无法验证的附加条件会阻止召回。
+6. **传给角色**。每个角色和阶段最多保留两条不重复建议。[适配器](../../backend/domains/werewolf/decision_adapter.py)只把当前阶段的建议放入 `knowledge_context`，不附带来源局号、玩家身份或原始发言。[预算管理器](../../backend/domains/werewolf/context_budget.py)优先裁剪普通外部材料、较旧的摘要和推断，再裁剪短的当前阶段建议。当前目标、近期发言、关键票型和必要事实优先保留。
+
+核对一条决策时，比较 `agent_decisions.metadata` 中的两个计数。`cross_episode_tips` 是当前角色和阶段命中的建议数，`context_budget.cross_episode_tips_in_prompt` 是裁剪后仍留在提示中的建议数。预算紧张时后者可能为零。旧决策没有第二个字段，不能推断为零。建议进入提示无法证明模型采纳或胜率提升，生成快照也不会增加 `usage_count`。
 
 ## 离线验收工具
 
@@ -105,10 +107,10 @@ python scripts/audit_decisions.py --sqlite /path/to/local.sqlite --match-id MATC
 ```bash
 unset AIWEREWOLF_SQLITE_PATH
 python -m pytest tests/test_audit_decisions.py tests/test_decision_evidence.py tests/test_track_b_execution_evidence.py tests/test_per_step_scorer_coverage.py tests/test_review_display.py tests/test_review_metrics.py tests/test_api.py::test_post_game_analysis_is_async_persisted_and_idempotent --tb=short -rs
-python -m pytest tests/test_track_c_recall.py tests/test_track_c_evolution.py::test_tournament_does_not_wait_for_viewers tests/test_track_c_evolution.py::test_paired_tournament_rejects_role_task_degradation_despite_score_lift --tb=short
+python -m pytest tests/test_track_c_delivery.py tests/test_track_c_recall.py tests/test_evolution_cycle.py tests/test_track_c_evolution.py::test_tournament_does_not_wait_for_viewers tests/test_track_c_evolution.py::test_paired_tournament_rejects_role_task_degradation_despite_score_lift --tb=short
 ```
 
-[执行证据反例](../../tests/test_track_b_execution_evidence.py)覆盖缺段与错序、错误引用、视角错配和重复理由。另有[跨两局的持久化测试](../../tests/test_decision_evidence.py)，覆盖重复执行不增加来源数、晋升、任务未完成时不可用，以及来源失败后不再进入新快照。
+[执行证据反例](../../tests/test_track_b_execution_evidence.py)覆盖缺段与错序、错误引用、视角错配和重复理由。另有[跨两局的持久化测试](../../tests/test_decision_evidence.py)，覆盖重复执行不增加来源数、晋升、任务未完成时不可用，以及来源失败后不再进入新快照。[跨局传递测试](../../tests/test_track_c_delivery.py)还会注入完成事件入队失败，核对回滚后重试、旧令牌失效及下一局模拟客户端实际收到的提示。
 
 ## 历史复验记录
 
@@ -129,3 +131,9 @@ v4 工具退出码为 0。独立公开票匹配 51 / 51，跨视角重复观测 
 历史任务共记录 51 次写入、21 次晋升。三局均缺新版学习标记，归入 `unknown_learning`，没有可核实为学习通过的来源。上述数据可以检查规则一致性，无法说明当前模型胜率或人工标注准确率。
 
 当日专项回归 279 项通过、113 项跳过、62 条警告，架构与视角另有 12 项通过。跳过项涉及外部数据、训练产物、人工标注与可选依赖。该统计属于当时的扩大测试集，当前实际测试范围以上面的命令与运行结果为准。
+
+### 跨局提示复验
+
+2026 年 12 月 15 日，分别只读两份独立的真实模型历史库，沿用 29 和 44 条已持久化逐步评分。两局均通过来源复核，每库各自只有一局，因此原先各自没有晋升。在隔离库内重建两局候选并依次领取、提交分析任务，各写入或合并 13 和 15 条。去重后共 19 条，其中 9 条来自两局，5 条晋升。各重复领取重算一次，均未新增写入或晋升。
+
+随后以种子 23 和 7 启动两场九人局，使用相同模拟客户端、预算 6000 和上述隔离库的建议，仅改变建议的裁剪顺序。守卫未在该板子出场，两局首次领取时各冻结 4 条。共捕获 33 和 55 次模拟模型请求，分别有 7 和 14 次命中建议。按旧顺序裁剪后共保留 0/21 条，调整后保留 21/21 条，和决策元数据中的计数一致。这项复验只覆盖提示传递，没有测量真实模型的采纳或对局收益。

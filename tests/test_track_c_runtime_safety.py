@@ -901,7 +901,7 @@ def test_analysis_service_runs_pending_post_game_job(monkeypatch) -> None:
     session = TestingSession()
     session.add(Game(id="job-game-5", status="finished", current_day=1, current_phase="GAME_END", winner="village"))
     session.add(Player(id="P1", game_id="job-game-5", seat_no=1, name="村民", role="Villager", is_alive=True))
-    session.add(AgentDecision(game_id="job-game-5", player_id="P1", day=1, phase="DAY_SPEECH"))
+    session.add(AgentDecision(game_id="job-game-5", player_id="P1", day=1, phase="DAY_SPEECH", provider="local"))
     session.add(TrackCPostGameJob(game_id="job-game-5", status="pending", attempts=0, max_attempts=3))
     session.commit()
     session.close()

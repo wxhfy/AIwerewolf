@@ -10,6 +10,7 @@ from backend.eval.post_game import run_post_game_scoring
 from backend.infrastructure.persistence.analysis_jobs import claim_track_c_post_game_job
 from backend.infrastructure.persistence.analysis_jobs import complete_track_c_post_game_job
 from backend.infrastructure.persistence.analysis_jobs import fail_track_c_post_game_job
+from backend.infrastructure.persistence.knowledge import provider_block_reason
 from backend.infrastructure.persistence.reviews import build_post_game_state_from_db
 from backend.infrastructure.persistence.reviews import save_post_game_artifacts
 from backend.infrastructure.persistence.reviews import trace_gaps
@@ -50,10 +51,26 @@ class PostGameAnalysisService:
                 )
                 # Provider is captured by the executed decisions, so changing the
                 # worker's current environment cannot turn a simulation into a source.
-                simulated = any(record.provider == "fake" for record in state.decision_records)
-                allow_learning = approved and not simulated
+                provider_block = provider_block_reason(record.provider for record in state.decision_records)
+                allow_learning = approved and not provider_block
                 result = run_post_game_scoring(state, game_id, return_details=True, allow_learning=allow_learning)
                 reflection_docs = run_agent_reflections(state) if allow_learning else 0
+            details = result if isinstance(result, dict) else {"lessons_stored": int(result or 0)}
+            completed = complete_track_c_post_game_job(
+                game_id,
+                claim_token=token,
+                lessons_stored=int(details.get("lessons_stored", 0)),
+                advice_docs=details.get("advice_docs"),
+                promoted_count=int(details.get("promoted_count", 0)),
+                metadata={
+                    "stage": "track_b_track_c",
+                    "decisions_scored": int(details.get("decisions_scored", 0)),
+                    "reflection_docs": int(reflection_docs),
+                    "trace_gaps": gaps,
+                    "learning_status": "completed" if allow_learning else "blocked",
+                    "learning_block_reason": provider_block,
+                },
+            )
         except Exception as exc:
             emit("analysis.failed", match_id=game_id, attempt=job.get("attempts"))
             fail_track_c_post_game_job(
@@ -64,22 +81,6 @@ class PostGameAnalysisService:
                 metadata={"stage": "track_b_track_c"},
             )
             raise
-        details = result if isinstance(result, dict) else {"lessons_stored": int(result or 0)}
-        completed = complete_track_c_post_game_job(
-            game_id,
-            claim_token=token,
-            lessons_stored=int(details.get("lessons_stored", 0)),
-            promoted_count=int(details.get("promoted_count", 0)),
-            metadata={
-                "stage": "track_b_track_c",
-                "decisions_scored": int(details.get("decisions_scored", 0)),
-                "reflection_docs": int(reflection_docs),
-                "trace_gaps": gaps,
-                "learning_status": "completed" if allow_learning else "blocked",
-                "learning_block_reason": "simulated_model" if simulated else None,
-            },
-        )
-
         if completed:
             emit(
                 "analysis.completed",

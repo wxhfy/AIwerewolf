@@ -49,6 +49,10 @@ _WOLF_PERSPECTIVE_PATTERNS = (
 )
 
 _WOLF_PRIVATE_HARD_PATTERNS = (
+    re.compile(
+        r"我们(?:的)?狼人(?:团队|阵营|一方)|(?:根据|按照|遵照)(?:我们)?(?:狼队|狼人团队)(?:的)?(?:内部讨论|计划|部署|决定)"
+    ),
+    re.compile(r"(?:^|[。！])狼队的(?:最终|今晚的?)?目标是.{1,20}我们(?:要|需要|得|应该)"),
     _WOLF_PERSPECTIVE_PATTERNS[0],
     _WOLF_PERSPECTIVE_PATTERNS[1],
     _WOLF_PERSPECTIVE_PATTERNS[7],

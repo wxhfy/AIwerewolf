@@ -88,6 +88,7 @@ def complete_track_c_post_game_job(
     claim_token: str,
     lessons_stored: int = 0,
     promoted_count: int = 0,
+    advice_docs: list | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     init_db()
@@ -110,6 +111,20 @@ def complete_track_c_post_game_job(
         row.finished_at = now
         row.updated_at = now
         row.extra_metadata = {**(row.extra_metadata or {}), **(metadata or {})}
+        if advice_docs and row.extra_metadata.get("learning_status") == "completed":
+            from backend.infrastructure.persistence.knowledge import _upsert_strategy_knowledge_rows
+            from backend.infrastructure.persistence.knowledge import eligible_learning_sources
+            from backend.infrastructure.persistence.knowledge import promote_advice
+
+            # The current claim now qualifies in this transaction only. A failed
+            # commit cannot pollute an active tip with an unfinished source.
+            db.flush()
+            if game_id in eligible_learning_sources(db, {game_id}):
+                if any(doc.source_report_ids != [game_id] for doc in advice_docs):
+                    raise ValueError("Advice source does not match the claimed analysis")
+                row.lessons_stored = len(_upsert_strategy_knowledge_rows(db, advice_docs))
+                db.flush()
+                row.promoted_count = promote_advice(db, game_id)
         broker_events.enqueue(db, broker_events.ANALYSIS_COMPLETED, game_id)
         db.flush()
         return _track_c_job_to_dict(row)

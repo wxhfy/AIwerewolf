@@ -399,44 +399,28 @@ class KnowledgeAbstractor:
 # ============================================================
 
 
+def lesson_documents(lessons: List[AbstractedLesson]):
+    """Prepare sanitized advice for a single transactional merge."""
+    from backend.eval.evolution import StrategyKnowledgeDoc
+
+    return [StrategyKnowledgeDoc(**lesson.to_pg_dict()) for lesson in lessons]
+
+
 def store_lessons_to_db(
     lessons: List[AbstractedLesson],
     conn_str: str = "",
 ) -> int:
-    """Store abstracted lessons to PostgreSQL via upsert with cross-game dedup.
-
-    Routes through _upsert_strategy_knowledge_rows which handles:
-    - Cross-game dedup by (role, phase, recommended_action[:100])
-    - Quality gates (rejects English-only, empty, raw player records)
-    - Promotion is a separate lifecycle step, independent of retrieval eligibility
-
-    Args:
-        lessons: List of AbstractedLesson objects.
-        conn_str: PostgreSQL connection string (unused — kept for compat).
-
-    Returns:
-        Number of lessons stored (new + merged).
-    """
+    """Standalone import. Online analysis commits advice alongside job completion."""
     if not lessons:
         return 0
 
     import logging
 
     from backend.db.database import SessionLocal
-    from backend.eval.evolution import StrategyKnowledgeDoc as StrategyKnowledgeDocData
     from backend.infrastructure.persistence.knowledge import _upsert_strategy_knowledge_rows
 
     logger = logging.getLogger(__name__)
-
-    # Convert to StrategyKnowledgeDocData
-    docs: list[StrategyKnowledgeDocData] = []
-    for lesson in lessons:
-        d = lesson.to_pg_dict()
-        # Remove legacy keys not in StrategyKnowledgeDocData.
-        d.pop("game_id", None)
-        d.pop("id", None)  # Let upsert dedup by content, not UUID
-        docs.append(StrategyKnowledgeDocData(**d))
-
+    docs = lesson_documents(lessons)
     db = SessionLocal()
     try:
         from backend.db.analysis_claim import guard_analysis_write
@@ -448,7 +432,7 @@ def store_lessons_to_db(
         active_count = sum(1 for s in saved if s.get("status") == "active")
         candidate_count = sum(1 for s in saved if s.get("status") == "candidate")
         logger.info(
-            "Stored %d lessons: %d active, %d candidate (cross-game dedup + promotion applied)",
+            "Stored %d lessons: %d active, %d candidate (cross-game dedup)",
             len(saved),
             active_count,
             candidate_count,

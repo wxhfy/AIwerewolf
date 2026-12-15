@@ -12,6 +12,15 @@
 
 在线解释器只更新角色的[单局记忆](COGNITIVE_MEMORY.md)。赛后 [speech_signals](../../backend/eval/speech_signals.py)负责核对已公开的文本和票型引用。两套规则使用场景不同，不能把赛后提取到的标签当成当时模型已知的证据。
 
+## 发言时能引用哪些话和票
+
+[讨论摘引](../../backend/domains/werewolf/discussion.py)只在竞选、普通发言、平票加赛、警长归票和遗言中加入 `decision_context.current_task.discussion`。五种场合各有一个目标，例如加赛需要回应导致自己上票的指控，遗言需要留下仍能核实的线索。模型可按人设选择怎样表达，摘引本身不生成台词，也不发起额外模型请求。
+
+- `speeches` 最多两人，每人取最新发言的前 120 字。先看最近一位发言者，再看从本席上一次发言以来还有谁点过本席。姓名重名、仅一个字或包含在其他姓名中时，只按座号匹配。点名只能帮助定位话题，不能直接推断发言者在质疑本席。引用时应注明谁说过这句话，不能拿来当自己的查验。
+- `ballots` 最多三张，取最近一个已公开轮次，优先保留与发言者和本席有关的票。每张保留事件序号、天数、轮次、投票双方座号和票权。例如“2 号投给了 4 号”在警长选举是支持 4 号，在放逐时是反对 4 号。平票加赛另算。聊天里说“我会投 4 号”只是一项承诺。
+- 来源限本席可见且标为公开的聊天、投票事件和这些事件形成的阶段摘要，按事件序号去重。没有公开过的票不补猜。近期窗口和摘要均有上限，摘引不覆盖完整历史。[预算裁剪](../../backend/domains/werewolf/context_budget.py)优先移除低价值历史，在预算紧张时也会逐条移除摘引。看到空列表不能据此推断全桌从未投票。
+- 重复发言修复使用同一套公开摘引，避免把本席的私密事件作为公开材料再次交给模型。公开说出狼队内部讨论或行动计划的部分措辞会触发狼队私有视角检查。规则仍允许一般质疑和诈身份，无法识别所有转述、隐喻或反讽。
+
 ## 三组候选排序
 
 [策略快照](../../backend/domains/werewolf/strategy.py)按当前玩家的可见名单和主观记忆评估其他存活玩家。各组最多保留 5 人。分数限制在 0 到 1 之间，未入选的目标在 `strategy_score_for_option` 中返回 0。该分数不决定目标是否合法。
@@ -47,7 +56,9 @@
 
 ```bash
 unset AIWEREWOLF_SQLITE_PATH
-python -m pytest tests/test_werewolf_strategy.py tests/test_werewolf_decision_policy.py tests/test_werewolf_communication.py tests/test_werewolf_planner.py tests/test_agent_memory.py --tb=short
+python -m pytest tests/test_public_discussion.py tests/test_visibility_final_agent_input.py tests/test_werewolf_strategy.py tests/test_werewolf_decision_policy.py tests/test_werewolf_communication.py tests/test_werewolf_planner.py tests/test_agent_memory.py --tb=short
 ```
+
+2026 年 12 月 15 日用两局存档回放了 30 次发言的输入构造。旧适配器丢失的轮次和票权字段，按当时本席已公开事件的序号恢复。在 6,000 的上下文估算预算下，原先直接时间线只在 1 次保留他人发言、0 次保留明票，计入阶段摘要后分别为 24 次、23 次。新摘引覆盖有前人发言的 28 次、有明票的 24 次，逐项核对 33 条发言片段和 72 张票均可追溯到原事件。这只检验了输入可用性。实际引用是否准确、是否切题，还要在新局核对公开发言和赛后评分。
 
 [2026 年 9 月 21 日的七人局](../archive/MODEL_VALIDATION_GLM.md)使用 `glm-4-flash-250414`，记录 28 次决策、0 次非法动作、234 条 Harness 事件。当时的策略检查另记有 7 份角色记忆和 42 条声明，没有观察到对跳或改口。另一局托管 GLM 的 46 次决策属于不同实验。两局都不能用来估计当前对跳识别率、模型价格或策略胜率。
