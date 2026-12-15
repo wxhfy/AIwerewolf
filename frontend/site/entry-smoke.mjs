@@ -36,8 +36,21 @@ try {
     for (const file of ["game.js", "game.css"]) {
         const retry = await browser.newPage();
         await retry.route("**/" + file, route => route.abort(), { times: 1 });
-        await retry.goto(base);
-        await retry.getByRole("button", { name: "重新加载" }).click({ timeout: 3000 });
+        // A stalled title must not block recovery after the stylesheet or script fails.
+        let releaseTitle;
+        const artwork = new Promise(resolve => { releaseTitle = resolve; });
+        await retry.route("**/moon/title.webp", async route => {
+            await artwork;
+            await route.continue();
+        });
+        const reload = retry.getByRole("button", { name: "重新加载" });
+        try {
+            await retry.goto(base, { waitUntil: "commit" });
+            await reload.waitFor({ timeout: 3000 });
+        } finally {
+            releaseTitle();
+        }
+        await reload.click({ timeout: 3000 });
         await retry.locator(".heroActions").waitFor();
         await retry.close();
     }
