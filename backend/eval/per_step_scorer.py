@@ -386,6 +386,14 @@ class PerStepScorer:
                 s = self.score_night(d, state)
             else:
                 s = self.score_other(d)
+            if d.get("action_type") in {"talk", "speech"}:
+                metadata = d.get("metadata") or {}
+                s.metadata["loaded_skills"] = list(metadata.get("harness_loaded_skills") or [])
+                s.metadata["fallback_used"] = bool(
+                    metadata.get("fallback_used")
+                    or metadata.get("fallback")
+                    or d.get("learning_block_reason") in {"fallback", "fallback_used"}
+                )
             for key in ("vote_weight", "is_pk_vote", "evidence_event_ids", "learning_block_reason", "view_error"):
                 if key in d:
                     s.metadata[key] = d[key]

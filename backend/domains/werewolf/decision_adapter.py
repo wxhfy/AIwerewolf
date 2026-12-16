@@ -20,6 +20,7 @@ from backend.domains.werewolf.capabilities import role_skill_name
 from backend.engine.models import ActionType
 from backend.engine.models import Decision
 from backend.engine.models import GameState
+from backend.engine.models import Phase
 from backend.engine.models import Player
 from backend.engine.visibility import PlayerView
 
@@ -74,7 +75,11 @@ class WerewolfDecisionAdapter:
         agentic = harness_mode == "agentic"
         # Public discussion gets one bounded, optional skill load by default.
         # Other decision types retain the existing direct, single-call path.
-        discussion_skills = request_kind in _CHALLENGE_REQUESTS
+        challenge_skill_enabled = bool(profile.pop("challenge_skill_enabled", True))
+        discussion_skills = request_kind in _CHALLENGE_REQUESTS and challenge_skill_enabled
+        skill_scope = {EVIDENCE_SKILL, role_skill_name(player.role.value)} if agentic else set()
+        if discussion_skills:
+            skill_scope.add(CHALLENGE_SKILL)
         knowledge_context = ()
         if strategy_version == "advice-v2" and isinstance(strategy_bias, dict):
             strategy_bias = strategy_bias.get(view.phase, [])
@@ -119,6 +124,9 @@ class WerewolfDecisionAdapter:
                 ):
                     proposals[voter] = {"from_seat": pack[voter], "target_seat": targets[target]}
             observation["pack_proposals"] = list(proposals.values())
+        # The engine and old checkpoints use TALK for both public rounds.
+        # Keep the replay key stable while giving the planner the actual speaking task.
+        decision_kind = "PK_SPEECH" if request_kind == "TALK" and state.phase == Phase.DAY_PK_SPEECH else request_kind
         sequence = int(state.phase_cursor.get("__decision_sequence__", len(state.decision_records))) + 1
         state.phase_cursor["__decision_sequence__"] = sequence
         return DecisionRequest(
@@ -130,7 +138,7 @@ class WerewolfDecisionAdapter:
             episode_id=state.id,
             actor=ActorRef(actor_id=player.id, agent_definition_id=agent_definition_id),
             decision_point=DecisionPoint(
-                kind=f"werewolf.{request_kind.lower()}",
+                kind=f"werewolf.{decision_kind.lower()}",
                 sequence=sequence,
                 simultaneous_group_id=simultaneous_group_id,
             ),
@@ -143,13 +151,7 @@ class WerewolfDecisionAdapter:
             action_space=ActionSpace(options=tuple(options)),
             memory_scope=MemoryScope(namespace="match", episode_id=state.id, actor_id=player.id),
             knowledge_context=knowledge_context,
-            skill_scope=(
-                frozenset({CHALLENGE_SKILL})
-                if discussion_skills and not agentic
-                else frozenset({EVIDENCE_SKILL, role_skill_name(player.role.value), CHALLENGE_SKILL})
-                if agentic
-                else frozenset()
-            ),
+            skill_scope=frozenset(skill_scope),
             tool_scope=frozenset({EVIDENCE_TOOL}) if agentic else frozenset(),
             policy_tags=frozenset({"role-safe-view", "environment-owned-actions"}),
             agent_profile=profile,

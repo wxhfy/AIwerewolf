@@ -187,7 +187,7 @@ def build_learning_reviews(
                 mistake_type=_infer_mistake_type(s, d),
                 lesson_abstract=advice,
                 lesson_tags=[s.role, step_type, "advice-v2"]
-                + (["challenge-reply-v1"] if dialogue else [])
+                + ([dialogue["rubric"]] if dialogue.get("rubric") else [])
                 + [f"skill:{name}" for name in s.metadata.get("loaded_skills", [])],
                 evidence_event_ids=evidence_event_ids,
                 quality_signals={

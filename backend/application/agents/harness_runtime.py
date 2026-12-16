@@ -147,6 +147,7 @@ def build_harness_runtime(
             "strategy_bias": player_config.get("strategy_bias") or config.get("strategy_bias") or {},
             "strategy_version": player_config.get("strategy_version") or config.get("strategy_version") or "",
             "harness_mode": harness_mode,
+            "challenge_skill_enabled": bool(player_config.get("challenge_skill_enabled", True)),
         }
         definition_ids[player.id] = f"werewolf:{player.role.value}:{player.model_name or 'default'}"
         context_input_tokens = player_config.get("context_input_tokens")

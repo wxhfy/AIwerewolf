@@ -157,6 +157,7 @@ def test_loaded_skill_and_dialogue_signal_reach_track_c_learning_reviews():
 
     lesson = KnowledgeAbstractor().abstract_from_review(report)[0]
     doc = lesson.to_pg_dict()
+    assert "challenge-reply-v2" in doc["tags"]
     assert "skill:werewolf.challenge_and_reply" in doc["tags"]
     assert "对话评分" in doc["evidence_summary"]
     assert "二号，你刚才" not in doc["evidence_summary"]
@@ -182,6 +183,14 @@ def test_challenge_skill_is_available_only_for_public_discussion_by_default():
     talk = adapter.build_request(
         state, actor, Visibility().for_player(state, actor.id), "TALK", agent_definition_id="test"
     )
+    talk_without_skill = adapter.build_request(
+        state,
+        actor,
+        Visibility().for_player(state, actor.id),
+        "TALK",
+        agent_definition_id="test",
+        agent_profile={"challenge_skill_enabled": False},
+    )
     night = adapter.build_request(
         state, actor, Visibility().for_player(state, actor.id), "DIVINE", agent_definition_id="test"
     )
@@ -189,8 +198,24 @@ def test_challenge_skill_is_available_only_for_public_discussion_by_default():
         state, actor, Visibility().for_player(state, actor.id), "LAST_WORDS", agent_definition_id="test"
     )
     registry = build_skill_registry()
+    agentic_scope = {}
+    for enabled in (True, False):
+        agentic_scope[enabled] = adapter.build_request(
+            state,
+            actor,
+            Visibility().for_player(state, actor.id),
+            "TALK",
+            agent_definition_id="test",
+            agent_profile={"harness_mode": "agentic", "challenge_skill_enabled": enabled},
+        )
+    assert agentic_scope[True].skill_scope - agentic_scope[False].skill_scope == {CHALLENGE_SKILL}
+    assert agentic_scope[False].skill_scope
+    assert agentic_scope[True].budget == agentic_scope[False].budget
+    assert "challenge_skill_enabled" not in agentic_scope[False].agent_profile
 
     assert CHALLENGE_SKILL in talk.skill_scope
+    assert CHALLENGE_SKILL not in talk_without_skill.skill_scope
+    assert talk_without_skill.budget.max_skill_loads == 0
     assert talk.budget.max_skill_loads == 1 and talk.budget.max_steps > 1
     assert CHALLENGE_SKILL in {item.name for item in registry.catalog(talk)}
     assert CHALLENGE_SKILL not in night.skill_scope
@@ -310,6 +335,7 @@ def test_challenge_skill_is_available_only_for_public_discussion_by_default():
 
 
 def test_track_b_summary_exposes_skill_and_debate_metrics(isolated_analysis):
+    from backend.application.analysis.contracts import MatchAnalysisResponse
     from backend.application.analysis.repository import AnalysisRepository
     from backend.db.database import SessionLocal
     from backend.db.models import AgentDecision
@@ -340,6 +366,8 @@ def test_track_b_summary_exposes_skill_and_debate_metrics(isolated_analysis):
                     game_id=game_id,
                     decision_id=decision_id,
                     player_id=player_id,
+                    phase="DAY_SPEECH" if index == 0 else "DAY_BADGE_SPEECH",
+                    action_type="talk",
                     evaluator_version="per-step-v5-dialogue-quality",
                     scoring_tier="deterministic",
                     overall_score=score,
@@ -349,7 +377,16 @@ def test_track_b_summary_exposes_skill_and_debate_metrics(isolated_analysis):
                     },
                 )
             )
-    metrics = AnalysisRepository().get_summary(game_id)["debate_quality"]
+    summary = MatchAnalysisResponse.model_validate(AnalysisRepository().get_summary(game_id)).model_dump()
+    phases = summary["debate_phases"]
+    assert phases["DAY_SPEECH"]["skill_loads"] == 1
+    assert phases["DAY_SPEECH"]["mean_challenge_score"] == 0.8
+    assert phases["DAY_SPEECH"]["mean_reply_score"] is None
+    assert phases["DAY_BADGE_SPEECH"]["mean_reply_score"] == 0.6
+    assert phases["DAY_BADGE_SPEECH"]["scoring_coverage"] == 1
+    assert phases["DAY_PK_SPEECH"]["speech_turns"] == 0
+    assert phases["DAY_PK_SPEECH"]["scoring_coverage"] is None
+    metrics = summary["debate_quality"]
     assert metrics == {
         "scored_turns": 2,
         "challenges": 1,
@@ -365,3 +402,39 @@ def test_track_b_summary_exposes_skill_and_debate_metrics(isolated_analysis):
         "skill_mean_score": 0.8,
         "other_dialogue_mean_score": 0.6,
     }
+
+
+@pytest.mark.parametrize(("label", "seat", "other_seat"), [("十一号", 11, 1), ("十二号", 12, 2), ("１２号", 12, 2)])
+def test_double_digit_challenge_is_not_a_reply_for_the_single_digit_seat(label, seat, other_seat):
+    from backend.eval.dialogue_quality import score_public_dialogue
+
+    question = {
+        "id": "question",
+        "type": "CHAT_MESSAGE",
+        "seq": 7,
+        "day": 2,
+        "visibility": "public",
+        "payload": {"actor_id": "a", "speech": f"{label}，你为什么改票？"},
+    }
+    for current, expected in [(seat, True), (other_seat, False)]:
+        reply = _decision("我坚持这个选择。", actor="b", history=[question])
+        reply["observation"]["players"][1]["seat"] = current
+        metric = score_public_dialogue(reply)
+        assert bool(metric and metric["mode"] == "reply") is expected
+
+
+def test_retracted_question_is_no_longer_an_open_challenge():
+    from backend.eval.dialogue_quality import score_public_dialogue
+
+    history = [
+        {
+            "id": f"event-{seq}",
+            "seq": seq,
+            "day": 2,
+            "type": "CHAT_MESSAGE",
+            "visibility": "public",
+            "payload": {"actor_id": "a", "speech": text},
+        }
+        for seq, text in [(1, "二号，你为什么改变判断？"), (2, "我收回刚才的问题，我看错了。")]
+    ]
+    assert score_public_dialogue(_decision("今天先看票型。", actor="b", history=history)) is None

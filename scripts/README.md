@@ -44,6 +44,7 @@ python -m scripts.real_llm_probe --help
 | 路径 | 用途与当前入口 |
 | --- | --- |
 | [evaluation](evaluation/) | `python scripts/evaluation/run_pipeline.py --list` 列出九个阶段。省略参数默认执行整条离线流水线，可能改写 `data/health` 中的产物 |
+| [公开质问技能对照](experiments/challenge_skill_ab.py) | `python -m scripts.experiments.challenge_skill_ab --seeds 7 29` 默认离线跑两对模拟局。可加 `--harness-mode agentic`。使用临时库并输出[分阶段统计](../docs/architecture/track-b-c.md#固定种子对照实验)，显式指定真实供应商和模型可能产生费用 |
 | [experiments](experiments/) | `python scripts/experiments/run_game_experiment.py --help` 查看对局实验参数，核对模型和数据源再运行 |
 | [reports](reports/) | [排行榜公共逻辑](reports/leaderboard_common.py)、离线汇总和静态报告。在线复盘由 Analysis Worker 生成 |
 | [retrieval](retrieval/) | 从[检索评估](retrieval/eval_retrieval.py)了解检索、重排和命中分析 |

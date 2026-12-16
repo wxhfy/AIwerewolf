@@ -55,15 +55,38 @@ flowchart TD
 
 要查「玩家 1 的分数」，从[终局组件](../../frontend/components/review/MatchScores.tsx)按玩家 ID 找席位分。要查「为什么这一票扣分」，从 `decision_id` 对照执行证据和逐步评分版本。两条路径都读取终局数据，页面没有用逐步分的均值替代席位分。
 
-当前逐步评分版本为 `per-step-v5-dialogue-quality`。[评分器](../../backend/eval/per_step_scorer.py)先计算规则分，终局身份可用于判断结果。缺少执行证据或票权非法时保留 0.5 的占位分与 0 影响分，排除学习。理由重复、无根据地添加席号不会提高投票推理分。正式分析的逐步分可能经模型评审调整，复盘中的规则分与模型评审后的逐步分不必相同。
+当前逐步评分版本为 `per-step-v6-dialogue-quality`。[评分器](../../backend/eval/per_step_scorer.py)先计算规则分，终局身份可用于判断结果。缺少执行证据或票权非法时保留 0.5 的占位分与 0 影响分，排除学习。理由重复、无根据地添加席号不会提高投票推理分。正式分析的逐步分可能经模型评审调整，复盘中的规则分与模型评审后的逐步分不必相同。
 
 #### 公开质问与回应的量化
 
-公开讨论决策可按需加载 `werewolf.challenge_and_reply` skill。支持工具调用的模型通过 Harness `load_skill` 按需读取，最多增加一次加载调用。只支持 JSON 的模型在 Harness 首步直接读取这个已经限定范围的 skill，再进行原有的一次模型推理。投票、夜间行动和快速桌不启用它。请求范围与 skill 注册表共同限制其只对 `TALK`、警长发言、PK 发言和警长归票可见。实际加载名称记录在 `agent_decisions.metadata.harness_loaded_skills`，并沿用已有 harness 事件记录。
+公开讨论决策可按需加载 `werewolf.challenge_and_reply` skill。支持工具调用的模型通过 Harness `load_skill` 按需读取，最多增加一次加载调用。只支持 JSON 的模型在 Harness 首步直接读取这个已经限定范围的 skill，再进行原有的一次模型推理。投票、夜间行动和快速桌不启用它。请求范围与 skill 注册表共同限制其只对 `TALK`、警长发言、PK 发言和警长归票可见。加赛时引擎沿用 `TALK` 作为回放请求标识，适配器按 `DAY_PK_SPEECH` 向模型传递 `werewolf.pk_speech` 及加赛辩护目标。实际加载名称可从 `agent_decisions.parsed_action.metadata.harness_loaded_skills` 核对，也会写入 Harness 事件。
 
-Track B 的 `challenge-reply-v1` 在当时可见的公开对局记录上逐条计算 0–1 对话质量，写入 `decision_evaluations.metadata.dialogue_quality`。质问分数为 `0.35 + 0.25×引用可核对的当日发言 + 0.20×可回答问题 + 0.20×目标聚焦度`。目标聚焦度为 `1 / 点名人数`。只有话题词与被质问者的公开发言重合，且含有“上一轮”“你刚才”等锚点，才计为引用可核对内容并关联事件 ID。回应相关度为 `0.50×直接回应 + 0.30×称呼质问者 + 0.20×话题重合度`，话题重合度按两段文字的汉字二元词重合比例归一化。回应总分为 `0.50×相关度 + 0.30×直接回应 + 0.20×明确表态`。明确表态可以是坚持、承认或修正，不要求认错。指标只查当前天、本人上次发言之后、视角可见的公开讨论。视角无法核实的样本不会计算此指标。结果保留 rubric 版本、证据事件 ID 和分项，便于逐局复核。
+Track B 的 `challenge-reply-v2` 在当时可见的公开对局记录上逐条计算 0–1 对话质量，写入 `decision_evaluations.metadata.dialogue_quality`。质问分数为 `0.35 + 0.25×引用可核对的当日发言 + 0.20×可回答问题 + 0.20×目标聚焦度`。目标聚焦度为 `1 / 点名人数`。只有话题词与被质问者的公开发言重合，且含有“上一轮”“你刚才”等锚点，才计为引用可核对内容并关联事件 ID。回应相关度为 `0.50×直接回应 + 0.30×称呼质问者 + 0.20×话题重合度`，话题重合度按两段文字的汉字二元词重合比例归一化。回应总分为 `0.50×相关度 + 0.30×直接回应 + 0.20×明确表态`。明确表态可以是坚持、承认或修正，不要求认错。回应只匹配当日、本人上次发言之后、当前视角可见的公开质问。点名兼容 1 至 12 号的中英文数字和全角数字。同一提问者明确撤回问题后，旧问题不再计为待回应。视角无法核实的样本不会计算此指标。结果保留 rubric 版本、证据事件 ID 和分项，便于逐局复核。
 
 对质指标的 35% 参与发言 `reasoning_quality`。模型评审覆盖规则总分时，同一规则分差仍会叠加在评审分上，再影响 Track C 的亮点/失误筛选。学习样本保留 `quality_signals.dialogue_quality`，Track C 条目标签记录实际加载的 skill，脱敏摘要记录量化分项。复盘摘要分别显示加载 skill 与未加载回合的对质均分。建议仍需通过样本质量、独立来源局数、复盘审核与安全检查才能晋升。此指标属于规则代理信号，不能单独证明提问有策略价值、发言真实或胜率提升。同一局的 skill 组别分差只是相关性，skill 的因果效果仍需人工标注集和成对策略对局验证。
+
+服务版复盘从 `GET /api/v1/matches/{match_id}/analysis` 的 `debate_quality` 读取整局指标，展开“按阶段查看对质”可查看 `debate_phases` 中出现过发言的各个阶段。页面和配对实验使用[同一套统计](../../backend/eval/dialogue_summary.py)。没有阶段字段的旧记录只参与整体汇总。“可评分发言”只统计未被阻断且识别为质问或回应的回合。没有样本时显示“—”，有样本但得分为零时显示“0.00”。因此技能加载过，仍可能没有对质得分。
+
+#### 固定种子对照实验
+
+从仓库根目录运行[对照脚本](../../scripts/experiments/challenge_skill_ab.py)。每个不重复的整数种子都跑两局，按种子交替安排先开或先关技能。脚本核对相同的座位、人设、角色和模型，并检查双方都到达终局、落库的决策 ID 与引擎记录一致。建议首先用模拟模型检查流程。
+
+```bash
+python -m scripts.experiments.challenge_skill_ab --seeds 7 29 --players 9
+```
+
+| 观察点 | JSON 中的证据 | 如何解读 |
+| --- | --- | --- |
+| 技能是否生效 | `pairs[].off/on.phases` 下的 `skill_loads`、`speech_turns` | 关闭组和非讨论阶段不允许加载。开启组可按需选择，允许零次加载 |
+| 问题能否核实 | 各阶段的 `challenges`、`anchored_challenges`、`mean_challenge_score` | 只统计未被阻断的质问。报告不输出玩家身份或原文 |
+| 对方如何回应 | `replies`、`direct_replies`、`position_updates`、`mean_topic_overlap`、`mean_reply_score` | “明确表态”包括坚持原判断 |
+| 样本是否足够 | `eligible_turns`、`scored_turns`、`scoring_coverage` | 分母为本阶段全部发言。被改写、兜底或证据不一致的回合不计入得分，零发言时覆盖率为 `null` |
+| 开启后变化多大 | `summary.phases` 下的 `comparable_pairs` 与 `mean_on_minus_off` | 在同一阶段、同一种子、两组都有该项观测时计算开启减关闭，再按种子等权平均。没有可比较样本时差值为 `null` |
+| 对局是否正常 | `decision_count`、`invalid_decisions`、`fallback_decisions`、`reached_day_limit`、`winner_transitions` | 同时看异常数量、天数上限和胜方变化。双方阵营都使用同一技能配置，不能据此给某个角色归因 |
+
+实验只在临时 SQLite 上运行，跳过项目 `.env`。使用 Track B 规则评分，不启用模型评审、不写入正式知识库、不触发 Track C 晋升。模拟模型使用固定台词，能验证加载范围与统计流程，不能衡量技能对真实推理的提升。真实供应商需要显式传入 `--provider` 和 `--model`，从进程环境读取凭据，会产生外部调用且可能收费。种子不会消除模型采样和服务时延的差异。
+
+#### 逐步评分层级
 
 | 层级 | 启用条件和处理 |
 | --- | --- |

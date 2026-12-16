@@ -16,6 +16,15 @@ export interface MatchAnalysis {
   trace_gaps: number;
   fallback_count: number;
   strategy_counts: Record<string, number>;
+  debate_phases?: Record<string, {
+    speech_turns: number;
+    eligible_turns: number;
+    skill_loads: number;
+    scored_turns: number;
+    challenges: number;
+    replies: number;
+    mean_dialogue_score: number | null;
+  }>;
   debate_quality: {
     scored_turns: number;
     challenges: number;

@@ -170,6 +170,20 @@ try {
     assert.equal(await reportScore.innerText(), firstScore);
     const audit = await (await ctx.request.get("/api/v1/matches/" + match + "/analysis")).json();
     assert.equal(audit.job.status, "completed");
+    const phases = Object.values(audit.debate_phases);
+    assert.equal(phases.reduce((n, row) => n + row.skill_loads, 0), audit.debate_quality.challenge_skill_loads);
+    assert.equal(phases.reduce((n, row) => n + row.scored_turns, 0), audit.debate_quality.scored_turns);
+    const speech = audit.debate_phases.DAY_SPEECH;
+    assert(speech.speech_turns > 0 && speech.speech_turns === speech.skill_loads);
+    await page.getByText("按阶段查看对质", { exact: true }).click();
+    const discussion = page.getByRole("row", { name: /白天讨论/ });
+    assert.deepEqual(await discussion.locator("td").allTextContents(), [
+        String(speech.speech_turns),
+        String(speech.skill_loads),
+        String(speech.challenges),
+        String(speech.replies),
+        speech.mean_dialogue_score?.toFixed(2) ?? "—",
+    ]);
     assert.equal(audit.trace_gaps, 0);
     assert.equal(audit.learning_status, "blocked");
     assert.equal(audit.learning_block_reason, "simulated_model");

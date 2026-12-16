@@ -20,10 +20,12 @@ SPEAKING_TURNS = {
 _SEAT_LABELS = "一 二 三 四 五 六 七 八 九 十 十一 十二".split()
 
 
-def _addressed(text: str, seat: int, name: str) -> bool:
+def addressed_to(text: str, seat: int, name: str) -> bool:
     text = normalize("NFKC", text)
     if name and name in text:
         return True
+    if seat <= 0:
+        return False
     label = f"{seat}|{_SEAT_LABELS[seat - 1]}" if 1 <= seat <= len(_SEAT_LABELS) else str(seat)
     return bool(re.search(rf"(?<![\d一二三四五六七八九十])(?:{label})\s*[号號座]", text))
 
@@ -98,7 +100,7 @@ def public_discussion(request: DecisionRequest) -> dict[str, Any]:
         for pid, speech in latest_by_speaker.items():
             if speech["seq"] <= last_turn:
                 break
-            if _addressed(speech["text"], seats[actor], name):
+            if addressed_to(speech["text"], seats[actor], name):
                 if prior:
                     reply["prior_reply"] = prior
                 if pid != chosen[0][0]:

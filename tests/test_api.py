@@ -651,3 +651,56 @@ def test_rejected_review_still_scores_but_never_teaches() -> None:
     assert not summary["strategy_counts"]
     with SessionLocal() as db:
         assert not any(game_id in (row.source_report_ids or []) for row in db.query(StrategyKnowledgeDoc))
+
+
+def test_public_challenge_and_answer_reach_phase_review_without_teaching_from_fake(monkeypatch):
+    import json
+
+    from backend.domains.werewolf.capabilities import CHALLENGE_SKILL
+    from backend.llm.fake import FakeLLMClient
+
+    original = FakeLLMClient._harness_response
+    exchange = []
+
+    def scripted_speech(self, text):
+        result = original(self, text)
+        payload = json.loads(text.split("AIWEREWOLF_HARNESS_DECISION", 1)[1])
+        context = payload["decision_context"]
+        situation = context["situation"]
+        if situation["phase"] != "DAY_SPEECH" or len(exchange) >= 2:
+            return result
+        assert CHALLENGE_SKILL in {item["name"] for item in payload["capabilities"]["loaded_skills"]}
+        seat = context["identity"]["seat"]
+        alive = sorted(player["seat"] for player in situation["roster"] if player["alive"])
+        if not exchange:
+            target = alive[(alive.index(seat) + 1) % len(alive)]
+            speech = f"{target}号，你怎么看刚才的警长选举，为什么要跟票？"
+        else:
+            speech = f"{exchange[0]}号，因为我认同他的警长竞选发言，我坚持这个判断。"
+        exchange.append(seat)
+        message = result["choices"][0]["message"]
+        action = json.loads(message["content"])
+        action["response"]["speech"] = speech
+        message["content"] = json.dumps(action, ensure_ascii=False)
+        return result
+
+    monkeypatch.setattr(FakeLLMClient, "_harness_response", scripted_speech)
+    client = TestClient(app)
+    data = _run_ai_match(client, seed=71, player_count=7)
+    assert len(exchange) == 2
+    assert PostGameAnalysisService().execute(data["id"])["status"] == "completed"
+    response = client.get(f"/api/v1/matches/{data['id']}/analysis")
+    assert response.status_code == 200
+    summary = response.json()
+    speech = summary["debate_phases"]["DAY_SPEECH"]
+    assert speech["challenges"] >= 1
+    assert speech["replies"] >= 1
+    assert speech["direct_replies"] >= 1
+    assert speech["mean_reply_score"] > 0.6
+    assert speech["skill_loads"] == speech["speech_turns"]
+    assert summary["debate_quality"]["scored_turns"] == sum(
+        v["scored_turns"] for v in summary["debate_phases"].values()
+    )
+    assert summary["learning_block_reason"] == "simulated_model"
+    assert summary["strategy_counts"] == {}
+    assert "警长竞选发言" not in response.text

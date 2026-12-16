@@ -6,11 +6,16 @@ import re
 from typing import Any
 from unicodedata import normalize
 
+from backend.domains.werewolf.discussion import addressed_to
+
+DIALOGUE_RUBRIC = "challenge-reply-v2"
+_RETRACTION = re.compile(
+    r"(?:收回|撤回|取消)(?:刚才|之前|前面|上面|那个|这个|我的|那句|这句|的|对.{1,8}的){0,4}(?:质问|追问|问题|提问)"
+)
 _QUESTION = re.compile(r"[？?]|吗|为什么|怎么|凭什么|能否|是不是|是否|哪一点|哪张票")
 _ANCHOR = re.compile(r"你刚才|你说|刚才那句|上一轮|昨天|这张票|那张票|这条发言|这条记录|你投")
 _ANSWER = re.compile(r"因为|所以|我说的是|你问|关于|这点|这个问题|我承认|我收回|我改口|我坚持|我刚才看错")
 _UPDATE = re.compile(r"我承认|我收回|我改口|我修正|我改了|我坚持|我仍然|我刚才看错|这点我")
-_SEATS = "一二三四五六七八九十"
 _CJK = re.compile(r"[\u3400-\u9fff]+")
 
 
@@ -22,16 +27,26 @@ def _cjk_bigrams(text: str) -> set[str]:
 
 
 def _targeted(text: str, player: dict[str, Any]) -> bool:
-    text = normalize("NFKC", text)
     name = normalize("NFKC", str(player.get("name") or ""))
     seat = str(player.get("seat") or "")
-    seat_labels = {str(index): _SEATS[index - 1] for index in range(1, 11)}
-    label = seat_labels.get(seat, "")
-    return bool(
-        (len(name) >= 2 and name in text)
-        or (seat and re.search(rf"(?<!\d){re.escape(seat)}\s*[号號座]", text))
-        or (label and re.search(rf"{label}\s*[号號座]", text))
-    )
+    return addressed_to(text, int(seat) if seat.isdecimal() else 0, name if len(name) >= 2 else "")
+
+
+def _open_question(history: list[dict], actor: str, self_player: dict, last_actor_seq: int) -> dict | None:
+    withdrawn = set()
+    for event in sorted(history, key=lambda item: int(item.get("seq") or 0), reverse=True):
+        if int(event.get("seq") or 0) <= last_actor_seq:
+            break
+        payload = event["payload"]
+        speaker = str(payload.get("actor_id") or "")
+        if not speaker or speaker == actor or speaker in withdrawn:
+            continue
+        text = payload["speech"]
+        if _QUESTION.search(text) and _targeted(text, self_player):
+            return event
+        if _RETRACTION.search(text):
+            withdrawn.add(speaker)
+    return None
 
 
 def _history(observation: dict[str, Any], day: int) -> list[dict[str, Any]]:
@@ -69,17 +84,7 @@ def score_public_dialogue(decision: dict[str, Any]) -> dict[str, Any] | None:
 
     # A reply is measurable only when a visible, earlier message explicitly
     # addressed the current actor and was phrased as a challenge.
-    incoming = next(
-        (
-            event
-            for event in reversed(history)
-            if str((event.get("payload") or {}).get("actor_id") or "") != actor
-            and int(event.get("seq") or 0) > last_actor_seq
-            and _targeted(str((event.get("payload") or {}).get("speech") or ""), self_player)
-            and _QUESTION.search(str((event.get("payload") or {}).get("speech") or ""))
-        ),
-        None,
-    )
+    incoming = _open_question(history, actor, self_player, last_actor_seq)
     if incoming:
         prior_text = str((incoming.get("payload") or {}).get("speech") or "")
         answer = bool(_ANSWER.search(text))
@@ -101,7 +106,7 @@ def score_public_dialogue(decision: dict[str, Any]) -> dict[str, Any] | None:
         relevance = round(0.5 * float(answer) + 0.3 * float(addressed) + 0.2 * min(1.0, topic_overlap * 2), 3)
         score = round(0.5 * relevance + 0.3 * float(answer) + 0.2 * float(update), 3)
         return {
-            "rubric": "challenge-reply-v1",
+            "rubric": DIALOGUE_RUBRIC,
             "mode": "reply",
             "score": score,
             "relevance": round(relevance, 3),
@@ -125,7 +130,7 @@ def score_public_dialogue(decision: dict[str, Any]) -> dict[str, Any] | None:
     target_precision = round(1 / len(targets), 3)
     score = round(0.35 + 0.25 * anchored + 0.2 * asks_answerable + 0.2 * target_precision, 3)
     return {
-        "rubric": "challenge-reply-v1",
+        "rubric": DIALOGUE_RUBRIC,
         "mode": "challenge",
         "score": score,
         "specific_anchor": anchored,

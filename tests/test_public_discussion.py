@@ -357,3 +357,34 @@ def test_model_wolves_can_compare_tonights_actual_proposals_without_shipping_nig
     game.state.day = 3
     game.state.phase = Phase.NIGHT_WOLF_ACTION
     assert not task(pack[1], "WOLF_TEAM_VOTE")["proposals"]
+
+
+def test_engine_pk_round_reaches_harness_with_tiebreak_goal_and_stable_request_ids(monkeypatch):
+    from backend.application.matches.executor import build_game
+    from backend.domains.werewolf.capabilities import CHALLENGE_SKILL
+    from backend.engine.models import Phase
+    from backend.llm.fake import FakeLLMClient
+
+    prompts = []
+    original = FakeLLMClient._harness_response
+
+    def observe(self, text):
+        prompts.append(json.loads(text.split("AIWEREWOLF_HARNESS_DECISION", 1)[1]))
+        return original(self, text)
+
+    monkeypatch.setattr(FakeLLMClient, "_harness_response", observe)
+    game = build_game(seed=7, player_count=7, llm_config={"provider": "fake"})
+    game.pace_phases = False
+    game._emit_game_start()
+    game.initialize()
+    game.state.day = 1
+    game.state.pk_targets = [player.id for player in game.state.players[:2]]
+    game._pk_speech_phase(game.state.pk_targets)
+    assert game.state.phase == Phase.DAY_PK_SPEECH
+    assert len(prompts) == 2
+    for prompt in prompts:
+        context = prompt["decision_context"]
+        assert context["situation"]["decision_kind"] == "werewolf.pk_speech"
+        assert "加赛" in context["current_task"]["decision_frame"]["objective"]
+        assert CHALLENGE_SKILL in {item["name"] for item in prompt["capabilities"]["loaded_skills"]}
+    assert all(row.metadata["harness_request_id"].endswith(":TALK") for row in game.state.decision_records)

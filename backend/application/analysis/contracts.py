@@ -16,6 +16,24 @@ class AnalysisJobView(BaseModel):
     finished_at: str | None = None
 
 
+class DiscussionPhaseView(BaseModel):
+    speech_turns: int
+    eligible_turns: int
+    skill_loads: int
+    fallback_turns: int
+    scored_turns: int
+    challenges: int
+    anchored_challenges: int
+    replies: int
+    direct_replies: int
+    position_updates: int
+    scoring_coverage: float | None
+    mean_dialogue_score: float | None
+    mean_challenge_score: float | None
+    mean_reply_score: float | None
+    mean_topic_overlap: float | None
+
+
 class MatchAnalysisResponse(BaseModel):
     match_id: str
     match_status: str
@@ -35,6 +53,7 @@ class MatchAnalysisResponse(BaseModel):
     learning_block_reason: str | None = None
     strategy_counts: dict[str, int] = Field(default_factory=dict)
     debate_quality: dict[str, float | int] = Field(default_factory=dict)
+    debate_phases: dict[str, DiscussionPhaseView] = Field(default_factory=dict)
 
 
 class DecisionTraceItem(BaseModel):

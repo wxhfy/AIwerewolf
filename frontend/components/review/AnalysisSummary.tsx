@@ -3,6 +3,13 @@ import type { MatchAnalysis } from "@/hooks/useReviewStatus";
 export function AnalysisSummary({ data, zh }: { data: MatchAnalysis; zh: boolean }) {
   const { job, scoring_tiers: tiers, strategy_counts: strategy } = data;
   const debate = data.debate_quality;
+  const quality = (score: number, turns: number) => turns > 0 ? score.toFixed(2) : "—";
+  const phases = [
+    ["DAY_BADGE_SPEECH", "警长竞选", "Election"],
+    ["DAY_SPEECH", "白天讨论", "Debate"],
+    ["DAY_PK_SPEECH", "平票加赛", "Tie-break"],
+    ["DAY_SHERIFF_CLOSING", "警长归票", "Closing"],
+  ].filter(([phase]) => (data.debate_phases?.[phase]?.speech_turns ?? 0) > 0);
   const count = data.evaluated_decision_count;
   const light = tiers.light_llm || 0;
   const heavy = tiers.heavy_llm || 0;
@@ -70,34 +77,94 @@ export function AnalysisSummary({ data, zh }: { data: MatchAnalysis; zh: boolean
             {data.trace_gaps}
           </p>
         </div>
-        {debate?.scored_turns > 0 && (
-          <div>
+        {debate && (debate.scored_turns > 0 || debate.challenge_skill_loads > 0 || phases.length > 0) && (
+          <div className="min-w-0">
             <h2
               className="font-semibold"
               title={label(
-                "按公开发言表层线索计算的 0 到 1 分，用于逐步复核，不代表胜率提升。",
-                "A 0 to 1 score from public speech signals for turn review. It does not measure win-rate gain.",
+                "按公开发言线索计算，满分为 1。分组均分只描述本局表现。",
+                "Public speech signals, scored out of 1. Group averages describe this match only.",
               )}
             >
-              {label("公开质问与回应质量（0–1）", "Challenge and reply quality (0–1)")} · {debate.mean_score.toFixed(2)}
+              {label("公开质问与回应", "Challenges and replies")} · {quality(debate.mean_score, debate.scored_turns)}
             </h2>
             <p className="mt-1 text-xs text-text-sub">
-              {label("量化", "Scored")} {debate.scored_turns} · {label("质问", "Challenges")} {debate.challenges} · {label("回应", "Replies")} {debate.replies}
-              {" · "}{label("质问 skill 加载", "Challenge skill loads")} {debate.challenge_skill_loads}
+              {label("质问技巧加载", "Challenge skill loads")} {debate.challenge_skill_loads} ·{" "}
+              {label("可评分发言", "Scored turns")} {debate.scored_turns}
             </p>
-            <p className="mt-1 text-xs text-text-sub">
-              {label("锚定问题", "Anchored questions")} {debate.anchored_challenges}/{debate.challenges} ({debate.mean_challenge_score.toFixed(2)}) · {label("直接回应", "Direct replies")} {debate.direct_replies}/{debate.replies} ({debate.mean_reply_score.toFixed(2)}) · {label("更新判断", "Updated reads")} {debate.updated_replies}/{debate.replies}
-            </p>
-            {debate.skill_scored_turns > 0 && (
+            {debate.scored_turns === 0 ? (
               <p className="mt-1 text-xs text-text-sub">
-                <span title={label("同局分组对比，只描述相关性。", "Within-match grouping. Correlation only.")}>
-                  {label("加载 skill 回合均分", "Turns with skill mean")} {debate.skill_mean_score.toFixed(2)} · {label("未加载回合", "Without skill")} {debate.other_dialogue_mean_score.toFixed(2)}
-                </span>
+                {label("尚无可评分的点名质问或回应。", "No scorable targeted exchanges yet.")}
               </p>
+            ) : (
+              <>
+                {debate.challenges > 0 && (
+                  <p className="mt-1 text-xs text-text-sub">
+                    {label("有据可查的质问", "Anchored questions")} {debate.anchored_challenges}/{debate.challenges} ·{" "}
+                    {label("质问均分", "Challenge mean")} {quality(debate.mean_challenge_score, debate.challenges)}
+                  </p>
+                )}
+                {debate.replies > 0 && (
+                  <p className="mt-1 text-xs text-text-sub">
+                    {label("直接回应", "Direct replies")} {debate.direct_replies}/{debate.replies} ·{" "}
+                    {label("明确表态", "Stated positions")} {debate.updated_replies}/{debate.replies} ·{" "}
+                    {label("回应均分", "Reply mean")} {quality(debate.mean_reply_score, debate.replies)}
+                  </p>
+                )}
+                <p className="mt-1 text-xs text-text-sub">
+                  {label("已加载技巧的发言均分", "Mean with skill")}{" "}
+                  {quality(debate.skill_mean_score, debate.skill_scored_turns)} ·{" "}
+                  {label("未加载", "Without skill")}{" "}
+                  {quality(debate.other_dialogue_mean_score, debate.scored_turns - debate.skill_scored_turns)}
+                </p>
+              </>
             )}
           </div>
         )}
       </div>
+      {phases.length > 0 && (
+        <details className="mt-3 border-t border-current/10 pt-2 text-xs">
+          <summary className="cursor-pointer py-1 font-semibold">
+            {label("按阶段查看对质", "Review exchanges by phase")}
+          </summary>
+          <div className="overflow-x-auto">
+            <table className="w-full text-right tabular-nums">
+              <thead className="text-text-sub">
+                <tr>
+                  <th className="py-2 text-left" scope="col">{label("阶段", "Phase")}</th>
+                  <th scope="col">{label("发言", "Turns")}</th>
+                  <th scope="col">{label("加载", "Loads")}</th>
+                  <th scope="col">{label("质问", "Questions")}</th>
+                  <th scope="col">{label("回应", "Replies")}</th>
+                  <th scope="col">{label("均分", "Mean")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {phases.map(([phase, cn, en]) => {
+                  const row = data.debate_phases?.[phase];
+                  if (!row) return null;
+                  return (
+                    <tr className="border-t border-current/10" key={phase}>
+                      <th className="py-2 text-left font-normal" scope="row">{label(cn, en)}</th>
+                      <td>{row.speech_turns}</td>
+                      <td>{row.skill_loads}</td>
+                      <td>{row.challenges}</td>
+                      <td>{row.replies}</td>
+                      <td>{row.mean_dialogue_score?.toFixed(2) ?? "—"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-1 text-text-sub">
+            {label(
+              "均分只统计可评分的质问与回应，排除兜底、改写和记录不一致的发言。— 表示缺少样本。",
+              "Means exclude fallback, rewritten or unverified turns. A dash indicates no samples.",
+            )}
+          </p>
+        </details>
+      )}
     </section>
   );
 }
