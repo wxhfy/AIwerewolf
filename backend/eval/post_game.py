@@ -163,7 +163,13 @@ def build_learning_reviews(
         if s.metadata.get("learning_block_reason"):
             continue
         step_type = "speech" if s.action_type in {"talk", "speech"} else _phase_to_step_type(s.phase)
-        advice = advice_for(s.phase, s.role, d["action_type"])
+        dialogue = s.metadata.get("dialogue_quality") if isinstance(s.metadata.get("dialogue_quality"), dict) else {}
+        evidence_event_ids = list(s.metadata.get("evidence_event_ids", []))
+        if dialogue:
+            evidence_event_ids = list(
+                dict.fromkeys(evidence_event_ids + list(dialogue.get("evidence_event_ids") or []))
+            )
+        advice = advice_for(s.phase, s.role, d["action_type"], dialogue_mode=dialogue.get("mode", ""))
         if not advice or s.scoring_tier == "deterministic_generic":
             continue
         by_player[s.player_id].append(
@@ -180,8 +186,18 @@ def build_learning_reviews(
                 is_mistake=s.overall_score <= 0.30,
                 mistake_type=_infer_mistake_type(s, d),
                 lesson_abstract=advice,
-                lesson_tags=[s.role, step_type, "advice-v2"],
-                evidence_event_ids=s.metadata.get("evidence_event_ids", []),
+                lesson_tags=[s.role, step_type, "advice-v2"]
+                + (["challenge-reply-v1"] if dialogue else [])
+                + [f"skill:{name}" for name in s.metadata.get("loaded_skills", [])],
+                evidence_event_ids=evidence_event_ids,
+                quality_signals={
+                    "dialogue_quality": dict(s.metadata["dialogue_quality"])
+                    if isinstance(s.metadata.get("dialogue_quality"), dict)
+                    else {},
+                    "reasoning_quality": float(s.reasoning_quality),
+                    "overall_score": float(s.overall_score),
+                },
+                loaded_skills=list(s.metadata.get("loaded_skills") or []),
             )
         )
 
@@ -364,6 +380,7 @@ def build_scoring_inputs(rows: list[Any], state: Any) -> list[dict]:
                 "action_type": action_type,
                 "target_id": target,
                 "raw_text": text,
+                "metadata": action.get("metadata") if isinstance(action.get("metadata"), dict) else {},
                 **evidence,
             }
         )

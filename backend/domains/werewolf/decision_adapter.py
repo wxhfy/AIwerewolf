@@ -13,6 +13,7 @@ from backend.agent_harness.contracts import HarnessBudget
 from backend.agent_harness.contracts import HarnessResult
 from backend.agent_harness.contracts import InformationState
 from backend.agent_harness.contracts import MemoryScope
+from backend.domains.werewolf.capabilities import CHALLENGE_SKILL
 from backend.domains.werewolf.capabilities import EVIDENCE_SKILL
 from backend.domains.werewolf.capabilities import EVIDENCE_TOOL
 from backend.domains.werewolf.capabilities import role_skill_name
@@ -23,6 +24,7 @@ from backend.engine.models import Player
 from backend.engine.visibility import PlayerView
 
 _SPEECH_REQUESTS = {"TALK", "BADGE_SPEECH", "PK_SPEECH", "SHERIFF_CLOSING", "LAST_WORDS"}
+_CHALLENGE_REQUESTS = {"TALK", "BADGE_SPEECH", "PK_SPEECH", "SHERIFF_CLOSING"}
 _TARGET_ACTIONS = {
     "BADGE_ELECTION": ActionType.VOTE,
     "VOTE": ActionType.VOTE,
@@ -70,6 +72,9 @@ class WerewolfDecisionAdapter:
         if harness_mode not in {"direct", "agentic"}:
             harness_mode = "direct"
         agentic = harness_mode == "agentic"
+        # Public discussion gets one bounded, optional skill load by default.
+        # Other decision types retain the existing direct, single-call path.
+        discussion_skills = request_kind in _CHALLENGE_REQUESTS
         knowledge_context = ()
         if strategy_version == "advice-v2" and isinstance(strategy_bias, dict):
             strategy_bias = strategy_bias.get(view.phase, [])
@@ -138,7 +143,13 @@ class WerewolfDecisionAdapter:
             action_space=ActionSpace(options=tuple(options)),
             memory_scope=MemoryScope(namespace="match", episode_id=state.id, actor_id=player.id),
             knowledge_context=knowledge_context,
-            skill_scope=(frozenset({EVIDENCE_SKILL, role_skill_name(player.role.value)}) if agentic else frozenset()),
+            skill_scope=(
+                frozenset({CHALLENGE_SKILL})
+                if discussion_skills and not agentic
+                else frozenset({EVIDENCE_SKILL, role_skill_name(player.role.value), CHALLENGE_SKILL})
+                if agentic
+                else frozenset()
+            ),
             tool_scope=frozenset({EVIDENCE_TOOL}) if agentic else frozenset(),
             policy_tags=frozenset({"role-safe-view", "environment-owned-actions"}),
             agent_profile=profile,
@@ -154,10 +165,10 @@ class WerewolfDecisionAdapter:
             },
             budget=HarnessBudget(
                 max_steps=(4 if request_kind in _DELIBERATIVE_REQUESTS else 3)
-                if agentic
+                if agentic or discussion_skills
                 else (2 if request_kind in _DELIBERATIVE_REQUESTS else 1),
                 max_tool_calls=1 if agentic else 0,
-                max_skill_loads=1 if agentic else 0,
+                max_skill_loads=2 if agentic else 1 if discussion_skills else 0,
                 max_output_tokens=self._output_token_budget(request_kind, len(options)),
                 deadline_ms=deadline_ms,
             ),
@@ -246,6 +257,7 @@ class WerewolfDecisionAdapter:
             "harness_option_id": action.option_id,
             "harness_event_count": len(result.events),
             "harness_event_types": event_types,
+            "harness_loaded_skills": list(result.loaded_skills),
             "harness_trace_storage": "agent_harness_events",
             "candidate_actions": [
                 {"option_id": option.option_id, **option.parameters} for option in request.action_space.options

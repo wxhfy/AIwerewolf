@@ -93,6 +93,16 @@ def test_replay_joins_one_turn_and_removes_neither_the_next_turn_nor_its_evidenc
     assert "我保林岚" in data[0]["raw_text"]
 
 
+def test_loaded_harness_skills_are_preserved_in_track_b_scoring_input(game):
+    emit(
+        game,
+        "二号，你上一轮的票型和刚才的说法对不上，能解释一下吗？",
+        harness_loaded_skills=["werewolf.challenge_and_reply"],
+    )
+    decision = build_scoring_inputs(game.state.decision_records, game.state)[0]
+    assert decision["metadata"]["harness_loaded_skills"] == ["werewolf.challenge_and_reply"]
+
+
 @pytest.mark.parametrize("damage", ["missing", "order", "count", "text", "private"])
 def test_broken_group_cannot_steal_the_next_turn(game, damage):
     emit(game, "我怀疑许舟。\n\n我保宋雨。")

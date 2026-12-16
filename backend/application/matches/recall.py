@@ -55,6 +55,7 @@ def snapshot_advice(db: Session, match_id: str, roles: list[str], player_count: 
             advice_for(doc.phase, doc.role, action)
             for action in ("vote", "talk", "attack", "guard", "divine", "witch_save", "witch_poison", "shoot")
         }
+        allowed.update(advice_for(doc.phase, doc.role, "talk", dialogue_mode=mode) for mode in ("challenge", "reply"))
         if not doc.recommended_action or doc.recommended_action not in allowed:
             continue
         tips = result.setdefault(doc.role, {}).setdefault(doc.phase, [])

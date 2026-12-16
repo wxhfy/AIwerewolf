@@ -59,6 +59,8 @@ class ScoredStep:
     lesson_abstract: str = ""  # Extracted lesson text
     lesson_tags: list[str] = field(default_factory=list)
     evidence_event_ids: list[str] = field(default_factory=list)
+    quality_signals: dict[str, Any] = field(default_factory=dict)
+    loaded_skills: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -129,6 +131,8 @@ class PerStepScorer:
         )
 
     def score_talk(self, decision: dict, speech_acts: list[dict], state: dict) -> DecisionScore:
+        from backend.eval.dialogue_quality import score_public_dialogue
+
         pid = decision.get("player_id", "")
         day = decision.get("day", 0)
         act = next((a for a in speech_acts if a.get("decision_id") and a["decision_id"] == decision.get("id")), None)
@@ -144,6 +148,15 @@ class PerStepScorer:
             ]
             act = matches[0] if len(matches) == 1 else None
         if act is None:
+            dialogue_quality = score_public_dialogue(decision)
+            metadata = {"loaded_skills": list((decision.get("metadata") or {}).get("harness_loaded_skills") or [])}
+            reasoning_quality = _speech_reasoning(decision.get("raw_text", ""), None)
+            overall = 0.45
+            if dialogue_quality:
+                reasoning_quality = round(0.65 * reasoning_quality + 0.35 * dialogue_quality["score"], 3)
+                overall = round(0.45 + 0.35 * (reasoning_quality - 0.5), 3)
+                metadata["dialogue_quality"] = dialogue_quality
+                metadata["dialogue_quality_adjustment"] = round(0.35 * (reasoning_quality - 0.5), 5)
             return DecisionScore(
                 decision_id=decision.get("id", ""),
                 player_id=pid,
@@ -153,12 +166,13 @@ class PerStepScorer:
                 phase=decision.get("phase", "DAY_SPEECH"),
                 action_type="talk",
                 correctness=0.45,
-                reasoning_quality=_speech_reasoning(decision.get("raw_text", ""), act),
+                reasoning_quality=reasoning_quality,
                 timeliness=0.7,
                 impact=0.3,
-                overall_score=0.45,
+                overall_score=overall,
                 needs_light_llm=True,  # No speech act data → definitely needs LLM
                 evidence=["Speech not analyzed."],
+                metadata=metadata,
                 scoring_tier="deterministic",
             )
         metadata = {k: act[k] for k in ("grounded_event_ids", "conflicting_event_ids") if act.get(k)}
@@ -175,6 +189,17 @@ class PerStepScorer:
         overall = round(
             0.40 * correct + 0.35 * _speech_reasoning(decision.get("raw_text", ""), act) + 0.10 * 0.7 + 0.15 * impact, 3
         )
+        dialogue_quality = score_public_dialogue(decision)
+        metadata["loaded_skills"] = list((decision.get("metadata") or {}).get("harness_loaded_skills") or [])
+        reasoning_quality = _speech_reasoning(decision.get("raw_text", ""), act)
+        if dialogue_quality:
+            # Keep the standard rubric weights, while making measured turn
+            # quality a visible part of the score used by Track C extraction.
+            base_reasoning_quality = reasoning_quality
+            reasoning_quality = round(0.65 * reasoning_quality + 0.35 * dialogue_quality["score"], 3)
+            overall = round(0.40 * correct + 0.35 * reasoning_quality + 0.10 * 0.7 + 0.15 * impact, 3)
+            metadata["dialogue_quality"] = dialogue_quality
+            metadata["dialogue_quality_adjustment"] = round(0.35 * (reasoning_quality - base_reasoning_quality), 5)
         return DecisionScore(
             decision_id=decision.get("id", ""),
             player_id=pid,
@@ -184,7 +209,7 @@ class PerStepScorer:
             phase=decision.get("phase", "DAY_SPEECH"),
             action_type="talk",
             correctness=correct,
-            reasoning_quality=_speech_reasoning(decision.get("raw_text", ""), act),
+            reasoning_quality=reasoning_quality,
             timeliness=0.7,
             impact=impact,
             overall_score=overall,
@@ -386,8 +411,14 @@ class PerStepScorer:
         for s in scores:
             if s.scoring_tier == "heavy_llm" and s.heavy_llm_score is not None:
                 s.overall_score = s.heavy_llm_score
+                adjustment = s.metadata.get("dialogue_quality_adjustment")
+                if isinstance(adjustment, (int, float)):
+                    s.overall_score = round(max(0.0, min(1.0, s.overall_score + float(adjustment))), 3)
             elif s.scoring_tier == "light_llm" and s.light_llm_score is not None:
                 s.overall_score = s.light_llm_score
+                adjustment = s.metadata.get("dialogue_quality_adjustment")
+                if isinstance(adjustment, (int, float)):
+                    s.overall_score = round(max(0.0, min(1.0, s.overall_score + float(adjustment))), 3)
 
         return scores
 

@@ -34,6 +34,7 @@ class MatchAnalysisResponse(BaseModel):
     learning_status: str = "pending"
     learning_block_reason: str | None = None
     strategy_counts: dict[str, int] = Field(default_factory=dict)
+    debate_quality: dict[str, float | int] = Field(default_factory=dict)
 
 
 class DecisionTraceItem(BaseModel):

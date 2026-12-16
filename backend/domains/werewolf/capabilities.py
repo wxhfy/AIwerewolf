@@ -11,6 +11,7 @@ from backend.agent_harness.tools import TrustedToolContext
 
 EVIDENCE_TOOL = "werewolf.inspect_player_evidence"
 EVIDENCE_SKILL = "werewolf.evidence_reasoning"
+CHALLENGE_SKILL = "werewolf.challenge_and_reply"
 
 _ROLE_GUIDANCE = {
     "villager": "Build public cases from claims, vote consistency, and changes of stance. Avoid certainty without evidence.",
@@ -40,7 +41,24 @@ def build_skill_registry() -> SkillRegistry:
             environment_ids=frozenset({"werewolf"}),
             required_policy_tags=frozenset({"role-safe-view"}),
             priority=20,
-        )
+        ),
+        Skill(
+            name=CHALLENGE_SKILL,
+            description="Ask a specific, answerable question about a public claim or vote, then answer the question aimed at you.",
+            instructions=(
+                "Use only the supplied public timeline and current actor-visible facts. A challenge should identify one "
+                "speaker, one concrete claim or vote, and one answerable question. When challenged, answer that point "
+                "first, then state whether you keep or update your read and why. Do not demand certainty from incomplete "
+                "evidence, invent quotations, or treat silence as guilt. A good exchange may end with both players keeping "
+                "their positions."
+            ),
+            environment_ids=frozenset({"werewolf"}),
+            decision_kinds=frozenset(
+                {"werewolf.talk", "werewolf.badge_speech", "werewolf.pk_speech", "werewolf.sheriff_closing"}
+            ),
+            required_policy_tags=frozenset({"role-safe-view"}),
+            priority=30,
+        ),
     ]
     for role, instructions in _ROLE_GUIDANCE.items():
         skills.append(

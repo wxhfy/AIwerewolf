@@ -252,8 +252,8 @@ class KnowledgeAbstractor:
             quality_score=step.step_score,
             confidence=0.85,
             source_type="highlight",
-            tags=step.lesson_tags + [review.role, tag_val],
-            evidence_summary=step.action_summary,
+            tags=self._audit_tags(step) + [review.role, tag_val],
+            evidence_summary=self._evidence_summary(step),
             source_event_ids=list(step.evidence_event_ids),
         )
 
@@ -288,8 +288,8 @@ class KnowledgeAbstractor:
             quality_score=0.5 + (1.0 - step.step_score) * 0.5,  # Higher quality for clear mistakes
             confidence=0.90,
             source_type="mistake_lesson",
-            tags=step.lesson_tags + [review.role, "失误", step.mistake_type],
-            evidence_summary=step.action_summary,
+            tags=self._audit_tags(step) + [review.role, "失误", step.mistake_type],
+            evidence_summary=self._evidence_summary(step),
             source_event_ids=list(step.evidence_event_ids),
         )
 
@@ -318,8 +318,8 @@ class KnowledgeAbstractor:
             quality_score=step.strategy_impact,
             confidence=0.75,
             source_type="strategy_applied",
-            tags=step.lesson_tags + [review.role, "策略检索", "feedback"],
-            evidence_summary=step.action_summary,
+            tags=self._audit_tags(step) + [review.role, "策略检索", "feedback"],
+            evidence_summary=self._evidence_summary(step),
             source_event_ids=list(step.evidence_event_ids),
         )
 
@@ -347,14 +347,37 @@ class KnowledgeAbstractor:
             quality_score=max(0.50, step.step_score),
             confidence=0.70,
             source_type="observation",
-            tags=step.lesson_tags + [review.role, tag_val],
-            evidence_summary=step.action_summary,
+            tags=self._audit_tags(step) + [review.role, tag_val],
+            evidence_summary=self._evidence_summary(step),
             source_event_ids=list(step.evidence_event_ids),
         )
 
     # ============================================================
     # Helpers
     # ============================================================
+
+    @staticmethod
+    def _audit_tags(step: ScoredStep) -> list[str]:
+        return list(dict.fromkeys(step.lesson_tags + step.loaded_skills))
+
+    @staticmethod
+    def _evidence_summary(step: ScoredStep) -> str:
+        summary = step.action_summary
+        dialogue = step.quality_signals.get("dialogue_quality") if step.quality_signals else None
+        if not isinstance(dialogue, dict) or not dialogue:
+            return summary
+        parts = [
+            f"对话评分 {float(dialogue.get('score') or 0):.3f}",
+            f"量表 {dialogue.get('rubric', 'unknown')}",
+            f"类型 {dialogue.get('mode', 'unknown')}",
+        ]
+        for key in ("relevance", "topic_overlap"):
+            if key in dialogue:
+                parts.append(f"{key}={float(dialogue[key]):.3f}")
+        for key in ("direct_answer", "position_update", "specific_anchor", "answerable_question"):
+            if key in dialogue:
+                parts.append(f"{key}={bool(dialogue[key])}")
+        return f"{summary} | {'，'.join(parts)}"
 
     @staticmethod
     def _infer_situation(step: ScoredStep, review: PlayerReviewReport) -> str:

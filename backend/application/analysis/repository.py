@@ -19,7 +19,7 @@ from backend.infrastructure.persistence.knowledge import promote_advice
 from backend.infrastructure.persistence.knowledge import provider_block_reason
 from backend.infrastructure.persistence.reviews import trace_gaps
 
-CURRENT_VERSION = "per-step-v4"
+CURRENT_VERSION = "per-step-v5-dialogue-quality"
 
 
 def _latest_scores(db, game_id: str):
@@ -119,6 +119,25 @@ class AnalysisRepository:
                 .all()
             )
             evaluated_count = sum(tiers.values())
+            dialogue_rows = score_query.with_entities(DecisionEvaluation.extra_metadata).all()
+            dialogue_scores = []
+            skill_load_count = 0
+            challenge_scores = []
+            reply_scores = []
+            skill_scores = []
+            other_dialogue_scores = []
+            for (metadata,) in dialogue_rows:
+                metadata = metadata if isinstance(metadata, dict) else {}
+                metric = metadata.get("dialogue_quality")
+                if isinstance(metric, dict) and isinstance(metric.get("score"), (int, float)):
+                    dialogue_scores.append(metric)
+                    (challenge_scores if metric.get("mode") == "challenge" else reply_scores).append(metric)
+                if "werewolf.challenge_and_reply" in (metadata.get("loaded_skills") or []):
+                    skill_load_count += 1
+                    if isinstance(metric, dict) and isinstance(metric.get("score"), (int, float)):
+                        skill_scores.append(float(metric["score"]))
+                elif isinstance(metric, dict) and isinstance(metric.get("score"), (int, float)):
+                    other_dialogue_scores.append(float(metric["score"]))
             average_score, highlight_count, mistake_count = score_query.with_entities(
                 func.avg(DecisionEvaluation.overall_score),
                 func.count().filter(DecisionEvaluation.is_highlight.is_(True)),
@@ -180,6 +199,31 @@ class AnalysisRepository:
                 "learning_block_reason": learning_block_reason,
                 "fallback_count": fallback_count,
                 "strategy_counts": {str(status): int(count) for status, count in strategy_rows},
+                "debate_quality": {
+                    "scored_turns": len(dialogue_scores),
+                    "challenges": sum(item.get("mode") == "challenge" for item in dialogue_scores),
+                    "replies": sum(item.get("mode") == "reply" for item in dialogue_scores),
+                    "anchored_challenges": sum(bool(item.get("specific_anchor")) for item in challenge_scores),
+                    "direct_replies": sum(bool(item.get("direct_answer")) for item in reply_scores),
+                    "updated_replies": sum(bool(item.get("position_update")) for item in reply_scores),
+                    "mean_score": round(sum(float(item["score"]) for item in dialogue_scores) / len(dialogue_scores), 4)
+                    if dialogue_scores
+                    else 0.0,
+                    "mean_challenge_score": round(
+                        sum(float(item["score"]) for item in challenge_scores) / len(challenge_scores), 4
+                    )
+                    if challenge_scores
+                    else 0.0,
+                    "mean_reply_score": round(sum(float(item["score"]) for item in reply_scores) / len(reply_scores), 4)
+                    if reply_scores
+                    else 0.0,
+                    "challenge_skill_loads": skill_load_count,
+                    "skill_scored_turns": len(skill_scores),
+                    "skill_mean_score": round(sum(skill_scores) / len(skill_scores), 4) if skill_scores else 0.0,
+                    "other_dialogue_mean_score": round(sum(other_dialogue_scores) / len(other_dialogue_scores), 4)
+                    if other_dialogue_scores
+                    else 0.0,
+                },
             }
 
     def list_decisions(self, game_id: str, *, limit: int, offset: int) -> list[dict[str, Any]]:

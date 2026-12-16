@@ -20,6 +20,7 @@ from backend.agent_harness.response import tool_calls
 from backend.agent_harness.response import tool_name
 from backend.agent_harness.validation import ActionValidationError
 from backend.agent_harness.validation import resolve_action
+from backend.domains.werewolf.capabilities import CHALLENGE_SKILL
 from backend.domains.werewolf.communication import audit_public_speech
 from backend.domains.werewolf.communication import public_communication_policy
 from backend.domains.werewolf.context import build_decision_context_v1
@@ -41,6 +42,7 @@ _PUBLIC_SPEECH = (
     "没人发言时直接提出自己的观察或打算，别虚构对话。不要复述任务、照抄别人或只说多观察、保持警惕。"
     "可策略性跳身份或诈身份。发言中严禁提及狼队内部讨论、夜间计划、同伴名单、后台数据、概率、内部编号或私下推理。"
     "用座号点名，别追问自己，不要重复上一席的问题。发言控制在 35 到 80 个字。调用 submit_action 或只返回 JSON，"
+    "若有人提出具体质疑且加载了质问回应 skill，先回应对方问题；若桌面有明确分歧，可按 skill 给一个可回答的问题。"
     '{"option_id":"talk","response":{"speech":"你的公开发言"},"reasoning":"简短理由"}。'
 )
 
@@ -63,6 +65,18 @@ class LLMActionPlanner:
         self.input_token_budget = input_token_budget or self._resolve_input_token_budget(client)
 
     def next_step(self, request: DecisionRequest, context: PlannerContext) -> HarnessStep:
+        if (
+            context.step == 1
+            and request.decision_point.kind in SPEAKING_TURNS
+            and request.budget.max_skill_loads > 0
+            and any(skill.name == CHALLENGE_SKILL for skill in context.skill_catalog)
+            and not context.loaded_skills
+            and not supports_tool_calling(self.client)
+        ):
+            # Models without function calling cannot request progressive
+            # disclosure, so load the already-scoped discussion skill directly
+            # in the harness. No extra model call is spent on the load step.
+            return HarnessStep.load_skill(CHALLENGE_SKILL)
         started = time.monotonic()
         prompt_payload = self._prompt_payload(
             request,

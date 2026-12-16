@@ -2,6 +2,7 @@ import type { MatchAnalysis } from "@/hooks/useReviewStatus";
 
 export function AnalysisSummary({ data, zh }: { data: MatchAnalysis; zh: boolean }) {
   const { job, scoring_tiers: tiers, strategy_counts: strategy } = data;
+  const debate = data.debate_quality;
   const count = data.evaluated_decision_count;
   const light = tiers.light_llm || 0;
   const heavy = tiers.heavy_llm || 0;
@@ -69,6 +70,33 @@ export function AnalysisSummary({ data, zh }: { data: MatchAnalysis; zh: boolean
             {data.trace_gaps}
           </p>
         </div>
+        {debate?.scored_turns > 0 && (
+          <div>
+            <h2
+              className="font-semibold"
+              title={label(
+                "按公开发言表层线索计算的 0 到 1 分，用于逐步复核，不代表胜率提升。",
+                "A 0 to 1 score from public speech signals for turn review. It does not measure win-rate gain.",
+              )}
+            >
+              {label("公开质问与回应质量（0–1）", "Challenge and reply quality (0–1)")} · {debate.mean_score.toFixed(2)}
+            </h2>
+            <p className="mt-1 text-xs text-text-sub">
+              {label("量化", "Scored")} {debate.scored_turns} · {label("质问", "Challenges")} {debate.challenges} · {label("回应", "Replies")} {debate.replies}
+              {" · "}{label("质问 skill 加载", "Challenge skill loads")} {debate.challenge_skill_loads}
+            </p>
+            <p className="mt-1 text-xs text-text-sub">
+              {label("锚定问题", "Anchored questions")} {debate.anchored_challenges}/{debate.challenges} ({debate.mean_challenge_score.toFixed(2)}) · {label("直接回应", "Direct replies")} {debate.direct_replies}/{debate.replies} ({debate.mean_reply_score.toFixed(2)}) · {label("更新判断", "Updated reads")} {debate.updated_replies}/{debate.replies}
+            </p>
+            {debate.skill_scored_turns > 0 && (
+              <p className="mt-1 text-xs text-text-sub">
+                <span title={label("同局分组对比，只描述相关性。", "Within-match grouping. Correlation only.")}>
+                  {label("加载 skill 回合均分", "Turns with skill mean")} {debate.skill_mean_score.toFixed(2)} · {label("未加载回合", "Without skill")} {debate.other_dialogue_mean_score.toFixed(2)}
+                </span>
+              </p>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );

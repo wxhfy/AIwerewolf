@@ -75,7 +75,7 @@ def test_advice_survives_budget_only_when_it_can_fit_alongside_key_evidence():
     assert tight["context_manifest"]["context_budget"]["cross_episode_tips_in_prompt"] == 0
 
 
-def _lesson(mid, quality):
+def _lesson(mid, quality, *, phase="DAY_VOTE", action="vote", dialogue_mode=""):
     from backend.eval.knowledge_abstractor import AbstractedLesson
 
     return AbstractedLesson(
@@ -83,10 +83,10 @@ def _lesson(mid, quality):
         source_player_id="private",
         source_step_id="step-" + mid,
         target_role="Villager",
-        phase="DAY_VOTE",
+        phase=phase,
         tags=["advice-v2"],
         quality_score=quality,
-        recommended_action=advice_for("DAY_VOTE", "Villager", "vote"),
+        recommended_action=advice_for(phase, "Villager", action, dialogue_mode=dialogue_mode),
     )
 
 
@@ -124,7 +124,11 @@ def test_invalid_source_never_promotes_even_at_high_quality(isolated, provider):
     )
 
 
-def test_commit_is_atomic_and_next_match_receives_the_tip(isolated, monkeypatch):
+@pytest.mark.parametrize(
+    "phase,action,dialogue_mode",
+    [("DAY_VOTE", "vote", ""), ("DAY_SPEECH", "talk", "challenge"), ("DAY_SPEECH", "talk", "reply")],
+)
+def test_commit_is_atomic_and_next_match_receives_the_tip(isolated, monkeypatch, phase, action, dialogue_mode):
     from fastapi.testclient import TestClient
 
     from backend.app import app
@@ -135,7 +139,7 @@ def test_commit_is_atomic_and_next_match_receives_the_tip(isolated, monkeypatch)
     from backend.infrastructure.persistence import analysis_jobs
     from backend.llm.fake import FakeLLMClient
 
-    tip = advice_for("DAY_VOTE", "Villager", "vote")
+    tip = advice_for(phase, "Villager", action, dialogue_mode=dialogue_mode)
     source_ids = []
     for i in range(2):
         mid, token = _source("running")
@@ -145,7 +149,9 @@ def test_commit_is_atomic_and_next_match_receives_the_tip(isolated, monkeypatch)
             return analysis_jobs.complete_track_c_post_game_job(
                 mid,
                 claim_token=owner,
-                advice_docs=lesson_documents([_lesson(mid, 0.85)]),
+                advice_docs=lesson_documents(
+                    [_lesson(mid, 0.85, phase=phase, action=action, dialogue_mode=dialogue_mode)]
+                ),
                 metadata={"learning_status": "completed"},
             )
 
@@ -184,7 +190,7 @@ def test_commit_is_atomic_and_next_match_receives_the_tip(isolated, monkeypatch)
             advice = ctx["external_knowledge"]
             if advice:
                 assert ctx["identity"]["role"] == "Villager"
-                assert ctx["situation"]["phase"] == "DAY_VOTE"
+                assert ctx["situation"]["phase"] == phase
                 assert [x["content"] for x in advice] == [[tip]]
                 calls.append(tip)
         return original(self, messages, **kwargs)
@@ -195,7 +201,7 @@ def test_commit_is_atomic_and_next_match_receives_the_tip(isolated, monkeypatch)
         room = client.post("/api/rooms?seed=23&player_count=9&agent_type=llm").raise_for_status().json()["id"]
         game = client.post(f"/api/rooms/{room}/start").raise_for_status().json()["match_id"]
     job = repo.claim_game(game, "worker")
-    assert job.payload["recall_by_role"] == {"Villager": {"DAY_VOTE": [tip]}}
+    assert job.payload["recall_by_role"] == {"Villager": {phase: [tip]}}
     result = MatchExecutor(repo, worker_id="worker").execute(job)
     assert result.winner and calls
     delivered = sum(

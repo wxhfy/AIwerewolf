@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+_DIALOGUE_ADVICE = {
+    "challenge": "质问时点明一位玩家的公开说法或票型，并提出一个可以核实的问题。",
+    "reply": "先回应对方追问的具体发言或票型，再说明坚持原判断还是修正判断及理由。",
+}
 
-def advice_for(phase: str, role: str, action: str) -> str:
+
+def advice_for(phase: str, role: str, action: str, *, dialogue_mode: str = "") -> str:
     wolf = role in {"Werewolf", "WhiteWolfKing"}
     if phase == "DAY_BADGE_ELECTION" and action == "vote":
         return "比较候选人公开承诺和可验证的归票计划，考虑警徽的额外票权。"
@@ -18,6 +23,8 @@ def advice_for(phase: str, role: str, action: str) -> str:
         "DAY_LAST_WORDS",
         "DAY_SHERIFF_CLOSING",
     } and action in {"talk", "speech"}:
+        if phase != "DAY_LAST_WORDS" and dialogue_mode in _DIALOGUE_ADVICE:
+            return _DIALOGUE_ADVICE[dialogue_mode]
         return "先说明一条可以核对的公开事实，再解释怀疑对象和改变判断的条件。"
     # The same whitelist governs extraction and recall, including legacy rows.
     if wolf and phase == "NIGHT_WOLF_ACTION" and action == "attack":

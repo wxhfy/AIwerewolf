@@ -16,6 +16,21 @@ export interface MatchAnalysis {
   trace_gaps: number;
   fallback_count: number;
   strategy_counts: Record<string, number>;
+  debate_quality: {
+    scored_turns: number;
+    challenges: number;
+    replies: number;
+    anchored_challenges: number;
+    direct_replies: number;
+    updated_replies: number;
+    mean_score: number;
+    mean_challenge_score: number;
+    mean_reply_score: number;
+    challenge_skill_loads: number;
+    skill_scored_turns: number;
+    skill_mean_score: number;
+    other_dialogue_mean_score: number;
+  };
 }
 
 export type PlayerScore = { seat: number; name: string; isAi: boolean; score: number };
