@@ -22,8 +22,10 @@ try {
     const night = await chapter("night");
     await press("暂停");
     const dark = await palette();
-    const spoiler = page.getByText(/毒杀最后一狼/);
+    const spoiler = page.getByText(/司南撕掉了警徽/);
     assert.equal(await spoiler.count(), 0);
+    assert.equal(await page.locator(".excerpt .seat.red").count(), 0);
+    assert.equal(await page.locator(".excerpt .seatCaption").getByText("狼人").count(), 0);
     await page.locator(".chapters").getByText("警徽竞选", { exact: true }).click();
     const day = await chapter("day");
     const light = await palette();
@@ -31,12 +33,24 @@ try {
     assert.notEqual(dark[0], light[0], "整张牌桌应跟随昼夜换底色");
     assert.notEqual(dark[1], light[1], "夜间需要浅色文字");
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await page.locator(".chapters").getByText("第三夜用药", { exact: true }).click();
+    await page.locator(".chapters").getByText("第三夜", { exact: true }).click();
     await page.locator(".byNight").waitFor();
     assert.deepEqual(await palette(), dark);
-    assert.equal(await spoiler.count(), 1);
+    assert.equal(await spoiler.count(), 0);
+    const guess = page.getByRole("group", { name: "替猎人选一枪" });
+    assert.deepEqual(await guess.getByRole("button").allTextContents(), ["2 号 司南", "4 号 云锦", "7 号 大壮"]);
+    await press("4 号 云锦");
+    await page.getByText(/你选了 4 号/).waitFor();
+    assert.equal(await spoiler.count(), 0);
+    assert.equal(await page.locator(".shotAnswer").getByText(/村民|狼人/).count(), 0);
+    await press("上一步");
+    await press("2 号 司南");
+    await page.getByText(/命中.*原局/).waitFor();
+    assert.equal(await page.locator(".excerpt .seat.red").count(), 0);
     assert.equal(await page.locator(".sceneChange[open]").count(), 0);
     await press("终局");
+    assert.equal(await spoiler.count(), 1);
+    assert.equal(await page.locator(".excerpt .seat.red").count(), 2);
     assert.deepEqual(await palette(), light);
     for (const width of [320, 390, 1024, 1440]) {
         await page.setViewportSize({ width, height: 900 });

@@ -247,3 +247,70 @@ def test_analysis_service_retries_completion_without_leaking_advice(isolated, mo
     result = worker.execute(mid)
     assert result["attempts"] == 2 and result["lessons_stored"] == 1
     assert worker.execute(mid) is None
+
+
+def test_audit_only_entries_never_vote_in_promotion_or_recall(isolated):
+    from backend.application.analysis.repository import AnalysisRepository
+    from backend.application.matches.recall import snapshot_advice
+    from backend.db.models import StrategyKnowledgeDoc
+    from backend.eval.evolution import StrategyKnowledgeDoc as Document
+    from backend.eval.knowledge_abstractor import store_lessons_to_db
+    from backend.infrastructure.persistence.knowledge import _upsert_strategy_knowledge_rows
+
+    a, _ = _source()
+    b, _ = _source()
+
+    def record(mid):
+        return _lesson(mid, 0.92, phase="DAY_SPEECH", action="talk", dialogue_mode="reply")
+
+    blocked = record(b)
+    blocked.tags.append("audit-only")
+    assert store_lessons_to_db([record(a)]) == 1
+    assert store_lessons_to_db([blocked]) == 0
+    with SessionLocal.begin() as db:
+        assert not _upsert_strategy_knowledge_rows(db, [Document(**blocked.to_pg_dict())])
+        row = db.query(StrategyKnowledgeDoc).one()
+        assert row.source_report_ids == [a]
+        row.source_report_ids = [a, b]
+        row.tags = blocked.tags
+    assert AnalysisRepository().promote_advice(a) == 0
+    with SessionLocal.begin() as db:
+        row = db.query(StrategyKnowledgeDoc).one()
+        row.status = "active"
+        db.flush()
+        assert not snapshot_advice(db, "new", ["Villager"], 9)
+
+
+def test_retired_last_words_do_not_promote_or_merge_into_new_advice(isolated):
+    from backend.application.analysis.repository import AnalysisRepository
+    from backend.application.matches.recall import snapshot_advice
+    from backend.db.models import StrategyKnowledgeDoc
+    from backend.eval.knowledge_abstractor import store_lessons_to_db
+
+    old = "先说明一条可以核对的公开事实，再解释怀疑对象和改变判断的条件。"
+    a, _ = _source()
+    b, _ = _source()
+
+    def record(mid):
+        return _lesson(mid, 0.89, phase="DAY_LAST_WORDS", action="talk")
+
+    lesson = record(a)
+    lesson.recommended_action = old
+    assert store_lessons_to_db([lesson]) == 1
+    with SessionLocal.begin() as db:
+        row = db.query(StrategyKnowledgeDoc).one()
+        row.source_report_ids = [a, b]
+    assert AnalysisRepository().promote_advice(a) == 0
+    with SessionLocal.begin() as db:
+        row = db.query(StrategyKnowledgeDoc).one()
+        row.status = "active"
+        db.flush()
+        assert snapshot_advice(db, "next", ["Villager"], 9) == {}
+    assert store_lessons_to_db([record(a), record(b)]) == 2
+    assert store_lessons_to_db([record(b), record(a)]) == 0
+    assert AnalysisRepository().promote_advice(b) == 1
+    with SessionLocal() as db:
+        assert db.query(StrategyKnowledgeDoc).count() == 2
+        assert snapshot_advice(db, "next", ["Villager"], 9) == {
+            "Villager": {"DAY_LAST_WORDS": [record(a).recommended_action]}
+        }

@@ -6,7 +6,7 @@ import Link from "next/link";
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { Icon, Sigil } from "./Icon";
 import { historyList, Role, roles, wolf } from "./model";
-import { chime, silence } from "./sound";
+import { chime, silence, soundEnabled } from "./sound";
 import "./moon.css";
 
 export { chime };
@@ -60,7 +60,7 @@ function Guide({ model, excerpt }: { model: boolean; excerpt: boolean }) {
     <>
       <p className="hint">
         {excerpt
-          ? "七人选段收录了一场历史对局中的部分决策。可暂停或跳到关键时刻。 "
+          ? "七人选段按公开事件回放。第三夜可以替猎人选人，或点「看原局」。终局揭晓身份，练习不改变原局分数。"
           : model
             ? "模型房由服务端推进。播放键只控制本地回看，暂停对局才会让后台在行动间歇停下。"
             : "新开快速桌可在「笔记」查看对手的脾气。点头像问票或写下问题，听完能再追问两轮，也能换人评理。到「票型」核对最初的报票。狼人夜里还能商量目标、安排悍跳或掩护。其他席位由本地策略扮演。"}
@@ -152,10 +152,17 @@ export default function Shell({
         .catch(() => {});
   }, [table]);
   useEffect(() => {
-    setSound(localStorage.getItem("moon.sound") === "yes");
+    setSound(soundEnabled());
   }, []);
   function toggleSound() {
-    localStorage.setItem("moon.sound", sound ? "no" : "yes");
+    try {
+      localStorage.setItem("moon.sound", sound ? "no" : "yes");
+    } catch {
+      // Sound preferences are optional even when this browser blocks storage.
+      silence();
+      setSound(false);
+      return;
+    }
     setSound(!sound);
     if (sound) silence();
     else chime(392);

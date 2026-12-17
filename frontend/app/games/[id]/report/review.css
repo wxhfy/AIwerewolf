@@ -17,3 +17,30 @@
 .reviewReader section h2{font-size:15px}
 .reviewReader section p{font-size:13px}
 }
+.reviewAnalysis {font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.reviewAnalysis summary {cursor:pointer;min-height:36px;padding-block:8px;font:600 15px/1.5 var(--serif)}
+.reviewAnalysis summary::marker {color:var(--red)}
+.reviewAnalysis summary:focus-visible {outline:2px dashed var(--red);outline-offset:2px}
+.reviewAnalysis summary span {font:400 13px/1.6 var(--serif);color:var(--muted)}
+.reviewFigures {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 24px}
+.scoreGuide {margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.scoreGuide summary span,.reviewBallots summary span {margin-left:12px}
+.scoreGuide dl {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));padding-block:10px;margin-block:10px;background:#a6864610}
+.scoreGuide dl div {text-align:center}
+.scoreGuide dl div + div {border-left:1px solid var(--line)}
+.scoreGuide dt {font:14px/1.5 var(--serif)}
+.scoreGuide dd {font:600 20px/1.4 var(--serif);color:var(--red)}
+.scoreGuide p + p {margin-top:4px}
+.reviewBallots strong {color:var(--ink);font:600 14px/1.6 var(--serif)}
+.replyBallots {margin-block:6px;border-bottom:1px solid var(--line)}
+.replyBallots li {display:grid;grid-template-columns:2fr 2fr 2fr 1fr;align-items:baseline;gap:4px 12px;padding:8px 0;font-size:14px;border-top:1px solid var(--line)}
+.replyBallots strong {order:1;text-align:right}
+@media(max-width:760px){
+  .reviewFigures {grid-template-columns:1fr}
+  .scoreGuide summary span,.reviewBallots summary span {display:block;margin-left:1em}
+  .scoreGuide dl {grid-template-columns:repeat(3,minmax(0,1fr));row-gap:12px}
+  .scoreGuide dl div:nth-child(4) {border-left:0}
+  .replyBallots li {grid-template-columns:3fr 2fr;font-size:13px}
+  .replyBallots strong {order:0}
+  .replyBallots span:last-child {text-align:right}
+}

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { chime, Modal } from "./Shell";
+import BallotCases from "./BallotCases";
 import "./village-cases.css";
 
 // These are standalone logic puzzles. The roles and speech rules of a live
@@ -44,6 +45,7 @@ const cases = [
 ];
 
 export default function VillageCases({ close }: { close: () => void }) {
+  const [ballots, showBallots] = useState(false);
   const [chapter, open] = useState(0);
   const [picked, mark] = useState<number[]>([]);
   const [note, write] = useState("");
@@ -74,7 +76,12 @@ export default function VillageCases({ close }: { close: () => void }) {
   }
   return (
     <Modal title="村口推理" close={close}>
-      <section key={chapter} className="villageCase">
+      <div className="caseModes" role="group" aria-label="推理题型">
+        <button aria-pressed={!ballots} onClick={() => showBallots(false)}>辨认狼人</button>
+        <button aria-pressed={ballots} onClick={() => showBallots(true)}>一票翻案</button>
+      </div>
+      <BallotCases hidden={!ballots} close={close} />
+      <section key={chapter} className="villageCase" hidden={ballots}>
         <h3>{story.title} · {story.lines.length} 人 · {story.count} 狼</h3>
         <p>只在本谜题里，好人句句属实，狼人句句说谎。点选你怀疑的村民。</p>
         <div className="testimony">

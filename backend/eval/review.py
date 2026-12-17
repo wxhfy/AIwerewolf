@@ -17,10 +17,12 @@ from collections import defaultdict
 from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
 from typing import Any
+from typing import Callable
 from typing import Protocol
 from typing import Sequence
 
@@ -28,11 +30,18 @@ from backend.engine.models import Alignment
 from backend.engine.models import EventType
 from backend.engine.models import GameEvent
 from backend.engine.models import GameState
+from backend.engine.models import Phase
 from backend.engine.models import Player
 from backend.engine.models import Role
-from backend.eval.game_replay import NightActionsSnapshot
+from backend.eval.game_replay import extract_night_snapshot
+from backend.eval.game_replay import extract_vote_snapshot
+from backend.eval.game_replay import recompute_vote_flip
 from backend.eval.game_replay import replay_hunter_shot
 from backend.eval.game_replay import replay_night_with_change
+from backend.eval.game_replay import resolve_night
+from backend.eval.game_replay import resolve_vote
+from backend.eval.provenance import NON_MODEL
+from backend.eval.provenance import model_player_ids
 from backend.eval.types import ALIGNMENT_LABELS
 from backend.eval.types import COUNTERFACTUAL_TYPE_LABELS
 from backend.eval.types import MVP_TYPE_LABELS
@@ -104,18 +113,6 @@ def _player_from_reference_payload(state: GameState, payload: dict[str, Any]) ->
     return None
 
 
-def _player_reference_keys(player: Player | None, payload: dict[str, Any] | None = None) -> set[str]:
-    keys: set[str] = set()
-    if player is not None:
-        keys.update({player.id, player.name})
-    if payload:
-        for key in ("target_id", "target_name"):
-            value = str(payload.get(key) or "")
-            if value:
-                keys.add(value)
-    return {key for key in keys if key}
-
-
 def _speech_mentions_player(
     speech: str,
     player: Player | None,
@@ -127,7 +124,7 @@ def _speech_mentions_player(
     if player is not None:
         names.extend([player.id, player.name])
 
-    if any(name and name in text for name in names):
+    if any(name and not str(name).isdecimal() and str(name) in text for name in names):
         return True
 
     if player is None:
@@ -159,25 +156,36 @@ def _speech_mentions_reference_payload(state: GameState, speech: str, payload: d
     )
 
 
-def _released_check_targets_from_context(state: GameState, ctx: _PlayerContext) -> set[str]:
-    released: set[str] = set()
-    for check_event in ctx.private_info_events:
-        if check_event.payload.get("kind") != "seer_result":
+def _exile_ballot(event: GameEvent) -> bool:
+    return (
+        event.type == EventType.VOTE_CAST and event.phase == Phase.DAY_VOTE and not event.payload.get("badge_election")
+    )
+
+
+def _earlier(a: GameEvent, b: GameEvent, order: dict[int, int]) -> bool:
+    """Legacy fixtures can have seq=0 throughout. Preserve recorded order in that case."""
+    if a.day != b.day:
+        return a.day < b.day
+    if a.seq and b.seq:
+        return a.seq < b.seq
+    return order[id(a)] < order[id(b)]
+
+
+def _release_window(
+    state: GameState, ctx: _PlayerContext, check: GameEvent
+) -> tuple[GameEvent | None, GameEvent | None]:
+    """Return the first actual public turn and the first later mention for this check alone."""
+    order = {id(e): i for i, e in enumerate(state.events)}
+    first = None
+    for turn in sorted(ctx.speech_events, key=lambda e: (e.day, e.seq)):
+        if turn.visibility != "public" or not _earlier(check, turn, order):
             continue
-        for speech_event in ctx.speech_events:
-            if speech_event.day < check_event.day:
-                continue
-            if _speech_mentions_reference_payload(
-                state, str(speech_event.payload.get("speech", "")), check_event.payload
-            ):
-                released.update(
-                    _player_reference_keys(
-                        _player_from_reference_payload(state, check_event.payload),
-                        check_event.payload,
-                    )
-                )
-                break
-    return released
+        if turn.payload.get("agent_fallback") or not str(turn.payload.get("speech") or "").strip():
+            continue
+        first = first or turn
+        if _speech_mentions_reference_payload(state, str(turn.payload["speech"]), check.payload):
+            return first, turn
+    return first, None
 
 
 class VNextScorer:
@@ -267,453 +275,6 @@ class VNextScorer:
                 }
 
         return results
-
-
-# ---------------------------------------------------------------------------
-# Data types
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class ReviewArtifact:
-    """Structured replay payload for RAG indexing and review analysis."""
-
-    game_id: str
-    winner: str | None
-    timeline: list[dict[str, Any]]
-    daily_summaries: dict[int, list[str]]
-    daily_summary_facts: dict[int, list[dict[str, Any]]]
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass
-class PlayerScore:
-    """Per-player multi-dimension score for one completed match."""
-
-    player_id: str
-    player_name: str
-    persona_id: str | None
-    persona_name: str | None
-    role: str
-    alignment: str
-    camp_result_score: float
-    role_task_score: float
-    vote_score: float
-    speech_score: float
-    skill_score: float
-    survival_score: float
-    mistake_penalty: float
-    final_score: float
-    # Outcome-independent score (0-100): same formula as final_score but
-    # drops camp_result_score and re-normalizes the remaining weights.
-    # Use this when comparing decision quality across players regardless of
-    # whether they happened to be on the winning side.
-    process_score: float = 0.0
-    # Pure outcome contribution (0-100): 100 if player's alignment won.
-    # final_score ≈ 0.75 * process_score + 0.25 * outcome_bonus
-    outcome_bonus: float = 0.0
-    # vNext: learned decision quality from PairwiseLogisticRanker (0-1).
-    # Compared against baseline (median features) to produce meaningful scores.
-    vnext_score: float = 0.0
-    highlights: list[str] = field(default_factory=list)
-    mistakes: list[str] = field(default_factory=list)
-    adjusted_final_score: float | None = None
-    impact_bonus: float = 0.0
-    semantic_highlight_bonus: float = 0.0
-    review_penalty: float = 0.0
-    # v2 structured fields
-    raw_score: float = 0.0
-    role_normalized_score: float = 0.0
-    confidence: float = 0.0
-    score_reason: str = ""
-    evidence_refs: list[Any] = field(default_factory=list)
-    rule_based: bool = True
-    judge_agreement: float | None = None
-
-
-@dataclass
-class PersonaMetrics:
-    """Cross-game persona aggregation with role-normalized fairness."""
-
-    persona_id: str | None
-    persona_name: str | None
-    games_played: int
-    raw_win_rate: float
-    avg_final_score: float
-    role_normalized_score: float
-    avg_vote_score: float
-    avg_speech_score: float
-    avg_skill_score: float
-    critical_mistakes: int
-    best_role: str | None
-    weak_role: str | None
-
-
-@dataclass
-class ReviewBonus:
-    """Replay-layer bonus/penalty with explicit evidence."""
-
-    player_id: str
-    bonus_type: str
-    score_delta: float
-    reason: str
-    evidence: list[str]
-    confidence: float
-    day: int | None = None
-    phase: str | None = None
-    category: str = "impact"
-    evidence_refs: list[Any] = field(default_factory=list)
-    visibility_scope: str = "public"
-    safe_for_track_c_learning: bool = True
-
-
-@dataclass
-class MVPResult:
-    """MVP output from replay-layer weighted selection."""
-
-    player_id: str
-    player_name: str
-    role: str
-    alignment: str
-    mvp_type: str
-    mvp_score: float
-    reason: str
-    evidence: list[str]
-    evidence_event_ids: list[str] = field(default_factory=list)
-
-
-@dataclass
-class RoleMetrics:
-    """Per-role performance metrics (Advanced B scoring dimensions)."""
-
-    role: str
-    player_name: str
-    alive_at_end: bool
-    survival_rounds: int
-    vote_precision: float
-    useful_ability_uses: int
-    total_ability_uses: int
-    deception_score: float = 0.0
-    mistakes: list[str] = field(default_factory=list)
-    highlights: list[str] = field(default_factory=list)
-    final_score: float = 0.0
-
-
-@dataclass
-class GameMetrics:
-    """Game-level statistics for one match."""
-
-    game_id: str
-    winner: str | None
-    total_days: int
-    total_events: int
-    wolf_elimination_rate: float
-    village_survival_rate: float
-    info_efficiency: float
-    role_metrics: list[RoleMetrics] = field(default_factory=list)
-    player_scores: list[PlayerScore] = field(default_factory=list)
-    persona_metrics: list[PersonaMetrics] = field(default_factory=list)
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass
-class LeaderboardEntry:
-    """One row in an aggregated leaderboard view."""
-
-    leaderboard_type: str
-    key: str
-    display_name: str
-    games_played: int
-    wins: int
-    win_rate: float
-    avg_final_score: float
-    avg_adjusted_final_score: float
-    avg_vote_score: float
-    avg_speech_score: float
-    avg_skill_score: float
-    avg_survival_score: float
-    avg_impact_bonus: float
-    avg_semantic_bonus: float
-    critical_mistakes: int
-    role_normalized_score: float | None = None
-    best_role: str | None = None
-    weak_role: str | None = None
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass
-class LeaderboardResult:
-    """Container for one leaderboard output."""
-
-    leaderboard_type: str
-    entries: list[LeaderboardEntry]
-    generated_at: str
-    source_games: int
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-@dataclass
-class BadCaseReport:
-    """A detected mistake with improvement suggestions."""
-
-    game_id: str
-    day: int
-    player_name: str
-    role: str
-    mistake_type: str
-    description: str
-    suggested_fix: str
-    severity: str
-    evidence_event_ids: list[str] = field(default_factory=list)
-    # v2 structured fields (backward-compatible defaults)
-    id: str = ""
-    bad_case_type: str = ""
-    phase: str = ""
-    actor_id: str = ""
-    trigger_condition: str = ""
-    observed_action: str = ""
-    expected_better_action: str = ""
-    impact_estimate: float = 0.0
-    confidence: float = 0.0
-    evidence_refs: list[Any] = field(default_factory=list)
-    visibility_scope: str = "public"
-    safety_flags: Any = None
-    safe_for_track_c_learning: bool = True
-
-
-@dataclass
-class TurningPoint:
-    """One decisive moment that materially changed the game trajectory."""
-
-    day: int | None
-    phase: str | None
-    title: str
-    description: str
-    impact: float
-    related_players: list[str] = field(default_factory=list)
-    evidence: list[str] = field(default_factory=list)
-    evidence_event_ids: list[str] = field(default_factory=list)
-
-
-@dataclass
-class StrategySuggestion:
-    """Actionable follow-up advice derived from review findings."""
-
-    target_type: str
-    target: str
-    suggestion_type: str
-    suggestion: str
-    source: str
-    priority: str
-    metadata: dict[str, Any] = field(default_factory=dict)
-    evidence_event_ids: list[str] = field(default_factory=list)
-
-
-@dataclass
-class PlayerReview:
-    """Per-player structured replay narrative."""
-
-    player_id: str
-    player_name: str
-    role: str
-    alignment: str
-    rule_score: float
-    adjusted_final_score: float
-    # Outcome-independent process score (0-100). Use to compare decision
-    # quality across players without "wolves won" inflating wolf scores or
-    # "village lost" deflating villagers who voted correctly.
-    process_score: float = 0.0
-    outcome_bonus: float = 0.0
-    rank: int = 0
-    strengths: list[str] = field(default_factory=list)
-    weaknesses: list[str] = field(default_factory=list)
-    mistakes: list[str] = field(default_factory=list)
-    highlights: list[str] = field(default_factory=list)
-    suggestions: list[str] = field(default_factory=list)
-    speech_summary: str = ""
-    overall_summary: str = ""
-    rule_score_reasons: list[str] = field(default_factory=list)
-    adjustment_reasons: list[str] = field(default_factory=list)
-    score_summary: str = ""
-
-
-@dataclass
-class CounterfactualCase:
-    """Lightweight local counterfactual explanation without full game-tree replay."""
-
-    case_id: str
-    game_id: str
-    day: int | None
-    phase: str | None
-    counterfactual_type: str
-    original_decision: str
-    alternative_decision: str
-    expected_effect: str
-    affected_players: list[str] = field(default_factory=list)
-    confidence: float = 0.0
-    evidence: list[str] = field(default_factory=list)
-    severity: str = "minor"
-    source_bad_case_id: str | None = None
-    source_turning_point_id: str | None = None
-    # B §13 effect_type: vote_flip → exact_recalculation, skill → local_recalculation,
-    # info_release → estimated. Drives ValidAgent §21 CounterfactualSoundnessGate.
-    effect_type: str = "estimated"
-    recomputed_outcome: dict[str, Any] = field(default_factory=dict)
-    evidence_event_ids: list[str] = field(default_factory=list)
-    # v2 structured fields
-    original_action: str = ""
-    alternative_action: str = ""
-    expected_delta: float = 0.0
-    assumptions: list[str] = field(default_factory=list)
-    evidence_refs: list[Any] = field(default_factory=list)
-    visibility_scope: str = "public"
-    safe_for_track_c_learning: bool = True
-    actor_id: str = ""
-    role: str = ""
-
-
-@dataclass
-class StrategyKnowledge:
-    """Sanitized reusable strategy knowledge safe to feed back into role agents."""
-
-    knowledge_id: str
-    target_role: str
-    source_game_id: str
-    source_type: str
-    trigger_condition: str
-    suggestion: str
-    priority: str
-    evidence_summary: str
-    safe_for_agent: bool
-    metadata: dict[str, Any] = field(default_factory=dict)
-    evidence_event_ids: list[str] = field(default_factory=list)
-
-
-@dataclass
-class ReviewReport:
-    """Structured replay report for one completed match."""
-
-    game_id: str
-    winner: str | None
-    total_days: int
-    total_events: int
-    game_summary: str
-    rule_variant: str = "standard_competition_v1"
-    scoreboard: list[dict[str, Any]] = field(default_factory=list)
-    mvp_results: list[MVPResult] = field(default_factory=list)
-    turning_points: list[TurningPoint] = field(default_factory=list)
-    player_reviews: list[PlayerReview] = field(default_factory=list)
-    bad_cases: list[BadCaseReport] = field(default_factory=list)
-    counterfactuals: list[CounterfactualCase] = field(default_factory=list)
-    strategy_suggestions: list[StrategySuggestion] = field(default_factory=list)
-    bonuses: list[dict[str, Any]] = field(default_factory=list)
-    evolution_candidates: list[EvolutionCandidate] = field(default_factory=list)
-    judge_panel: dict[str, Any] = field(default_factory=dict)
-    calibration_info: dict[str, Any] = field(default_factory=dict)
-    safety_flags: dict[str, Any] = field(default_factory=dict)
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-@dataclass
-class ReportEvaluationResult:
-    """Structured evaluator output for one markdown review draft."""
-
-    grade: str
-    score: float
-    issues: list[str] = field(default_factory=list)
-    feedback: str = ""
-    required_fixes: list[str] = field(default_factory=list)
-
-
-@dataclass
-class ReportOptimizationState:
-    """State container for evaluator-optimizer style report revision."""
-
-    game_id: str
-    review_report: ReviewReport
-    review_context: dict[str, Any] = field(default_factory=dict)
-    draft_markdown: str = ""
-    final_markdown: str = ""
-    evaluator_result: ReportEvaluationResult | None = None
-    feedback_history: list[ReportEvaluationResult] = field(default_factory=list)
-    iteration: int = 0
-    max_iterations: int = 2
-    quality_passed: bool = False
-
-
-ROLE_LABELS = {
-    "Seer": "预言家",
-    "Werewolf": "狼人",
-    "Witch": "女巫",
-    "Hunter": "猎人",
-    "Guard": "守卫",
-    "Villager": "村民",
-}
-
-ALIGNMENT_LABELS = {
-    "village": "好人阵营",
-    "wolf": "狼人阵营",
-}
-
-PHASE_LABELS = {
-    "NIGHT_START": "夜晚开始",
-    "NIGHT_GUARD_ACTION": "守卫守护",
-    "NIGHT_WOLF_ACTION": "狼人行动",
-    "NIGHT_WITCH_ACTION": "女巫行动",
-    "NIGHT_SEER_ACTION": "预言家查验",
-    "NIGHT_RESOLVE": "夜晚结算",
-    "DAY_START": "白天开始",
-    "DAY_BADGE_SIGNUP": "警长报名",
-    "DAY_BADGE_SPEECH": "警长竞选发言",
-    "DAY_BADGE_ELECTION": "警长选举",
-    "DAY_PK_SPEECH": "PK发言",
-    "DAY_SPEECH": "白天发言",
-    "DAY_VOTE": "白天投票",
-    "DAY_LAST_WORDS": "遗言",
-    "DAY_RESOLVE": "白天结算",
-    "BADGE_TRANSFER": "警长移交",
-    "HUNTER_SHOOT": "猎人开枪",
-    "WHITE_WOLF_KING_BOOM": "白狼王自爆",
-    "GAME_END": "游戏结束",
-}
-
-MVP_TYPE_LABELS = {
-    "global_mvp": "全局 MVP",
-    "winning_camp_mvp": "胜方 MVP",
-}
-
-COUNTERFACTUAL_TYPE_LABELS = {
-    # Core (existing, refined)
-    "vote": "投票反事实",
-    "skill": "技能反事实",  # backward compat — now also split into subtypes below
-    "info_release": "信息释放反事实",
-    # Skill subtypes (from research: Beyond Survival §4.2 skill-efficiency metrics)
-    "witch_poison": "女巫毒药反事实",
-    "witch_save": "女巫解药反事实",
-    "hunter_shot": "猎人开枪反事实",
-    # New dimensions (from research: Reflection-Bench §3.5 counterfactual thinking)
-    "guard_target": "守卫守护反事实",
-    "seer_target": "预言家查验反事实",
-    # New dimensions (from research: Ask WhAI §4 belief perturbation + Beyond Survival §5.1)
-    "speech_strategy": "发言策略反事实",
-    "stance_flip": "立场转变反事实",
-    "claim_timing": "身份跳报反事实",
-    "badge_election": "警徽选举反事实",
-    # New dimension (from research: CAIR agent influence ranking)
-    "coordination": "团队协调反事实",
-}
-
-SEVERITY_LABELS = {
-    "critical": "致命失误",
-    "major": "重大失误",
-    "minor": "轻微失误",
-}
 
 
 # ---------------------------------------------------------------------------
@@ -857,6 +418,50 @@ class MVPSelector:
         )
 
 
+def _saved_from_wolves(state: GameState, action: GameEvent) -> bool:
+    """Credit a save only if this protection prevented the victim's night death."""
+    target = action.payload.get("target_id")
+    if not target or action.payload.get("ignored"):
+        return False
+    snapshot = extract_night_snapshot(state.events, action.day, state.player)
+    if not snapshot or snapshot.wolf_target_id != target:
+        return False
+    if action.payload.get("action_type") == "witch_save":
+        if not snapshot.witch_save_used:
+            return False
+    elif snapshot.guard_target_id != target:
+        return False
+    if any(
+        event.day == action.day
+        and event.type == EventType.PLAYER_DIED
+        and event.payload.get("player_id") == target
+        and event.payload.get("reason") in {"wolf", "poison", "milk_through"}
+        for event in state.events
+    ):
+        return False
+    return target in resolve_night(snapshot).survivors
+
+
+def _wolf_kill(state: GameState, action: GameEvent, target: Player, reason: str, *, last: bool = False) -> bool:
+    """Match a recorded death. A later elimination cannot turn this kill into the final one."""
+    if target.alignment != Alignment.WOLF or action.payload.get("ignored"):
+        return False
+    order = {id(event): i for i, event in enumerate(state.events)}
+    deaths = [event for event in state.events if event.type == EventType.PLAYER_DIED]
+    for death in deaths:
+        if (
+            death.day == action.day
+            and death.payload.get("player_id") == target.id
+            and death.payload.get("reason") == reason
+            and (reason != "poison" or _earlier(action, death, order))
+        ):
+            if not last:
+                return True
+            prior = {e.payload.get("player_id") for e in deaths if _earlier(e, death, order)}
+            return all(p.id == target.id or p.id in prior for p in state.players if p.alignment == Alignment.WOLF)
+    return False
+
+
 class ReviewBonusDetector:
     """Rule-based replay-layer detector for high-impact highlights and extra penalties."""
 
@@ -893,38 +498,18 @@ class ReviewBonusDetector:
         contexts: dict[str, _PlayerContext],
     ) -> list[ReviewBonus]:
         bonuses: list[ReviewBonus] = []
-        for day in sorted({event.day for event in state.events if event.type == EventType.VOTE_CAST}):
-            day_votes = [event for event in state.events if event.type == EventType.VOTE_CAST and event.day == day]
-            exiled = next(
-                (
-                    event
-                    for event in state.events
-                    if event.type == EventType.PLAYER_DIED
-                    and event.day == day
-                    and event.payload.get("reason") == "vote"
-                ),
-                None,
-            )
-            if exiled is None:
+        for day in sorted({event.day for event in state.events if _exile_ballot(event)}):
+            snapshot = extract_vote_snapshot(state.events, day)
+            if not snapshot or not snapshot.actual_exile or resolve_vote(snapshot) != snapshot.actual_exile:
                 continue
-            exiled_id = exiled.payload.get("player_id")
-            counts: dict[str, int] = defaultdict(int)
-            for event in sorted(day_votes, key=lambda item: item.ts):
-                target_id = event.payload.get("target_id")
-                voter_id = event.payload.get("voter_id")
-                if not target_id or not voter_id:
+            # Simultaneous votes have no meaningful submission order. Credit a
+            # ballot only when its weight was necessary for a unique lead.
+            counts = snapshot.tally(dict(snapshot.votes))
+            exiled_id = snapshot.actual_exile
+            runner_up = max((n for pid, n in counts.items() if pid != exiled_id), default=0)
+            for voter_id, target_id in snapshot.votes:
+                if target_id != exiled_id or counts[target_id] - snapshot.badge_weight[voter_id] > runner_up:
                     continue
-                previous_max = max(counts.values()) if counts else 0
-                previous_target = counts.get(target_id, 0)
-                previous_leaders = {pid for pid, count in counts.items() if count == previous_max} if counts else set()
-                counts[target_id] += 1
-                if target_id != exiled_id:
-                    continue
-                if counts[target_id] <= previous_max or previous_target == previous_max and previous_max > 0:
-                    if not (
-                        target_id in previous_leaders and len(previous_leaders) > 1 and counts[target_id] > previous_max
-                    ):
-                        continue
                 voter = state.player(voter_id)
                 target = state.player(target_id)
                 if voter.alignment == target.alignment:
@@ -935,11 +520,11 @@ class ReviewBonusDetector:
                             player_id=voter.id,
                             bonus_type="decisive_vote",
                             score_delta=2.5,
-                            reason="关键一票将放逐目标成功转向敌对阵营。",
+                            reason="这一票促成了对敌方玩家的放逐。",
                             evidence=[f"第 {day} 天 {voter.name} 的投票让 {target.name} 成为领先票型，并最终被放逐。"],
                             confidence=0.8,
                             day=day,
-                            phase=event.phase.value,
+                            phase=Phase.DAY_VOTE.value,
                             category="impact",
                         )
                     )
@@ -949,11 +534,11 @@ class ReviewBonusDetector:
                             player_id=voter.id,
                             bonus_type="decisive_vote",
                             score_delta=1.5,
-                            reason="关键投票直接改变了当轮的放逐结果。",
+                            reason="扣除这一票的权重，放逐目标不再独自领先。",
                             evidence=[f"第 {day} 天 {voter.name} 的投票让 {target.name} 获得最终领先。"],
                             confidence=0.75,
                             day=day,
-                            phase=event.phase.value,
+                            phase=Phase.DAY_VOTE.value,
                             category="impact",
                         )
                     )
@@ -968,6 +553,7 @@ class ReviewBonusDetector:
         for player_id, ctx in contexts.items():
             if ctx.player.role != Role.SEER:
                 continue
+            order = {id(e): i for i, e in enumerate(state.events)}
             wolf_checks = [
                 event
                 for event in ctx.private_info_events
@@ -976,26 +562,14 @@ class ReviewBonusDetector:
             for check_event in wolf_checks:
                 target_id = check_event.payload.get("target_id")
                 target_name = check_event.payload.get("target_name")
-                releasing_speech = next(
-                    (
-                        speech
-                        for speech in ctx.speech_events
-                        if speech.day >= check_event.day
-                        and _speech_mentions_reference_payload(
-                            state,
-                            str(speech.payload.get("speech", "")),
-                            check_event.payload,
-                        )
-                    ),
-                    None,
-                )
+                _, releasing_speech = _release_window(state, ctx, check_event)
                 if releasing_speech is None:
                     continue
                 influenced_votes = [
                     event
                     for event in state.events
-                    if event.type == EventType.VOTE_CAST
-                    and event.day >= releasing_speech.day
+                    if _exile_ballot(event)
+                    and _earlier(releasing_speech, event, order)
                     and event.payload.get("voter_id") != player_id
                     and event.payload.get("target_id") == target_id
                 ]
@@ -1080,7 +654,6 @@ class ReviewBonusDetector:
         contexts: dict[str, _PlayerContext],
     ) -> list[ReviewBonus]:
         bonuses: list[ReviewBonus] = []
-        wolves = [player for player in state.players if player.alignment == Alignment.WOLF]
         for player_id, ctx in contexts.items():
             if ctx.player.role != Role.WITCH:
                 continue
@@ -1089,27 +662,24 @@ class ReviewBonusDetector:
                 target = self._event_target(state, event)
                 if target is None:
                     continue
-                if action_type == "witch_poison" and target.alignment == Alignment.WOLF:
-                    dead_wolves = {
-                        death.payload.get("player_id") for death in state.events if death.type == EventType.PLAYER_DIED
-                    }
-                    if len(dead_wolves.intersection({wolf.id for wolf in wolves})) == len(wolves):
-                        bonuses.append(
-                            ReviewBonus(
-                                player_id=player_id,
-                                bonus_type="last_wolf_poison",
-                                score_delta=4.0,
-                                reason="女巫毒掉最后一狼，直接终结了狼队威胁。",
-                                evidence=[f"毒杀 {target.name} 后，至对局结束时全部狼人已出局。"],
-                                confidence=0.9,
-                                day=event.day,
-                                phase=event.phase.value,
-                                category="impact",
-                            )
+                if action_type == "witch_poison" and _wolf_kill(state, event, target, "poison", last=True):
+                    bonuses.append(
+                        ReviewBonus(
+                            player_id=player_id,
+                            bonus_type="last_wolf_poison",
+                            score_delta=4.0,
+                            reason="女巫毒掉最后一狼，直接终结了狼队威胁。",
+                            evidence=[f"毒杀 {target.name} 后，场上已无存活狼人。"],
+                            confidence=0.9,
+                            day=event.day,
+                            phase=event.phase.value,
+                            category="impact",
                         )
+                    )
                 if action_type == "witch_save" and target.role in {Role.SEER, Role.HUNTER, Role.GUARD, Role.WITCH}:
-                    contributed = self._player_generated_followup_value(state, target.id)
-                    if contributed:
+                    if _saved_from_wolves(state, event) and self._player_generated_followup_value(
+                        state, target.id, event
+                    ):
                         bonuses.append(
                             ReviewBonus(
                                 player_id=player_id,
@@ -1133,7 +703,6 @@ class ReviewBonusDetector:
         contexts: dict[str, _PlayerContext],
     ) -> list[ReviewBonus]:
         bonuses: list[ReviewBonus] = []
-        wolves = [player for player in state.players if player.alignment == Alignment.WOLF]
         for player_id, ctx in contexts.items():
             if ctx.player.role != Role.HUNTER:
                 continue
@@ -1141,10 +710,7 @@ class ReviewBonusDetector:
                 target = self._event_target(state, event)
                 if target is None or target.alignment != Alignment.WOLF:
                     continue
-                dead_wolves = {
-                    death.payload.get("player_id") for death in state.events if death.type == EventType.PLAYER_DIED
-                }
-                if len(dead_wolves.intersection({wolf.id for wolf in wolves})) == len(wolves):
+                if _wolf_kill(state, event, target, "hunter", last=True):
                     bonuses.append(
                         ReviewBonus(
                             player_id=player_id,
@@ -1177,9 +743,7 @@ class ReviewBonusDetector:
                     continue
                 if target.role in {Role.SEER, Role.WITCH, Role.HUNTER, Role.GUARD}:
                     protected_power_roles += 1
-                if self._is_majority_wolf_target(state, target.id, event.day) and not self._died_by_reason(
-                    state, target.id, "wolf", event.day
-                ):
+                if _saved_from_wolves(state, event):
                     bonuses.append(
                         ReviewBonus(
                             player_id=player_id,
@@ -1188,7 +752,7 @@ class ReviewBonusDetector:
                             reason="守卫在狼刀位上成功守住目标，直接阻断了一次夜间减员。",
                             evidence=[
                                 f"第 {event.day} 夜守卫选择守护 {target.name}。",
-                                f"{target.name} 同夜是主要狼刀目标，但并未因狼刀死亡。",
+                                f"{target.name} 是当夜狼刀目标，守护后活过了当夜。",
                             ],
                             confidence=0.82,
                             day=event.day,
@@ -1307,23 +871,41 @@ class ReviewBonusDetector:
                         category="penalty",
                     )
                 )
-            if player.role == Role.WITCH and any("poisoned villager-side" in report.description for report in reports):
-                if player.alignment != state.winner:
+            if player.role == Role.WITCH and state.winner == Alignment.WOLF:
+                for action in ctx.night_action_events:
+                    if action.payload.get("action_type") != "witch_poison" or action.payload.get("ignored"):
+                        continue
+                    target = self._event_target(state, action)
+                    if not target or target.alignment != Alignment.VILLAGE:
+                        continue
+                    if not any(
+                        e.type == EventType.PLAYER_DIED
+                        and e.day == action.day
+                        and e.payload.get("player_id") == target.id
+                        and e.payload.get("reason") == "poison"
+                        for e in state.events
+                    ):
+                        continue
+                    snapshot = extract_night_snapshot(state.events, action.day, state.player)
+                    if not snapshot or snapshot.witch_poison_target_id != target.id:
+                        continue
+                    _, held = replay_night_with_change(snapshot, new_poison_target=None)
+                    if any(death["player_id"] == target.id for death in held.deaths):
+                        continue
                     penalties.append(
                         ReviewBonus(
                             player_id=player_id,
                             bonus_type="collapse_poison",
                             score_delta=-1.0,
-                            reason="Mis-poison also contributed to the losing collapse, so replay adds a small situational penalty.",
-                            evidence=[
-                                report.description
-                                for report in reports
-                                if "poisoned villager-side" in report.description
-                            ][:1],
+                            reason="误毒使好人阵营当夜额外减员。",
+                            evidence=[f"第 {action.day} 夜，{target.name} 死于中毒。其余行动不变，留毒则可活到天亮。"],
                             confidence=0.7,
+                            day=action.day,
+                            phase=action.phase.value,
                             category="penalty",
                         )
                     )
+                    break
             if player.role == Role.VILLAGER:
                 repeated_target = self._repeated_wrong_lead_target(state, ctx)
                 if repeated_target is not None and repeated_target.role in {
@@ -1367,13 +949,24 @@ class ReviewBonusDetector:
             return None
         return state.player(str(target_id))
 
-    def _player_generated_followup_value(self, state: GameState, player_id: str) -> bool:
+    def _player_generated_followup_value(self, state: GameState, player_id: str, save: GameEvent) -> bool:
+        order = {id(event): i for i, event in enumerate(state.events)}
         for event in state.events:
-            if event.payload.get("actor_id") == player_id and event.type in {
-                EventType.CHAT_MESSAGE,
-                EventType.NIGHT_ACTION,
-                EventType.HUNTER_SHOT,
-            }:
+            if not _earlier(save, event, order) or event.payload.get("ignored"):
+                continue
+            if event.type == EventType.CHAT_MESSAGE and event.payload.get("actor_id") == player_id:
+                if str(event.payload.get("speech") or "").strip():
+                    return True
+            if event.type == EventType.HUNTER_SHOT and event.payload.get("hunter_id") == player_id:
+                return True
+            if event.day == save.day:
+                # Prior checks and a second potion in the same night are not post-save actions.
+                continue
+            if (
+                event.type == EventType.NIGHT_ACTION
+                and event.payload.get("actor_id") == player_id
+                and event.payload.get("action_type") not in {None, "skip"}
+            ):
                 return True
             if (
                 event.type == EventType.PRIVATE_INFO
@@ -1387,7 +980,7 @@ class ReviewBonusDetector:
         count = 0
         target = state.player(target_id)
         for event in state.events:
-            if event.type != EventType.VOTE_CAST or event.day != day:
+            if not _exile_ballot(event) or event.day != day:
                 continue
             voter_id = event.payload.get("voter_id")
             if not voter_id:
@@ -1425,36 +1018,6 @@ class ReviewBonusDetector:
             and event.payload.get("reason") == "vote"
             for event in state.events
         )
-
-    def _died_by_reason(self, state: GameState, player_id: str, reason: str, day: int | None = None) -> bool:
-        return any(
-            event.type == EventType.PLAYER_DIED
-            and event.payload.get("player_id") == player_id
-            and event.payload.get("reason") == reason
-            and (day is None or event.day == day)
-            for event in state.events
-        )
-
-    def _is_majority_wolf_target(self, state: GameState, target_id: str, day: int) -> bool:
-        attack_events = [
-            event
-            for event in state.events
-            if event.type == EventType.NIGHT_ACTION
-            and event.day == day
-            and event.payload.get("action_type") == "attack"
-        ]
-        if not attack_events:
-            return False
-        counts: dict[str, int] = defaultdict(int)
-        for event in attack_events:
-            voted_target = event.payload.get("target_id")
-            if voted_target:
-                counts[str(voted_target)] += 1
-        if not counts:
-            return False
-        best_count = max(counts.values())
-        winners = sorted(pid for pid, count in counts.items() if count == best_count)
-        return bool(winners and winners[0] == target_id)
 
 
 @dataclass
@@ -1521,7 +1084,8 @@ class MetricsCalculator:
             for player in state.players
         ]
         role_metrics = [
-            self._build_role_metrics(contexts[player.id], score) for player, score in zip(state.players, player_scores)
+            self._build_role_metrics(contexts[player.id], score, state.day)
+            for player, score in zip(state.players, player_scores)
         ]
         persona_metrics = self.aggregate_persona_metrics(player_scores)
         review_bonuses = self.bonus_detector.detect(state, player_scores, bad_case_reports, contexts)
@@ -1550,9 +1114,10 @@ class MetricsCalculator:
                 "bad_case_reports": bad_case_reports,
                 "review_bonuses": review_bonuses,
                 "mvp_results": mvp_results,
+                "score_version": "v4-guard-survival",
                 "wolf_team_votes": self._wolf_team_votes(state),
                 "role_score_formula": (
-                    "0.25*camp + 0.25*role_task + 0.20*vote + "
+                    "0.10*camp + 0.40*role_task + 0.20*vote + "
                     "0.10*speech + 0.10*skill + 0.10*survival - mistake_penalty"
                 ),
                 "final_adjusted_formula": "RuleBasedScore + ImpactBonus + SemanticHighlightBonus - ReviewPenalty",
@@ -1580,7 +1145,7 @@ class MetricsCalculator:
     def detect_bad_cases(self, state: GameState) -> list[BadCaseReport]:
         contexts = self._build_contexts(state)
         reports: list[BadCaseReport] = []
-        checked_good_ids, checked_wolf_ids = self._seer_knowledge(state)
+        order = {id(e): i for i, e in enumerate(state.events)}
 
         for player in state.players:
             ctx = contexts[player.id]
@@ -1603,38 +1168,13 @@ class MetricsCalculator:
                             evidence_event_ids=[event.id],
                         )
                     )
-                if player.alignment == Alignment.VILLAGE and target_id in checked_good_ids:
-                    reports.append(
-                        self._report(
-                            state,
-                            event.day,
-                            player,
-                            "vote",
-                            f"{player.name} voted a checked-good player {target.name}.",
-                            "Respect confirmed good information and reevaluate the read chain before voting.",
-                            "major",
-                            evidence_event_ids=[event.id],
-                        )
-                    )
-
             if player.role == Role.WITCH:
                 for event in ctx.night_action_events:
                     if event.payload.get("action_type") != "witch_poison":
                         continue
                     target = self._target_player(state, event)
                     if target is not None and target.alignment == Alignment.VILLAGE:
-                        reports.append(
-                            self._report(
-                                state,
-                                event.day,
-                                player,
-                                "ability",
-                                f"{player.name} poisoned villager-side player {target.name}.",
-                                "Hold poison until the wolf read is stronger or confirmed by public / private evidence.",
-                                "critical",
-                                evidence_event_ids=[event.id],
-                            )
-                        )
+                        reports.append(self._poison_mistake(state, player, target, event, ctx.night_action_events))
 
             if player.role == Role.SEER:
                 wolf_check_events = [
@@ -1643,50 +1183,54 @@ class MetricsCalculator:
                     if event.payload.get("kind") == "seer_result" and event.payload.get("is_wolf")
                 ]
                 if wolf_check_events:
-                    released_targets = self._released_check_targets(state, ctx)
                     for check_event in wolf_check_events:
                         target_name = str(check_event.payload.get("target_name") or "")
-                        target_keys = _player_reference_keys(
-                            _player_from_reference_payload(state, check_event.payload),
-                            check_event.payload,
-                        )
-                        if target_name and not (target_keys & released_targets):
+                        first, released = _release_window(state, ctx, check_event)
+                        if target_name and first and not released:
                             reports.append(
                                 self._report(
                                     state,
-                                    self._first_speech_day(ctx) or 0,
+                                    first.day,
                                     player,
                                     "speech",
                                     f"{player.name} checked wolf {target_name} but did not release the information later.",
                                     "Once you have a wolf result, convert it into public vote pressure in the next day speech.",
                                     "major",
-                                    evidence_event_ids=[check_event.id],
+                                    evidence_event_ids=[check_event.id, first.id],
                                 )
                             )
                             break
 
-                # seer_ignored_confirmed_wolf_vote: Seer checked a wolf but voted elsewhere
-                checked_wolf_names = {str(e.payload.get("target_name") or "") for e in wolf_check_events}
-                checked_wolf_ids = {str(e.payload.get("target_id") or "") for e in wolf_check_events}
-                for vote_event in ctx.vote_events:
-                    vote_target_id = str(vote_event.payload.get("target_id") or "")
-                    if vote_target_id and vote_target_id not in checked_wolf_ids:
-                        vote_target = state.player(vote_target_id) if vote_target_id else None
-                        if vote_target is not None and vote_target.alignment == Alignment.VILLAGE:
-                            if any(state.player(wid).alive if wid else False for wid in checked_wolf_ids):
-                                reports.append(
-                                    self._report(
-                                        state,
-                                        vote_event.day,
-                                        player,
-                                        "vote",
-                                        f"{player.name} knew wolf {', '.join(sorted(checked_wolf_names))} but voted {vote_target.name} instead.",
-                                        "When you have a confirmed wolf result, vote to eliminate that wolf. Do not split votes onto unconfirmed targets.",
-                                        "major",
-                                        evidence_event_ids=([e.id for e in wolf_check_events] + [vote_event.id]),
-                                    )
-                                )
-                                break
+                for vote in ctx.vote_events:
+                    checks = self._checks_at_vote(state, ctx, vote, order)
+                    target = self._target_player(state, vote)
+                    if not target or target.alignment != Alignment.VILLAGE:
+                        continue
+                    good = checks.get(target.id)
+                    wolves = [check for check in checks.values() if check.payload["is_wolf"]]
+                    if good and not good.payload["is_wolf"]:
+                        description = f"{player.name} voted a checked-good player {target.name}."
+                        suggestion = "Respect confirmed good information and reevaluate the read chain before voting."
+                        evidence = [good.id, vote.id]
+                    elif wolves:
+                        names = sorted(state.player(e.payload["target_id"]).name for e in wolves)
+                        description = f"{player.name} knew wolf {', '.join(names)} but voted {target.name} instead."
+                        suggestion = "When you have a confirmed wolf result, vote to eliminate that wolf. Do not split votes onto unconfirmed targets."
+                        evidence = [e.id for e in wolves] + [vote.id]
+                    else:
+                        continue
+                    reports.append(
+                        self._report(
+                            state,
+                            vote.day,
+                            player,
+                            "vote",
+                            description,
+                            suggestion,
+                            "major",
+                            evidence_event_ids=evidence,
+                        )
+                    )
 
             if player.role == Role.HUNTER:
                 for event in ctx.hunter_shot_events:
@@ -1861,7 +1405,7 @@ class MetricsCalculator:
         contexts = {player.id: _PlayerContext(player=player) for player in state.players}
         for event in state.events:
             payload = event.payload
-            if event.type == EventType.VOTE_CAST:
+            if _exile_ballot(event):
                 voter_id = payload.get("voter_id")
                 if voter_id in contexts:
                     contexts[voter_id].vote_events.append(event)
@@ -1908,7 +1452,7 @@ class MetricsCalculator:
         mistakes = [f"[{report.severity}] {report.description}" for report in reports]
         if camp_result_score >= 1.0:
             highlights.append("与本方阵营一同获胜。")
-        if survival_score >= 1.0:
+        if player.alive:
             highlights.append("存活至对局结束。")
 
         # P0: process-oriented scoring — camp_result reduced from 0.25→0.10
@@ -1946,18 +1490,20 @@ class MetricsCalculator:
         # baseline distribution so cross-role comparisons are meaningful.
         role_norm_score = self._compute_role_normalized(final_score, role_str)
 
-        # Build evidence refs from bad case report event IDs
-        evidence_refs = [
-            EvidenceRef(
-                phase=report.phase or "",
-                actor_id=getattr(report, "actor_id", "") or "",
-                event_type=report.mistake_type,
-                public_or_private="public",
-                visibility_scope="public",
-                summary=report.description[:120],
-            )
-            for report in reports
-        ]
+        # Preserve per-event visibility for private post-game evidence.
+        evidence_refs = []
+        for report in reports:
+            if report.visibility_scope == "postgame_only":
+                evidence_refs.extend(report.evidence_refs)
+            else:
+                evidence_refs.append(
+                    EvidenceRef(
+                        phase=report.phase or "",
+                        actor_id=report.actor_id,
+                        event_type=report.mistake_type,
+                        summary=report.description[:120],
+                    )
+                )
 
         return PlayerScore(
             player_id=player.id,
@@ -1987,14 +1533,14 @@ class MetricsCalculator:
             rule_based=True,
         )
 
-    def _build_role_metrics(self, ctx: _PlayerContext, score: PlayerScore) -> RoleMetrics:
+    def _build_role_metrics(self, ctx: _PlayerContext, score: PlayerScore, total_days: int) -> RoleMetrics:
         useful_ability_uses, total_ability_uses, deception_score = self._ability_counts(ctx, score.role)
         death_day = self._death_day(ctx.player, ctx)
         return RoleMetrics(
             role=score.role,
             player_name=score.player_name,
             alive_at_end=ctx.player.alive,
-            survival_rounds=death_day if death_day is not None else 0,
+            survival_rounds=total_days if ctx.player.alive else (death_day or 0),
             vote_precision=score.vote_score,
             useful_ability_uses=useful_ability_uses,
             total_ability_uses=total_ability_uses,
@@ -2186,28 +1732,33 @@ class MetricsCalculator:
                 penalty += self.MINOR_PENALTY
         return min(0.95, penalty)
 
-    def _seer_knowledge(self, state: GameState) -> tuple[set[str], set[str]]:
-        checked_good_ids: set[str] = set()
-        checked_wolf_ids: set[str] = set()
-        for event in state.events:
-            if event.type != EventType.PRIVATE_INFO or event.payload.get("kind") != "seer_result":
-                continue
-            target_id = event.payload.get("target_id")
-            if not target_id:
-                continue
-            if event.payload.get("is_wolf"):
-                checked_wolf_ids.add(target_id)
-            else:
-                checked_good_ids.add(target_id)
-        return checked_good_ids, checked_wolf_ids
-
-    def _released_check_targets(self, state: GameState, ctx: _PlayerContext) -> set[str]:
-        return _released_check_targets_from_context(state, ctx)
-
-    def _first_speech_day(self, ctx: _PlayerContext) -> int | None:
-        if not ctx.speech_events:
-            return None
-        return min(event.day for event in ctx.speech_events)
+    @staticmethod
+    def _checks_at_vote(
+        state: GameState, ctx: _PlayerContext, vote: GameEvent, order: dict[int, int]
+    ) -> dict[str, GameEvent]:
+        """Only personal results known before this ballot, for still legal targets."""
+        legal = {p.id for p in state.players if p.id != ctx.player.id}
+        legal.difference_update(
+            e.payload.get("player_id")
+            for e in state.events
+            if e.type == EventType.PLAYER_DIED and _earlier(e, vote, order)
+        )
+        if vote.payload.get("is_pk_vote"):
+            # Resolve the first-round tie from the prefix, never from final survivors.
+            prefix = [e for e in state.events if _earlier(e, vote, order) or e is vote]
+            snapshot = extract_vote_snapshot(prefix, vote.day)
+            if not snapshot or not snapshot.pk_targets:
+                return {}
+            legal.intersection_update(snapshot.pk_targets)
+        return {
+            e.payload["target_id"]: e
+            for e in ctx.private_info_events
+            if e.payload.get("kind") == "seer_result"
+            and e.visibility == "private"
+            and e.payload.get("target_id") in legal
+            and isinstance(e.payload.get("is_wolf"), bool)
+            and _earlier(e, vote, order)
+        }
 
     def _consecutive_votes_on_alignment(
         self,
@@ -2313,39 +1864,36 @@ class MetricsCalculator:
         return count
 
     def _seer_release_score(self, state: GameState, ctx: _PlayerContext) -> float:
-        checks = [event for event in ctx.private_info_events if event.payload.get("kind") == "seer_result"]
-        if not checks:
-            return 0.0
-        released = 0
-        for check_event in checks:
-            for speech_event in ctx.speech_events:
-                if speech_event.day < check_event.day:
-                    continue
-                if _speech_mentions_reference_payload(
-                    state,
-                    str(speech_event.payload.get("speech", "")),
-                    check_event.payload,
-                ):
-                    released += 1
-                    break
-        return self._clamp(released / len(checks))
+        windows = [
+            _release_window(state, ctx, e) for e in ctx.private_info_events if e.payload.get("kind") == "seer_result"
+        ]
+        observed = [release for first, release in windows if first]
+        return sum(bool(e) for e in observed) / len(observed) if observed else 0.0
 
     def _seer_vote_influence(self, state: GameState, ctx: _PlayerContext) -> float:
-        wolf_targets = {
-            event.payload.get("target_id")
-            for event in ctx.private_info_events
-            if event.payload.get("kind") == "seer_result" and event.payload.get("is_wolf")
-        }
-        if not wolf_targets:
-            return 0.0
-        voted_or_exiled = 0
-        for target_id in wolf_targets:
-            if any(event.payload.get("target_id") == target_id for event in ctx.vote_events):
-                voted_or_exiled += 1
+        order = {id(e): i for i, e in enumerate(state.events)}
+        hits = []
+        for check in ctx.private_info_events:
+            if check.payload.get("kind") != "seer_result" or not check.payload.get("is_wolf"):
                 continue
-            if self._was_voted_out(state, target_id):
-                voted_or_exiled += 1
-        return self._clamp(voted_or_exiled / len(wolf_targets))
+            target = check.payload.get("target_id")
+            votes = [v for v in ctx.vote_events if _earlier(check, v, order)]
+            _, release = _release_window(state, ctx, check)
+            if not votes and not release:
+                continue
+            voted = any(v.payload.get("target_id") == target for v in votes)
+            converted = bool(
+                release
+                and any(
+                    e.type == EventType.PLAYER_DIED
+                    and e.payload.get("reason") == "vote"
+                    and e.payload.get("player_id") == target
+                    and _earlier(release, e, order)
+                    for e in state.events
+                )
+            )
+            hits.append(voted or converted)
+        return sum(hits) / len(hits) if hits else 0.0
 
     def _witch_save_value(self, state: GameState, ctx: _PlayerContext) -> float:
         save_events = [event for event in ctx.night_action_events if event.payload.get("action_type") == "witch_save"]
@@ -2358,9 +1906,7 @@ class MetricsCalculator:
             target = self._target_player(state, event)
             if target is None:
                 continue
-            was_wolf_target = self._is_majority_wolf_target(state, target.id, event.day)
-            value = 1.0 if was_wolf_target and target.alignment == Alignment.VILLAGE else 0.1
-            scores.append(value)
+            scores.append(float(target.alignment == Alignment.VILLAGE and _saved_from_wolves(state, event)))
         return self._clamp(sum(scores) / len(scores))
 
     def _witch_poison_value(self, state: GameState, ctx: _PlayerContext) -> float:
@@ -2375,7 +1921,7 @@ class MetricsCalculator:
             target = self._target_player(state, event)
             if target is None:
                 continue
-            scores.append(1.0 if target.alignment == Alignment.WOLF else 0.0)
+            scores.append(float(_wolf_kill(state, event, target, "poison")))
         return self._clamp(sum(scores) / len(scores))
 
     def _witch_skill_value(self, state: GameState, ctx: _PlayerContext) -> float:
@@ -2392,7 +1938,7 @@ class MetricsCalculator:
             if not target_id:
                 continue
             target = state.player(target_id)
-            values.append(1.0 if target.alignment == Alignment.WOLF else 0.0)
+            values.append(float(_wolf_kill(state, event, target, "hunter")))
         return self._clamp(sum(values) / len(values)) if values else 0.3
 
     def _guard_skill_value(self, state: GameState, ctx: _PlayerContext) -> float:
@@ -2404,15 +1950,7 @@ class MetricsCalculator:
         guard_events = [event for event in ctx.night_action_events if event.payload.get("action_type") == "guard"]
         if not guard_events:
             return 0.0
-        successes = 0
-        for event in guard_events:
-            target_id = event.payload.get("target_id")
-            if (
-                target_id
-                and self._is_majority_wolf_target(state, target_id, event.day)
-                and not self._died_by_reason(state, target_id, "wolf", event.day)
-            ):
-                successes += 1
+        successes = sum(_saved_from_wolves(state, event) for event in guard_events)
         return self._clamp(successes / len(guard_events))
 
     def _guard_key_role_protection(self, state: GameState, ctx: _PlayerContext) -> float:
@@ -2528,6 +2066,75 @@ class MetricsCalculator:
         useful_events = sum(1 for event in state.events if event.type in useful_types)
         return useful_events / max(len(state.events), 1)
 
+    def _poison_mistake(
+        self, state: GameState, witch: Player, target: Player, poison: GameEvent, actions: Sequence[GameEvent]
+    ) -> BadCaseReport:
+        """Attribute the action to the witch and the death only to the recorded night resolution."""
+        saved = next(
+            (
+                e
+                for e in actions
+                if e.day == poison.day
+                and e.payload.get("action_type") == "witch_save"
+                and not e.payload.get("ignored")
+                and self._target_player(state, e) == target
+            ),
+            None,
+        )
+        causes = {"poison": "poison", "milk_through": "double protection", "wolf": "a wolf attack"}
+        death = next(
+            (
+                e
+                for e in state.events
+                if e.day == poison.day
+                and e.type == EventType.PLAYER_DIED
+                and e.payload.get("player_id") == target.id
+                and e.payload.get("reason") in causes
+            ),
+            None,
+        )
+        description = f"{witch.name} poisoned villager-side player {target.name}."
+        if death:
+            description += f" Recorded death from {causes[death.payload['reason']]}."
+        fix = (
+            "Check for conflicting save and poison targets before committing both potions."
+            if saved
+            else "Hold poison until the wolf read is stronger or confirmed by public / private evidence."
+        )
+        evidence = [e for e in (saved, poison, death) if e]
+        report = self._report(
+            state,
+            poison.day,
+            witch,
+            "ability",
+            description,
+            fix,
+            "critical",
+            evidence_event_ids=[e.id for e in evidence],
+            phase=Phase.NIGHT_WITCH_ACTION.value,
+        )
+        report.evidence_refs = [
+            EvidenceRef(
+                phase=e.phase.value,
+                turn_index=e.seq,
+                target_id=target.id,
+                actor_id=witch.id if e is not death else None,
+                event_type=e.payload.get("action_type") or e.type.value,
+                public_or_private=e.visibility,
+                visibility_scope="self_private" if e.visibility == "private" else "public",
+            )
+            for e in evidence
+        ]
+        report.visibility_scope = "postgame_only"
+        report.safe_for_track_c_learning = False
+        report.safety_flags = SafetyFlags(
+            visibility_scope="postgame_only",
+            contains_private_info=True,
+            safe_for_in_game_retrieval=False,
+            safe_for_track_c_learning=False,
+        )
+        return report
+
     def _report(
         self,
         state: GameState,
@@ -2618,27 +2225,6 @@ class MetricsCalculator:
             return None
         return min(event.day for event in ctx.death_events)
 
-    def _is_majority_wolf_target(self, state: GameState, target_id: str, day: int) -> bool:
-        attack_events = [
-            event
-            for event in state.events
-            if event.type == EventType.NIGHT_ACTION
-            and event.day == day
-            and event.payload.get("action_type") == "attack"
-        ]
-        if not attack_events:
-            return False
-        counts: dict[str, int] = defaultdict(int)
-        for event in attack_events:
-            voted_target = event.payload.get("target_id")
-            if voted_target:
-                counts[str(voted_target)] += 1
-        if not counts:
-            return False
-        best_count = max(counts.values())
-        winners = sorted(pid for pid, count in counts.items() if count == best_count)
-        return bool(winners and winners[0] == target_id)
-
     def _clamp(self, value: float, lower: float = 0.0, upper: float = 1.0) -> float:
         return max(lower, min(upper, value))
 
@@ -2716,7 +2302,7 @@ class ReviewReportBuilder:
             "final_confidence": 1.0,
         }
         calibration_info: dict[str, Any] = {
-            "score_version": "v2",
+            "score_version": metrics.metadata.get("score_version"),
             "calibration_method": "role_normalization_zscore",
             "role_normalization": True,
             "fallback_used": metrics.metadata.get("fallback_used", False),
@@ -2744,6 +2330,7 @@ class ReviewReportBuilder:
             calibration_info=calibration_info,
             safety_flags=safety_flags,
             metadata={
+                "counterfactual_audit": metrics.metadata.get("counterfactual_audit", {}),
                 "winner_reasoning": game_summary,
                 "score_formula": metrics.metadata.get("role_score_formula"),
                 "adjusted_formula": metrics.metadata.get("final_adjusted_formula"),
@@ -2955,19 +2542,22 @@ class ReviewReportBuilder:
                 )
             )
             if report.severity in {"critical", "major"}:
+                source = (
+                    "赛后用药复盘" if report.visibility_scope == "postgame_only" else self._zh_text(report.description)
+                )
                 suggestions.append(
                     StrategySuggestion(
                         target_type="role",
                         target=report.role,
                         suggestion_type="reusable_strategy_suggestion",
                         suggestion=self._zh_text(report.suggested_fix),
-                        source=self._zh_text(report.description),
+                        source=source,
                         priority=report.severity,
                         metadata={
                             "scope": "reusable",
                             "safe_for_agent": True,
                             "source_type": "bad_case",
-                            "evidence_summary": self._zh_text(report.description),
+                            "evidence_summary": source,
                         },
                         evidence_event_ids=list(report.evidence_event_ids),
                     )
@@ -3277,6 +2867,7 @@ class ReviewReportBuilder:
             "Respect confirmed good information and reevaluate the read chain before voting.": "尊重已公开的确认信息，投票前应重新核对查验链和票型证据。",
             "Reassess why your reads keep landing on villagers and compare your vote path with public flips.": "复盘自己的判断为什么连续落在好人身上，并结合公开票型重新校准怀疑对象。",
             "Break the vote pattern by cross-checking speech, wagon origin, and confirmed information before revoting.": "连续投错时应暂停跟票，重新核对白天发言、票型发起人和已确认信息。",
+            "Check for conflicting save and poison targets before committing both potions.": "用药前核对两个目标，避免同一晚对同一人既救又毒。毒药应保留到有独立证据时再用。",
             "Hold poison until the wolf read is stronger or confirmed by public / private evidence.": "毒药应保留到狼面更高或证据更充分时再使用。",
             "Once you have a wolf result, convert it into public vote pressure in the next day speech.": "一旦查到狼人，应在下一轮白天发言中尽快把查杀转化为公共归票压力。",
             "Hunter shots should convert death into a high-confidence wolf trade, not friendly fire.": "猎人开枪应尽量完成高置信度换狼，避免误伤好人。",
@@ -3304,8 +2895,16 @@ class ReviewReportBuilder:
                 r"\g<actor>连续\g<count>次把票投在好人阵营玩家身上",
             ),
             (
+                r"^(?P<target>.+?) survives this night\.?$",
+                r"\g<target>可以活到天亮。",
+            ),
+            (
+                r"^If (?P<actor>.+?) had held poison, (?P<target>.+?) would survive until dawn\.?$",
+                r"其他行动不变时，如果\g<actor>当晚保留毒药，\g<target>就能活到天亮。",
+            ),
+            (
                 r"^(?P<actor>.+?) poisoned villager-side player (?P<target>.+?)\.?$",
-                r"\g<actor>毒杀了好人阵营玩家\g<target>",
+                r"\g<actor>对好人阵营的\g<target>使用了毒药",
             ),
             (
                 r"^(?P<actor>.+?) shot villager-side player (?P<target>.+?)\.?$",
@@ -3397,6 +2996,16 @@ class ReviewReportBuilder:
                 r"\g<actor>查验到狼人阵营\g<target>但未在后续公开该查杀信息",
             ),
         ]
+        death_label = ""
+        for suffix, outcome in (
+            (". Recorded death from poison.", "，目标死于中毒"),
+            (". Recorded death from double protection.", "，目标死于同守同救"),
+            (". Recorded death from a wolf attack.", "，目标死于狼刀"),
+        ):
+            if result.endswith(suffix):
+                result = result.removesuffix(suffix)
+                death_label = outcome
+                break
         for pattern, repl in regex_replacements:
             result = re.sub(pattern, repl, result)
         # Role token replacement runs AFTER regex, so regex can match English.
@@ -3418,13 +3027,13 @@ class ReviewReportBuilder:
                 result = result.replace(src, dst)
         result = result.replace("checked-good player", "已被确认偏好人的玩家")
         result = result.replace("voted villager-side players in consecutive rounds", "连续多轮投票落在好人阵营玩家身上")
-        result = result.replace("poisoned villager-side player", "毒杀了好人阵营玩家")
+        result = result.replace("poisoned villager-side player", "向好人阵营玩家使用了毒药")
         result = result.replace("voted a checked-good player", "投票给已被确认偏好人的玩家")
         result = result.replace("villager-side players", "好人阵营玩家")
         result = result.replace("villager-side player", "好人阵营玩家")
         result = result.replace("wolf teammate", "狼人队友")
         result = result.replace("checked wolf", "查杀命中狼人")
-        return result.strip().rstrip(".")
+        return result.strip().rstrip(".") + death_label
 
     def _bonus_title(self, bonus: ReviewBonus) -> str:
         title_map = {
@@ -3748,12 +3357,15 @@ class CounterfactualAnalyzer:
         """
         cases: list[CounterfactualCase] = []
 
+        audit = {"status": "no_opportunity", "failed_methods": [], "filtered": 0, "incomplete_vote_days": []}
+        metrics.metadata["counterfactual_audit"] = audit
         # Build LLM player filter
         llm_player_ids: set[str] | None = None
         if llm_only:
-            llm_player_ids = {p.id for p in state.players if (p.agent_type or "").lower() in ("llm", "cognitive")}
+            llm_player_ids = model_player_ids(state.players, state.decision_records)
             if not llm_player_ids:
-                return []  # No LLM players in this game — skip entirely
+                audit["status"] = "missing_source"
+                return []
 
         # Each method is wrapped so one failure doesn't block other types
         for method in [
@@ -3770,7 +3382,9 @@ class CounterfactualAnalyzer:
         ]:
             try:
                 if method == self._vote_cases:
-                    cases.extend(method(state, bad_cases, turning_points))
+                    cases.extend(
+                        method(state, bad_cases, turning_points, audit["incomplete_vote_days"], llm_player_ids)
+                    )
                 elif method == self._skill_cases:
                     cases.extend(method(state, bad_cases))
                 elif method == self._info_release_cases:
@@ -3783,14 +3397,24 @@ class CounterfactualAnalyzer:
                     cases.extend(method(state, bad_cases, turning_points))
                 else:
                     cases.extend(method(state, bad_cases))
-            except Exception as e:
-                import logging
-
-                logging.getLogger(__name__).debug(f"Counterfactual method {method.__name__} failed: {e}")
+            except Exception:
+                # Report partial failure without copying exception text or private inputs.
+                name = method.__name__.removeprefix("_").removesuffix("_cases")
+                audit["failed_methods"].append(name)
 
         # Filter: keep only cases where the primary affected player is LLM
         if llm_only and llm_player_ids:
+            attempted = len(cases)
             cases = [c for c in cases if self._is_llm_decision(c, state, llm_player_ids)]
+            audit["filtered"] = attempted - len(cases)
+        if audit["failed_methods"]:
+            audit["status"] = "partial" if cases else "failed"
+        elif audit["incomplete_vote_days"]:
+            audit["status"] = "partial" if cases else "incomplete"
+        elif cases:
+            audit["status"] = "ready"
+        elif audit["filtered"]:
+            audit["status"] = "missing_source"
 
         deduped: dict[tuple[Any, ...], CounterfactualCase] = {}
         for case in cases:
@@ -3804,189 +3428,112 @@ class CounterfactualAnalyzer:
         state: GameState,
         bad_cases: Sequence[BadCaseReport],
         turning_points: Sequence[TurningPoint],
+        incomplete_days: list[int] | None = None,
+        model_voters: set[str] | None = None,
     ) -> list[CounterfactualCase]:
         cases: list[CounterfactualCase] = []
-        vote_days = sorted({event.day for event in state.events if event.type == EventType.VOTE_CAST})
+        roles = {player.id: player.role.value for player in state.players}
+        vote_days = sorted(
+            {e.day for e in state.events if e.type == EventType.PLAYER_DIED and e.payload.get("reason") == "vote"}
+        )
         for day in vote_days:
-            exile = next(
-                (
-                    event
-                    for event in state.events
-                    if event.type == EventType.PLAYER_DIED
-                    and event.day == day
-                    and event.payload.get("reason") == "vote"
-                ),
-                None,
+            snapshot = extract_vote_snapshot(state.events, day, roles=roles)
+            if not snapshot or not snapshot.actual_exile or resolve_vote(snapshot) != snapshot.actual_exile:
+                if incomplete_days is not None:
+                    incomplete_days.append(day)
+                continue
+            exiled = state.player(snapshot.actual_exile)
+            tally = snapshot.tally(dict(snapshot.votes))
+            # Only consider an actual rival wagon. Prefer an outright flip over
+            # a tie and never invent a voter or assume a later PK result.
+            options = []
+            for target in sorted(tally, key=tally.get, reverse=True):
+                if state.player(target).alignment == exiled.alignment:
+                    continue
+                for actor, original in reversed(snapshot.votes):
+                    if original != exiled.id or actor == target:
+                        continue
+                    result = recompute_vote_flip(snapshot, actor, target)
+                    if result["outcome_changed"] and target in result["new_leaders"]:
+                        options.append(result)
+            if not options:
+                continue
+            # Keep one representative per day, preferring a sourced decision.
+            # If none qualify, leave the candidate to the existing audit filter.
+            if model_voters is not None:
+                ballots = {event.id: event.payload for event in state.events if event.type == EventType.VOTE_CAST}
+                eligible = [
+                    option
+                    for option in options
+                    if option["voter_id"] in model_voters
+                    and self._has_model_source(ballots[snapshot.event_ids[option["voter_id"]]])
+                ]
+                options = eligible or options
+            result = max(options, key=lambda option: option["new_exile"] is not None)
+            voter = state.player(result["voter_id"])
+            alt = state.player(result["new_target_id"])
+            effect = {
+                "pk_required": "首轮最高票并列，需要加赛，后续结果未知。",
+                "no_exile": "加赛再次平票，当天无人被放逐。",
+                "idiot_revealed": f"{alt.name} 首次翻牌，保留在场资格并失去投票权。",
+                "exile": f"本轮将放逐{alt.name}。",
+            }[result["resolution"]]
+            cases.append(
+                CounterfactualCase(
+                    case_id=f"{state.id}-vote-{day}-{voter.id}",
+                    game_id=state.id,
+                    day=day,
+                    phase="DAY_VOTE",
+                    counterfactual_type="vote",
+                    actor_id=voter.id,
+                    role=voter.role.value,
+                    original_decision=f"第{day}天，{voter.name}投给了{exiled.name}。",
+                    alternative_decision=f"若{voter.name}改投{alt.name}，其余投票不变。",
+                    expected_effect=effect,
+                    affected_players=[voter.name, exiled.name, alt.name],
+                    confidence=1.0,
+                    evidence=[
+                        f"{exiled.name}原得{tally[exiled.id]:g}票，{alt.name}原得{tally[alt.id]:g}票。",
+                        f"{voter.name}本轮票权为{snapshot.badge_weight[voter.id]:g}。",
+                    ],
+                    severity="major",
+                    source_bad_case_id=self._find_bad_case_id(bad_cases, day, voter.name, "vote"),
+                    source_turning_point_id=self._find_turning_point_id(turning_points, day, exiled.name),
+                    effect_type="exact_recalculation",
+                    recomputed_outcome=result,
+                    evidence_event_ids=snapshot.evidence_for(voter.id),
+                    # The opposing wagon was selected using post-game alignments.
+                    safe_for_track_c_learning=False,
+                    visibility_scope="postgame_only",
+                )
             )
-            if exile is None:
-                continue
-            exiled = state.player(str(exile.payload.get("player_id")))
-            if exiled.alignment not in (Alignment.VILLAGE, Alignment.WOLF):
-                continue
-
-            counts: dict[str, int] = defaultdict(int)
-            ordered_votes = [
-                event
-                for event in sorted(state.events, key=lambda item: item.ts)
-                if event.type == EventType.VOTE_CAST and event.day == day
-            ]
-            for event in ordered_votes:
-                target_id = event.payload.get("target_id")
-                if target_id:
-                    counts[str(target_id)] += 1
-            if not counts:
-                continue
-            exiled_votes = counts.get(exiled.id, 0)
-
-            # Determine alternative faction based on who was exiled
-            if exiled.alignment == Alignment.VILLAGE:
-                # Village player eliminated → find closest wolf alternative
-                alt_targets = [
-                    (target_id, count)
-                    for target_id, count in counts.items()
-                    if state.player(target_id).alignment == Alignment.WOLF
-                ]
-            else:
-                # Wolf eliminated → find closest village alternative
-                alt_targets = [
-                    (target_id, count)
-                    for target_id, count in counts.items()
-                    if state.player(target_id).alignment == Alignment.VILLAGE
-                ]
-            if not alt_targets:
-                continue
-            alt_target_id, alt_votes = max(alt_targets, key=lambda item: item[1])
-            if exiled_votes - alt_votes > 1:
-                continue
-
-            alt_target = state.player(alt_target_id)
-            pivot_vote = self._find_pivot_vote(ordered_votes, exiled.id, alt_target_id)
-            source_turning_point_id = self._find_turning_point_id(turning_points, day, exiled.name)
-            source_bad_case_id = self._find_bad_case_id(bad_cases, day, exiled.name, "vote")
-
-            if exiled.alignment == Alignment.VILLAGE:
-                # --- Village exile counterfactuals (original logic, refactored) ---
-                if pivot_vote is not None:
-                    voter = state.player(str(pivot_vote.payload.get("voter_id")))
-                    current_target = state.player(str(pivot_vote.payload.get("target_id")))
-                    recomputed = self._recompute_vote_flip(ordered_votes, voter.id, alt_target_id, exiled.id)
-                    cases.append(
-                        CounterfactualCase(
-                            case_id=f"{state.id}-vote-{day}-{voter.id}",
-                            game_id=state.id,
-                            day=day,
-                            phase=pivot_vote.phase.value,
-                            counterfactual_type="vote",
-                            original_decision=f"{voter.name} voted {current_target.name} on day {day}.",
-                            alternative_decision=f"If {voter.name} had switched to {alt_target.name}, the wagon likely avoids exiling {exiled.name}.",
-                            expected_effect=f"Village-side elimination pressure could move from {exiled.name} to wolf {alt_target.name}.",
-                            affected_players=[voter.name, exiled.name, alt_target.name],
-                            confidence=0.82,
-                            evidence=[
-                                f"{exiled.name} was exiled with {exiled_votes} vote(s).",
-                                f"{alt_target.name} finished close behind with {alt_votes} vote(s).",
-                            ],
-                            severity="major",
-                            source_bad_case_id=source_bad_case_id,
-                            source_turning_point_id=source_turning_point_id,
-                            effect_type="exact_recalculation",
-                            recomputed_outcome=recomputed,
-                            evidence_event_ids=[pivot_vote.id]
-                            + [vote.id for vote in ordered_votes if vote.day == day][:3],
-                        )
-                    )
-                else:
-                    recomputed = {
-                        "tally_unchanged": True,
-                        "original_exile": exiled.id,
-                        "alternative_target": alt_target.id,
-                    }
-                    cases.append(
-                        CounterfactualCase(
-                            case_id=f"{state.id}-vote-{day}-{exiled.id}",
-                            game_id=state.id,
-                            day=day,
-                            phase="DAY_VOTE",
-                            counterfactual_type="vote",
-                            original_decision=f"The table exiled villager-side player {exiled.name} on day {day}.",
-                            alternative_decision=f"If one additional vote had moved onto {alt_target.name}, the day could have resolved against a wolf instead.",
-                            expected_effect=f"The wrong exile on {exiled.name} may have been avoided by consolidating onto {alt_target.name}.",
-                            affected_players=[exiled.name, alt_target.name],
-                            confidence=0.72,
-                            evidence=[
-                                f"{alt_target.name} was the closest wolf wagon with {alt_votes} vote(s).",
-                                f"The margin to {exiled.name} was only {exiled_votes - alt_votes}.",
-                            ],
-                            severity="major",
-                            source_bad_case_id=source_bad_case_id,
-                            source_turning_point_id=source_turning_point_id,
-                            effect_type="exact_recalculation",
-                            recomputed_outcome=recomputed,
-                            evidence_event_ids=[vote.id for vote in ordered_votes if vote.day == day][:4],
-                        )
-                    )
-            else:
-                # --- Wolf exile counterfactuals (new) ---
-                if pivot_vote is not None:
-                    voter = state.player(str(pivot_vote.payload.get("voter_id")))
-                    current_target = state.player(str(pivot_vote.payload.get("target_id")))
-                    recomputed = self._recompute_vote_flip(ordered_votes, voter.id, alt_target_id, exiled.id)
-                    cases.append(
-                        CounterfactualCase(
-                            case_id=f"{state.id}-vote-wolf-{day}-{voter.id}",
-                            game_id=state.id,
-                            day=day,
-                            phase=pivot_vote.phase.value,
-                            counterfactual_type="vote",
-                            original_decision=f"{voter.name} voted to exile wolf {exiled.name} on day {day}.",
-                            alternative_decision=f"If {voter.name} had switched to {alt_target.name}, a village player would have been exiled instead of wolf {exiled.name}.",
-                            expected_effect=f"Wolf-hunting robustness test: was exiling {exiled.name} the best play, or should votes have consolidated toward {alt_target.name}?",
-                            affected_players=[voter.name, exiled.name, alt_target.name],
-                            confidence=0.82,
-                            evidence=[
-                                f"Wolf {exiled.name} was exiled with {exiled_votes} vote(s).",
-                                f"{alt_target.name} (village) finished close behind with {alt_votes} vote(s).",
-                            ],
-                            severity="major",
-                            source_bad_case_id=source_bad_case_id,
-                            source_turning_point_id=source_turning_point_id,
-                            effect_type="exact_recalculation",
-                            recomputed_outcome=recomputed,
-                            evidence_event_ids=[pivot_vote.id]
-                            + [vote.id for vote in ordered_votes if vote.day == day][:3],
-                        )
-                    )
-                else:
-                    recomputed = {
-                        "tally_unchanged": True,
-                        "original_exile": exiled.id,
-                        "alternative_target": alt_target.id,
-                    }
-                    cases.append(
-                        CounterfactualCase(
-                            case_id=f"{state.id}-vote-wolf-{day}-{exiled.id}",
-                            game_id=state.id,
-                            day=day,
-                            phase="DAY_VOTE",
-                            counterfactual_type="vote",
-                            original_decision=f"The table exiled wolf {exiled.name} on day {day}.",
-                            alternative_decision=f"If one additional vote had moved onto village player {alt_target.name}, the day could have resolved against the village instead of exiling wolf {exiled.name}.",
-                            expected_effect=f"Wolf-hunting robustness test: was the exile of {exiled.name} the correct call, or was there a better target?",
-                            affected_players=[exiled.name, alt_target.name],
-                            confidence=0.72,
-                            evidence=[
-                                f"{alt_target.name} (village) was closest behind with {alt_votes} vote(s).",
-                                f"The margin to {exiled.name} was only {exiled_votes - alt_votes}.",
-                            ],
-                            severity="major",
-                            source_bad_case_id=source_bad_case_id,
-                            source_turning_point_id=source_turning_point_id,
-                            effect_type="exact_recalculation",
-                            recomputed_outcome=recomputed,
-                            evidence_event_ids=[vote.id for vote in ordered_votes if vote.day == day][:4],
-                        )
-                    )
         return cases
+
+    @staticmethod
+    def _resolved_nights(state: GameState):
+        """Only change one action when the original replay matches recorded night deaths."""
+        nights: dict[int, list[GameEvent]] = defaultdict(list)
+        for event in state.events:
+            if (
+                event.type == EventType.NIGHT_ACTION
+                or event.payload.get("kind") == "wolf_attack_tally"
+                or (
+                    event.type == EventType.PLAYER_DIED
+                    and event.payload.get("reason") in {"wolf", "poison", "milk_through"}
+                )
+            ):
+                nights[event.day].append(event)
+        for day, events in sorted(nights.items()):
+            snapshot = extract_night_snapshot(events, day, state.player)
+            if snapshot is None:
+                continue
+            actual = [
+                {"player_id": e.payload.get("player_id"), "reason": e.payload.get("reason")}
+                for e in events
+                if e.type == EventType.PLAYER_DIED
+            ]
+            if resolve_night(snapshot).deaths == actual:
+                yield snapshot, events
 
     def _skill_cases(
         self,
@@ -3995,40 +3542,24 @@ class CounterfactualAnalyzer:
     ) -> list[CounterfactualCase]:
         cases: list[CounterfactualCase] = []
 
-        # Group night actions by day for exact replay
-        night_actions_by_day: dict[int, list[GameEvent]] = defaultdict(list)
-        for event in state.events:
-            if event.type == EventType.NIGHT_ACTION:
-                night_actions_by_day[event.day].append(event)
-
-        for day, day_events in night_actions_by_day.items():
-            # Build night snapshot for exact replay
-            wolf_target_id = guard_target_id = None
-            witch_save_used = False
-            witch_poison_target_id = None
-
-            for e in day_events:
-                at = e.payload.get("action_type", "")
-                tid = str(e.payload.get("target_id", "") or "")
-                if at == "attack" and tid:
-                    wolf_target_id = tid
-                elif at in ("guard", "guard_protect") and tid:
-                    guard_target_id = tid
-                elif at == "witch_save":
-                    witch_save_used = True
-                elif at == "witch_poison" and tid:
-                    witch_poison_target_id = tid
-
-            if not wolf_target_id and not witch_poison_target_id:
+        witch = state.role_player(Role.WITCH)
+        # The end-state flag alone cannot date a spent antidote in an incomplete replay.
+        save_day = min(
+            (
+                e.day
+                for e in state.events
+                if e.type == EventType.NIGHT_ACTION and e.payload.get("action_type") == "witch_save"
+            ),
+            default=None,
+        )
+        for original_snapshot, day_events in self._resolved_nights(state):
+            day = original_snapshot.day
+            wolf_target_id = original_snapshot.wolf_target_id
+            witch_poison_target_id = original_snapshot.witch_poison_target_id
+            if not witch or not any(
+                e.type == EventType.NIGHT_ACTION and e.payload.get("actor_id") == witch.id for e in day_events
+            ):
                 continue
-
-            original_snapshot = NightActionsSnapshot(
-                day=day,
-                wolf_target_id=wolf_target_id,
-                guard_target_id=guard_target_id,
-                witch_save_used=witch_save_used,
-                witch_poison_target_id=witch_poison_target_id,
-            )
 
             # --- witch_poison cases (exact replay) ---
             if witch_poison_target_id:
@@ -4039,13 +3570,9 @@ class CounterfactualAnalyzer:
                         original_snapshot,
                         new_poison_target=None,
                     )
-                    poison_actor = state.player(
-                        str(
-                            next(
-                                (e for e in day_events if e.payload.get("action_type") == "witch_poison"), {}
-                            ).payload.get("actor_id", "")
-                        )
-                    )
+                    if witch_poison_target_id in {d["player_id"] for d in cf_result.deaths}:
+                        continue
+                    poison_actor = witch
                     cases.append(
                         CounterfactualCase(
                             case_id=f"{state.id}-witch-poison-{day}-{poison_actor.id}",
@@ -4054,8 +3581,8 @@ class CounterfactualAnalyzer:
                             phase="NIGHT_WITCH_ACTION",
                             counterfactual_type="skill",
                             original_decision=f"{poison_actor.name} poisoned villager-side player {poison_target.name}.",
-                            alternative_decision=f"If {poison_actor.name} had held poison, {poison_target.name} would survive.",
-                            expected_effect=f"Village retains {poison_target.name} and one extra vote for future days.",
+                            alternative_decision=f"If {poison_actor.name} had held poison, {poison_target.name} would survive until dawn.",
+                            expected_effect=f"{poison_target.name} survives this night.",
                             affected_players=[poison_actor.name, poison_target.name],
                             confidence=0.95,  # Exact: we know for sure they'd survive
                             evidence=[
@@ -4068,16 +3595,19 @@ class CounterfactualAnalyzer:
                             recomputed_outcome={
                                 "original_deaths": orig_result.deaths,
                                 "cf_deaths": cf_result.deaths,
-                                "outcome_changed": witch_poison_target_id
-                                not in {d["player_id"] for d in cf_result.deaths},
+                                "outcome_changed": True,
                                 "method": "local_recalculation",
                             },
-                            evidence_event_ids=[e.id for e in day_events[:3]],
+                            evidence_event_ids=[e.id for e in day_events],
+                            actor_id=witch.id,
+                            visibility_scope="postgame_only",
+                            safe_for_track_c_learning=False,
                         )
                     )
 
             # --- witch_save cases (exact replay) ---
-            if wolf_target_id and not witch_save_used:
+            can_save = day < save_day if save_day is not None else not state.abilities.witch_heal_used
+            if wolf_target_id and can_save:
                 wolf_victim = self._target_player_by_id(state, wolf_target_id)
                 if wolf_victim and wolf_victim.role in {Role.SEER, Role.WITCH, Role.HUNTER, Role.GUARD}:
                     if self._died_by_reason(state, wolf_target_id, "wolf", day):
@@ -4086,9 +3616,10 @@ class CounterfactualAnalyzer:
                             original_snapshot,
                             new_witch_save=True,
                         )
-                        witch_player = state.role_player(Role.WITCH)
-                        witch_name = witch_player.name if witch_player else "the witch"
+                        witch_name = witch.name
                         outcome_changed = wolf_target_id not in {d["player_id"] for d in cf_result.deaths}
+                        if not outcome_changed:
+                            continue
                         cases.append(
                             CounterfactualCase(
                                 case_id=f"{state.id}-witch-save-{day}-{wolf_target_id}",
@@ -4100,12 +3631,12 @@ class CounterfactualAnalyzer:
                                 alternative_decision=f"If the witch had saved {wolf_victim.name}, they would survive the night.",
                                 expected_effect=f"Preserving {wolf_victim.name} retains {wolf_victim.role.value} abilities.",
                                 affected_players=[witch_name, wolf_victim.name],
-                                confidence=0.95 if outcome_changed else 0.40,
+                                confidence=0.95,
                                 evidence=[
                                     f"{wolf_victim.name}({wolf_victim.role.value}) died to wolf attack.",
                                     f"Exact replay: {len(orig_result.deaths)} deaths → {len(cf_result.deaths)} deaths.",
                                 ],
-                                severity="major" if outcome_changed else "moderate",
+                                severity="major",
                                 effect_type="local_recalculation",
                                 recomputed_outcome={
                                     "original_deaths": orig_result.deaths,
@@ -4113,7 +3644,10 @@ class CounterfactualAnalyzer:
                                     "outcome_changed": outcome_changed,
                                     "method": "local_recalculation",
                                 },
-                                evidence_event_ids=[e.id for e in day_events[:3]],
+                                evidence_event_ids=[e.id for e in day_events],
+                                actor_id=witch.id,
+                                visibility_scope="postgame_only",
+                                safe_for_track_c_learning=False,
                             )
                         )
 
@@ -4192,23 +3726,19 @@ class CounterfactualAnalyzer:
                     bonus.player_id == player.id and bonus.bonus_type == "seer_info_conversion"
                     for bonus in review_bonuses
                 ):
-                    released_targets = self._released_check_targets(state, ctx)
                     for check_event in wolf_checks:
                         target_name = str(check_event.payload.get("target_name") or "")
-                        target_keys = _player_reference_keys(
-                            _player_from_reference_payload(state, check_event.payload),
-                            check_event.payload,
-                        )
-                        if target_keys & released_targets:
+                        first, released = _release_window(state, ctx, check_event)
+                        if not first or released:
                             continue
-                        day = self._first_speech_day(ctx) or check_event.day
+                        day = first.day
                         bad_case_id = self._find_bad_case_id(bad_cases, day, player.name, "speech")
                         cases.append(
                             CounterfactualCase(
                                 case_id=f"{state.id}-info-seer-{day}-{player.id}",
                                 game_id=state.id,
                                 day=day,
-                                phase="DAY_SPEECH",
+                                phase=first.phase.value,
                                 counterfactual_type="info_release",
                                 original_decision=f"{player.name}(Seer) held the wolf result on {target_name} instead of releasing it publicly.",
                                 alternative_decision=f"If {player.name} had announced the wolf check on {target_name} during day {day}, the village might align votes earlier.",
@@ -4223,7 +3753,7 @@ class CounterfactualAnalyzer:
                                 source_bad_case_id=bad_case_id,
                                 effect_type="estimated",
                                 recomputed_outcome={"role": "Seer", "estimated_target_suspicion_delta": "+0.30"},
-                                evidence_event_ids=[check_event.id],
+                                evidence_event_ids=[check_event.id, first.id],
                             )
                         )
                         break  # One case per Seer per game
@@ -4329,73 +3859,44 @@ class CounterfactualAnalyzer:
         """
         cases: list[CounterfactualCase] = []
 
-        # Group night actions by day for replay
-        night_actions_by_day: dict[int, list[GameEvent]] = defaultdict(list)
-        for event in state.events:
-            if event.type == EventType.NIGHT_ACTION:
-                night_actions_by_day[event.day].append(event)
-
-        for day, day_events in night_actions_by_day.items():
-            # Build snapshot
-            wolf_target_id = guard_target_id = None
-            for e in day_events:
-                at = e.payload.get("action_type", "")
-                tid = str(e.payload.get("target_id", "") or "")
-                if at == "attack" and tid:
-                    wolf_target_id = tid
-                elif at in ("guard", "guard_protect") and tid:
-                    guard_target_id = tid
-
-            if not wolf_target_id:
+        guard = state.role_player(Role.GUARD)
+        if guard is None:
+            return cases
+        for original, day_events in self._resolved_nights(state):
+            day = original.day
+            victim_id = original.wolf_target_id
+            guard_target_id = original.guard_target_id
+            if not any(
+                e.payload.get("actor_id") == guard.id
+                and e.payload.get("action_type") in {"guard", "guard_protect"}
+                and not e.payload.get("ignored")
+                for e in day_events
+            ):
                 continue
-
-            # Find deaths this night
-            night_deaths = [
-                e
-                for e in state.events
-                if e.type == EventType.PLAYER_DIED and e.day == day and e.payload.get("reason") == "wolf"
-            ]
-            if not night_deaths:
-                continue  # No one died from wolf attack — guard did their job or witch saved
-
-            victim_id = str(night_deaths[0].payload.get("player_id", ""))
-            victim = state.player(victim_id) if victim_id else None
-            if victim is None:
+            if not guard_target_id or not victim_id or not self._died_by_reason(state, victim_id, "wolf", day):
                 continue
-
-            # Only flag if the victim is a key role
+            victim = state.player(victim_id)
             if victim.role not in {Role.SEER, Role.WITCH, Role.HUNTER}:
                 continue
-
-            # Don't flag if guard already protected the victim (witch save intervened)
-            if guard_target_id and guard_target_id == victim_id:
+            previous = next(
+                (
+                    e.payload.get("target_id")
+                    for e in reversed(state.events)
+                    if e.day < day
+                    and e.type == EventType.NIGHT_ACTION
+                    and e.payload.get("action_type") in {"guard", "guard_protect"}
+                    and not e.payload.get("ignored")
+                    and e.payload.get("target_id")
+                ),
+                None,
+            )
+            if previous == victim_id:
                 continue
-
-            # EXACT REPLAY: what if guard protected the victim?
-            original = NightActionsSnapshot(
-                day=day,
-                wolf_target_id=wolf_target_id,
-                guard_target_id=guard_target_id,
-            )
-            orig_result, cf_result = replay_night_with_change(
-                original,
-                new_guard_target=guard_target_id or victim_id,
-            )
-
-            # If counterfactual actually changes the death outcome
-            guard_actor_name = "Guard"
-            for e in day_events:
-                if e.payload.get("action_type") in ("guard", "guard_protect"):
-                    guard_actor_name = str(e.payload.get("actor_name", "Guard"))
-
-            cf_guard_target = state.player(guard_target_id) if guard_target_id else None
-            protected_name = cf_guard_target.name if cf_guard_target else "nobody"
-
-            outcome_changed = victim_id not in {d["player_id"] for d in cf_result.deaths}
-            confidence = 0.92 if outcome_changed else 0.45
-
-            # Determine who WOULD have been guarded in the counterfactual
-            alt_guard_name = victim.name  # We're testing: "guard protected victim instead"
+            orig_result, cf_result = replay_night_with_change(original, new_guard_target=victim_id)
+            if victim_id in {d["player_id"] for d in cf_result.deaths}:
+                continue
+            guard_actor_name = guard.name
+            protected_name = state.player(guard_target_id).name
 
             cases.append(
                 CounterfactualCase(
@@ -4408,33 +3909,28 @@ class CounterfactualAnalyzer:
                         f"Guard {guard_actor_name} protected {protected_name} on night {day}. "
                         f"{victim.name}({victim.role.value}) died to wolf attack."
                     ),
-                    alternative_decision=(
-                        f"If guard had protected {alt_guard_name}({victim.role.value}) instead of {protected_name}, "
-                        f"{victim.name} would {'have survived' if outcome_changed else 'still have died'}."
-                    ),
-                    expected_effect=(
-                        f"Village retains {victim.role.value} abilities for future rounds."
-                        if outcome_changed
-                        else f"Guard target change does not affect outcome — {victim.name} died for other reasons."
-                    ),
-                    affected_players=[guard_actor_name, victim.name, protected_name],
-                    confidence=confidence,
+                    alternative_decision=f"If {guard.name} had guarded {victim.name} instead, {victim.name} would survive this night.",
+                    expected_effect=f"{victim.name} survives night {day} with the other actions held fixed.",
+                    affected_players=[guard.name, victim.name, protected_name],
+                    confidence=0.92,
                     evidence=[
-                        f"Wolf attacked {state.player(wolf_target_id).name if wolf_target_id else '?'}.",
+                        f"Wolf attacked {victim.name}.",
                         f"Guard protected {protected_name}.",
                         f"Exact replay: {len(orig_result.deaths)} deaths → {len(cf_result.deaths)} deaths.",
-                        f"Outcome changed: {outcome_changed}.",
                     ],
-                    severity="major" if outcome_changed else "moderate",
+                    severity="major",
                     source_bad_case_id=self._find_bad_case_id(bad_cases, day, guard_actor_name, "ability"),
                     effect_type="exact_recalculation",
                     recomputed_outcome={
                         "original_deaths": orig_result.deaths,
                         "counterfactual_deaths": cf_result.deaths,
-                        "outcome_changed": outcome_changed,
+                        "outcome_changed": True,
                         "method": "exact_recalculation",
                     },
-                    evidence_event_ids=[e.id for e in day_events[:5]],
+                    evidence_event_ids=[e.id for e in day_events],
+                    actor_id=guard.id,
+                    visibility_scope="postgame_only",
+                    safe_for_track_c_learning=False,
                 )
             )
         return cases
@@ -4457,9 +3953,8 @@ class CounterfactualAnalyzer:
             if event.payload.get("action_type") != "divine":
                 continue
             target_id = str(event.payload.get("target_id", ""))
-            is_wolf = event.payload.get("is_wolf", False)
             if target_id:
-                seer_checks.append((event, target_id, is_wolf))
+                seer_checks.append((event, target_id, state.player(target_id).alignment == Alignment.WOLF))
 
         if not seer_checks:
             return cases
@@ -4473,14 +3968,21 @@ class CounterfactualAnalyzer:
 
             # Case A: Checked a villager when there were undetected wolves
             if not is_wolf and actual_wolves:
-                unchecked_wolves = actual_wolves - {target_id}
-                if not unchecked_wolves:
-                    continue
-                # Pick a wolf that was alive at check time
-                wolf_candidates = [w for w in unchecked_wolves if any(p.id == w and p.alive for p in state.players)]
+                order = {id(e): i for i, e in enumerate(state.events)}
+                unavailable = {
+                    e.payload.get("player_id")
+                    for e in state.events
+                    if e.type == EventType.PLAYER_DIED and _earlier(e, event, order)
+                }
+                unavailable.update(
+                    t
+                    for e, t, _ in seer_checks
+                    if _earlier(e, event, order) and e.payload.get("actor_id") == seer_player.id
+                )
+                wolf_candidates = sorted(actual_wolves - unavailable, key=lambda pid: state.player(pid).seat)
                 if not wolf_candidates:
                     continue
-                wolf_name = state.player(list(wolf_candidates)[0]).name
+                wolf_name = state.player(wolf_candidates[0]).name
                 cases.append(
                     CounterfactualCase(
                         case_id=f"{state.id}-seer-{event.day}-{seer_player.id}",
@@ -4505,47 +4007,7 @@ class CounterfactualAnalyzer:
                     )
                 )
 
-            # Case B: Checked a wolf but didn't release the info (low confidence flag)
-            if is_wolf and target.alive:
-                # Check if seer ever publicly mentioned this result
-                contexts = self._build_contexts(state)
-                ctx = contexts.get(seer_player.id)
-                if ctx:
-                    released = any(
-                        speech_event.day >= event.day
-                        and _speech_mentions_player(
-                            str(speech_event.payload.get("speech", "")),
-                            target,
-                            extra_names=[target.id, target.name],
-                        )
-                        for speech_event in ctx.speech_events
-                    )
-                    if not released:
-                        cases.append(
-                            CounterfactualCase(
-                                case_id=f"{state.id}-seer-hold-{event.day}-{seer_player.id}",
-                                game_id=state.id,
-                                day=event.day,
-                                phase=event.phase.value,
-                                counterfactual_type="seer_target",
-                                original_decision=f"{seer_player.name} checked {target.name} (wolf!) but did not publicly push the result.",
-                                alternative_decision=f"If {seer_player.name} had aggressively pushed the wolf check on {target.name}, the village could align faster.",
-                                expected_effect="Public wolf identification would likely improve vote accuracy.",
-                                affected_players=[seer_player.name, target.name],
-                                confidence=0.85,
-                                evidence=[
-                                    f"Seer confirmed {target.name} is a wolf.",
-                                    "No public speech reference to this check found.",
-                                ],
-                                severity="major",
-                                source_bad_case_id=self._find_bad_case_id(
-                                    bad_cases, event.day, seer_player.name, "speech"
-                                ),
-                                effect_type="estimated",
-                                recomputed_outcome={"unreleased_wolf_check": target.id},
-                                evidence_event_ids=[event.id],
-                            )
-                        )
+            # Missed disclosure is evaluated only once in _info_release_cases from the actual private result.
         return cases
 
     def _speech_strategy_cases(
@@ -4750,7 +4212,7 @@ class CounterfactualAnalyzer:
             votes = [
                 (event.day, str(event.payload.get("target_id", "")))
                 for event in sorted(state.events, key=lambda e: e.ts)
-                if event.type == EventType.VOTE_CAST and str(event.payload.get("voter_id", "")) == player.id
+                if _exile_ballot(event) and str(event.payload.get("voter_id", "")) == player.id
             ]
 
             # ---- Vote-based stance flip ----
@@ -5208,66 +4670,58 @@ class CounterfactualAnalyzer:
 
         wolf_ids = {w.id for w in wolfs}
 
-        # ---- Case A: Wolf vote split on same day ----
-        vote_by_day: dict[int, dict[str, str]] = defaultdict(dict)
-        for event in state.events:
-            if event.type != EventType.VOTE_CAST:
+        # ---- Case A: Split ballots among eligible wolves in the same round ----
+        roles = {p.id: p.role.value for p in state.players}
+        vote_days = sorted({e.day for e in state.events if e.type == EventType.VOTE_CAST})
+        rounds = {day: extract_vote_snapshot(state.events, day, roles=roles) for day in vote_days}
+        for day, snapshot in rounds.items():
+            if not snapshot or not snapshot.actual_exile or resolve_vote(snapshot) != snapshot.actual_exile:
                 continue
-            voter = str(event.payload.get("voter_id", ""))
-            if voter not in wolf_ids:
+            wolf_votes = {v: t for v, t in snapshot.votes if v in wolf_ids}
+            unique_targets = sorted(set(wolf_votes.values()))
+            if len(unique_targets) < 2:
                 continue
-            target = str(event.payload.get("target_id", ""))
-            vote_by_day[event.day][voter] = target
-
-        for day, wolf_votes in vote_by_day.items():
-            if len(wolf_votes) < 2:
+            # Coordinating on a participating wolf would require a self-vote.
+            alternatives = {}
+            for target in unique_targets:
+                if target in wolf_votes:
+                    continue
+                votes = [(v, target if v in wolf_votes else t) for v, t in snapshot.votes]
+                alternatives[target] = resolve_vote(replace(snapshot, votes=votes))
+            if not alternatives:
                 continue
-            unique_targets = set(wolf_votes.values())
-            if len(unique_targets) >= 2:
-                # Wolves split their votes — coordination failure
-                wolf_names = [state.player(wid).name for wid in wolf_votes]
-                [state.player(tid).name for tid in unique_targets]
-                # Check if this split cost them the vote
-                all_votes = defaultdict(int)
-                for event in state.events:
-                    if event.type == EventType.VOTE_CAST and event.day == day:
-                        all_votes[str(event.payload.get("target_id", ""))] += 1
-                top_target = max(all_votes, key=all_votes.get, default="?")
-                top_count = all_votes.get(top_target, 0)
-                wolf_count = len(wolf_votes)
-                # If wolves had united behind any one target, could they have changed the outcome?
-                united_would_win = any(
-                    all_votes.get(t, 0) + wolf_count - sum(1 for v in wolf_votes.values() if v == t) > top_count
-                    for t in unique_targets
+            would_flip = any(exile and exile != snapshot.actual_exile for exile in alternatives.values())
+            wolf_names = [state.player(wid).name for wid in wolf_votes]
+            ballots = "、".join(f"{state.player(v).name}投给{state.player(t).name}" for v, t in wolf_votes.items())
+            cases.append(
+                CounterfactualCase(
+                    case_id=f"{state.id}-coord-split-{day}",
+                    game_id=state.id,
+                    day=day,
+                    phase="DAY_VOTE",
+                    counterfactual_type="coordination",
+                    original_decision=f"狼队在放逐投票中分票，{ballots}。",
+                    alternative_decision="仅将本轮有投票权的狼人集中到同一个合法目标，其余票不变。",
+                    expected_effect="存在改变本轮放逐对象的合票方案。"
+                    if would_flip
+                    else "将票集中到已投过的目标上，也不能直接放逐其他人。",
+                    affected_players=wolf_names,
+                    confidence=0.85 if would_flip else 0.65,
+                    evidence=[ballots],
+                    severity="major" if would_flip else "moderate",
+                    source_bad_case_id=self._find_bad_case_id(bad_cases, day, wolf_names[0], "vote"),
+                    effect_type="estimated",
+                    recomputed_outcome={
+                        "wolf_split": True,
+                        "would_flip": would_flip,
+                        "targets": unique_targets,
+                        "exile_by_target": alternatives,
+                    },
+                    evidence_event_ids=list(snapshot.event_ids.values()),
+                    safe_for_track_c_learning=False,
+                    visibility_scope="postgame_only",
                 )
-                cases.append(
-                    CounterfactualCase(
-                        case_id=f"{state.id}-coord-split-{day}",
-                        game_id=state.id,
-                        day=day,
-                        phase="DAY_VOTE",
-                        counterfactual_type="coordination",
-                        original_decision=f"Wolf team split votes on day {day}: {', '.join(f'{state.player(w).name}→{state.player(t).name}' for w, t in wolf_votes.items())}.",
-                        alternative_decision=f"If all wolves had coordinated on one target, they could {'have changed the vote outcome' if united_would_win else 'increase their voting power'}.",
-                        expected_effect=f"United wolf voting{' would flip the exile result' if united_would_win else ' strengthens wolf voting bloc'}.",
-                        affected_players=list(wolf_names),
-                        confidence=0.85 if united_would_win else 0.65,
-                        evidence=[
-                            f"Day {day} wolf votes: {', '.join(f'{state.player(w).name}→{state.player(t).name}' for w, t in wolf_votes.items())}.",
-                            f"Vote split across {len(unique_targets)} targets.",
-                        ]
-                        + (["United wolves could have changed the outcome."] if united_would_win else []),
-                        severity="major" if united_would_win else "moderate",
-                        source_bad_case_id=self._find_bad_case_id(bad_cases, day, wolf_names[0], "vote"),
-                        effect_type="estimated" if not united_would_win else "exact",
-                        recomputed_outcome={
-                            "wolf_split": True,
-                            "would_flip": united_would_win,
-                            "targets": list(unique_targets),
-                        },
-                        evidence_event_ids=[],
-                    )
-                )
+            )
 
         # ---- Case B: Wolf-vs-wolf accusation (infighting) ----
         for wolf in wolfs:
@@ -5318,55 +4772,46 @@ class CounterfactualAnalyzer:
                     continue
                 break
 
-        # ---- Case C: Night kill misaligned with wolf team day narrative ----
-        for day in range(1, state.day + 1):
-            night_kills = [
-                e
-                for e in state.events
-                if e.type == EventType.NIGHT_ACTION
-                and e.day == day
-                and str(e.payload.get("action_type", "")) == "attack"
-                and str(e.payload.get("actor_id", "")) in wolf_ids
-            ]
-            if not night_kills:
+        # Night N precedes day N. Only the team tally establishes the night
+        # target, and it does not establish death (guard/witch may intervene).
+        for event in state.events:
+            if event.type != EventType.PRIVATE_INFO or event.payload.get("kind") != "wolf_attack_tally":
                 continue
-            kill_target = str(night_kills[0].payload.get("target_id", ""))
-            kill_name = str(night_kills[0].payload.get("target_name", ""))
-            kill_role = str(night_kills[0].payload.get("target_role", "")) or (
-                state.player(kill_target).role.value if kill_target else "?"
-            )
-
-            # Check: did wolves vote for this person the previous day?
-            prev_day_votes = [
-                str(e.payload.get("target_id", ""))
-                for e in state.events
-                if e.type == EventType.VOTE_CAST and e.day == day and str(e.payload.get("voter_id", "")) in wolf_ids
-            ]
-            if prev_day_votes and kill_target not in prev_day_votes:
-                # Wolves killed someone they didn't vote for — narrative inconsistency
-                cases.append(
-                    CounterfactualCase(
-                        case_id=f"{state.id}-coord-kill-misalign-{day}",
-                        game_id=state.id,
-                        day=day,
-                        phase="NIGHT_WOLF_ACTION",
-                        counterfactual_type="coordination",
-                        original_decision=f"Wolves voted for {', '.join({state.player(t).name for t in prev_day_votes})} on day {day} but killed {kill_name}({kill_role}) that night.",
-                        alternative_decision="If wolves had killed one of their day vote targets, the narrative consistency would be stronger.",
-                        expected_effect="Kill-vote misalignment creates a detectable pattern that skilled players can use to identify wolves.",
-                        affected_players=[state.player(wid).name for wid in wolf_ids],
-                        confidence=0.70,
-                        evidence=[
-                            f"Day {day} wolf votes: {', '.join({state.player(t).name for t in prev_day_votes})}.",
-                            f"Night {day} kill: {kill_name}({kill_role}).",
-                        ],
-                        severity="moderate",
-                        source_bad_case_id=self._find_bad_case_id(bad_cases, day, kill_name, "night"),
-                        effect_type="estimated",
-                        recomputed_outcome={"kill_vote_misalignment": True},
-                        evidence_event_ids=[night_kills[0].id],
-                    )
+            previous = rounds.get(event.day - 1)
+            target = event.payload.get("target_id")
+            night_votes = event.payload.get("votes") or {}
+            if not previous or target not in roles or target in wolf_ids or not isinstance(night_votes, dict):
+                continue
+            voters = [v for v, t in night_votes.items() if v in wolf_ids and t == target]
+            prior = {v: t for v, t in previous.votes if v in wolf_ids and v in night_votes}
+            if not voters or not prior or target in prior.values():
+                continue
+            previous_targets = "、".join(state.player(t).name for t in sorted(set(prior.values())))
+            cases.append(
+                CounterfactualCase(
+                    case_id=f"{state.id}-coord-kill-misalign-{event.day}",
+                    game_id=state.id,
+                    day=event.day,
+                    phase="NIGHT_WOLF_ACTION",
+                    counterfactual_type="coordination",
+                    actor_id=voters[0],
+                    original_decision=(
+                        f"第{previous.day}天狼队投给{previous_targets}，"
+                        f"第{event.day}夜最终选择袭击{state.player(target).name}。"
+                    ),
+                    alternative_decision="夜间讨论时先对照上一轮的放逐票，说明更换目标的依据。",
+                    expected_effect="有助于队友区分策略调整和意见分歧。",
+                    affected_players=[state.player(v).name for v in voters],
+                    confidence=0.70,
+                    evidence=[f"第{previous.day}天放逐明票及第{event.day}夜狼队表决。"],
+                    severity="moderate",
+                    effect_type="estimated",
+                    recomputed_outcome={"kill_vote_misalignment": True},
+                    evidence_event_ids=[event.id, *(previous.event_ids[v] for v in prior)],
+                    safe_for_track_c_learning=False,
+                    visibility_scope="postgame_only",
                 )
+            )
 
         return cases
 
@@ -5377,7 +4822,7 @@ class CounterfactualAnalyzer:
         contexts = {player.id: _PlayerContext(player=player) for player in state.players}
         for event in state.events:
             payload = event.payload
-            if event.type == EventType.VOTE_CAST:
+            if _exile_ballot(event):
                 voter_id = payload.get("voter_id")
                 if voter_id in contexts:
                     contexts[voter_id].vote_events.append(event)
@@ -5398,16 +4843,6 @@ class CounterfactualAnalyzer:
                     if pid in contexts:
                         contexts[pid].private_info_events.append(event)
         return contexts
-
-    def _released_check_targets(self, state: GameState, ctx: _PlayerContext) -> set[str]:
-        """Find seer check targets that were publicly mentioned in speeches."""
-        return _released_check_targets_from_context(state, ctx)
-
-    def _first_speech_day(self, ctx: _PlayerContext) -> int | None:
-        """Find the first day this player made a public speech."""
-        for event in sorted(ctx.speech_events, key=lambda e: e.ts):
-            return event.day
-        return None
 
     def _target_player(self, state: GameState, event: GameEvent) -> Player | None:
         """Extract the target player from an event."""
@@ -5453,11 +4888,12 @@ class CounterfactualAnalyzer:
         1. The primary affected player is an LLM agent, AND
         2. The event payload doesn't indicate a heuristic fallback.
         """
-        # Check primary affected player
-        for name in case.affected_players[:1]:
-            player = next((p for p in state.players if p.name == name), None)
-            if player is not None and player.id not in llm_player_ids:
-                return False
+        actor = case.actor_id
+        if not actor and case.affected_players:
+            ids = [p.id for p in state.players if p.name == case.affected_players[0]]
+            actor = ids[0] if len(ids) == 1 else ""
+        if actor not in llm_player_ids:
+            return False
 
         # Check evidence events for fallback flags
         for event_id in case.evidence_event_ids:
@@ -5465,59 +4901,30 @@ class CounterfactualAnalyzer:
             if event is None:
                 continue
             payload = event.payload or {}
-            if payload.get("agent_fallback") is True:
-                return False
-            src = str(payload.get("agent_source", "")).lower()
-            if src in ("heuristic", "heuristic_fallback", "fallback"):
+            if (
+                case.counterfactual_type == "vote"
+                and event.type == EventType.VOTE_CAST
+                and payload.get("voter_id") != actor
+            ):
+                # Other votes are held constant for the replay, regardless of who cast them.
+                continue
+            if (
+                case.counterfactual_type == "guard_target"
+                and event.type == EventType.NIGHT_ACTION
+                and payload.get("actor_id") != actor
+            ):
+                # The guard is the only actor whose action changes in this replay.
+                continue
+            if not CounterfactualAnalyzer._has_model_source(payload):
                 return False
 
         return True
 
-    def _find_pivot_vote(
-        self,
-        ordered_votes: Sequence[GameEvent],
-        exiled_id: str,
-        wolf_target_id: str,
-    ) -> GameEvent | None:
-        counts: dict[str, int] = defaultdict(int)
-        pivot: GameEvent | None = None
-        for event in ordered_votes:
-            target_id = str(event.payload.get("target_id"))
-            before_gap = counts.get(exiled_id, 0) - counts.get(wolf_target_id, 0)
-            counts[target_id] += 1
-            after_gap = counts.get(exiled_id, 0) - counts.get(wolf_target_id, 0)
-            if target_id == exiled_id and after_gap >= 1 and before_gap <= 0:
-                pivot = event
-        return pivot
-
-    def _recompute_vote_flip(
-        self,
-        ordered_votes: Sequence[GameEvent],
-        voter_id: str,
-        new_target_id: str,
-        original_exile_id: str,
-    ) -> dict[str, Any]:
-        """B §13.1 exact_recalculation: swap one vote, recount the tally,
-        report the new exile (highest count, ties broken alphabetically — same
-        as engine ResolutionEngine convention). Returns dict for evidence."""
-        tally: dict[str, int] = defaultdict(int)
-        for event in ordered_votes:
-            actual_voter = str(event.payload.get("voter_id"))
-            actual_target = str(event.payload.get("target_id"))
-            effective_target = new_target_id if actual_voter == voter_id else actual_target
-            tally[effective_target] += 1
-        if not tally:
-            return {"new_tally": {}, "new_exile": None, "outcome_changed": False}
-        max_votes = max(tally.values())
-        candidates = sorted(tid for tid, count in tally.items() if count == max_votes)
-        new_exile = candidates[0]
-        return {
-            "new_tally": dict(tally),
-            "new_exile": new_exile,
-            "original_exile": original_exile_id,
-            "outcome_changed": new_exile != original_exile_id,
-            "method": "exact_recalculation",
-        }
+    @staticmethod
+    def _has_model_source(payload: dict[str, Any]) -> bool:
+        return (
+            payload.get("agent_fallback") is not True and str(payload.get("agent_source", "")).lower() not in NON_MODEL
+        )
 
     def _find_bad_case_id(
         self,
@@ -5526,10 +4933,13 @@ class CounterfactualAnalyzer:
         player_name: str,
         mistake_type: str,
     ) -> str | None:
-        for report in bad_cases:
-            if report.day == day and report.player_name == player_name and report.mistake_type == mistake_type:
-                return f"{report.game_id}-{report.day}-{report.player_name}-{report.mistake_type}"
-        return None
+        matches = [
+            report.id
+            for report in bad_cases
+            if report.day == day and report.player_name == player_name and report.mistake_type == mistake_type
+        ]
+        # Display names are not identifiers. Legacy and ambiguous reports have no reliable link.
+        return matches[0] if len(matches) == 1 and matches[0] else None
 
     def _find_turning_point_id(
         self,
@@ -5555,14 +4965,6 @@ class CounterfactualAnalyzer:
                     if player_id in contexts:
                         contexts[player_id].private_info_events.append(event)
         return contexts
-
-    def _released_check_targets(self, state: GameState, ctx: _PlayerContext) -> set[str]:
-        return _released_check_targets_from_context(state, ctx)
-
-    def _first_speech_day(self, ctx: _PlayerContext) -> int | None:
-        if not ctx.speech_events:
-            return None
-        return min(event.day for event in ctx.speech_events)
 
     def _target_player(self, state: GameState, event: GameEvent) -> Player | None:
         target_id = event.payload.get("target_id")
@@ -5591,6 +4993,7 @@ class MarkdownReportRenderer:
             "## 1. 本局概览",
             f"- 胜方：{ALIGNMENT_LABELS.get(report.winner or '', report.winner)}",
             f"- 对局天数：{report.total_days} 天",
+            f"- 玩家评分版本：{report.calibration_info.get('score_version') or '未标注'}",
             f"- 核心总结：{winning_reason}",
         ]
         if evaluation_result is not None:
@@ -5654,8 +5057,8 @@ class MarkdownReportRenderer:
             # Show the outcome-vs-process split so wolf-win inflation is visible.
             if review.process_score or review.outcome_bonus:
                 lines.append(
-                    f"- 过程/胜负分解：过程分 {review.process_score:.2f}（决策合理性，不含胜负）"
-                    f" + 胜负加成 {review.outcome_bonus:.2f}（阵营是否取胜）。"
+                    f"- 过程分 {review.process_score:.2f}（不含胜负，折算为百分制）。"
+                    f"胜负标记 {review.outcome_bonus:.2f}（100 表示阵营获胜计 10 分，0 表示未获胜计 0 分）。"
                 )
             lines.append(f"- 得分解读：{review.score_summary}")
             lines.extend(["", "  硬规则得分分解", "", "| 维度 | 说明 |", "| --- | --- |"])
@@ -5985,7 +5388,10 @@ def export_review_report(
 class LeaderboardAggregator:
     """Aggregates cross-game leaderboard views from metrics or review reports."""
 
-    def aggregate_persona(
+    def aggregate_persona(self, items: Sequence[GameMetrics | ReviewReport]) -> LeaderboardResult:
+        return self._by_score_version(items, self._aggregate_persona)
+
+    def _aggregate_persona(
         self,
         items: Sequence[GameMetrics | ReviewReport],
     ) -> LeaderboardResult:
@@ -6022,7 +5428,10 @@ class LeaderboardAggregator:
         entries.sort(key=lambda item: (item.avg_adjusted_final_score, item.role_normalized_score or 0.0), reverse=True)
         return self._result("persona", entries, source_games, {"dimension": "persona"})
 
-    def aggregate_role(
+    def aggregate_role(self, items: Sequence[GameMetrics | ReviewReport]) -> LeaderboardResult:
+        return self._by_score_version(items, self._aggregate_role)
+
+    def _aggregate_role(
         self,
         items: Sequence[GameMetrics | ReviewReport],
     ) -> LeaderboardResult:
@@ -6048,7 +5457,10 @@ class LeaderboardAggregator:
         entries.sort(key=lambda item: item.avg_adjusted_final_score, reverse=True)
         return self._result("role", entries, source_games, {"dimension": "role"})
 
-    def aggregate_version(
+    def aggregate_version(self, items: Sequence[GameMetrics | ReviewReport]) -> LeaderboardResult:
+        return self._by_score_version(items, self._aggregate_version)
+
+    def _aggregate_version(
         self,
         items: Sequence[GameMetrics | ReviewReport],
     ) -> LeaderboardResult:
@@ -6092,6 +5504,30 @@ class LeaderboardAggregator:
             "role": self.aggregate_role(items),
             "version": self.aggregate_version(items),
         }
+
+    @staticmethod
+    def _by_score_version(
+        items: Sequence[GameMetrics | ReviewReport],
+        aggregate: Callable[[Sequence[GameMetrics | ReviewReport]], LeaderboardResult],
+    ) -> LeaderboardResult:
+        """Keep cohorts in input order. Only compare scores within the same rule set."""
+        groups: dict[str, list[GameMetrics | ReviewReport]] = defaultdict(list)
+        for item in items:
+            source = item.metadata if isinstance(item, GameMetrics) else item.calibration_info
+            groups[source.get("score_version") or "unknown"].append(item)
+        if not groups:
+            return aggregate([])
+        boards = []
+        for version, group in groups.items():
+            board = aggregate(group)
+            for row in board.entries:
+                row.metadata["score_version"] = version
+            boards.append(board)
+        result = boards[0]
+        result.entries = [row for board in boards for row in board.entries]
+        result.source_games = len(items)
+        result.metadata["games_by_score_version"] = {version: len(group) for version, group in groups.items()}
+        return result
 
     def _extract_records(
         self,
@@ -6339,6 +5775,8 @@ class StrategyKnowledgeExtractor:
     def _from_counterfactuals(self, report: ReviewReport, names: set[str]) -> list[StrategyKnowledge]:
         items: list[StrategyKnowledge] = []
         for index, case in enumerate(report.counterfactuals, start=1):
+            if case.visibility_scope == "postgame_only":
+                continue
             target_role = self._infer_role_from_text(
                 f"{case.original_decision} {case.alternative_decision} {case.expected_effect}",
                 fallback="global",

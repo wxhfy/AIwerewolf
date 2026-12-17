@@ -5,7 +5,8 @@ from __future__ import annotations
 from sqlalchemy.orm import Session
 
 from backend.db.models import StrategyKnowledgeDoc
-from backend.domains.werewolf.lessons import advice_for
+from backend.domains.werewolf.lessons import AUDIT_ONLY
+from backend.domains.werewolf.lessons import allowed_advice
 from backend.infrastructure.persistence.knowledge import eligible_learning_sources
 
 
@@ -38,7 +39,8 @@ def snapshot_advice(db: Session, match_id: str, roles: list[str], player_count: 
         if match_id in ids or len(ids) < 2 or not ids.issubset(approved):
             continue
         if (
-            doc.human_verdict in {"rejected", "revised"}
+            AUDIT_ONLY in (doc.tags or [])
+            or doc.human_verdict in {"rejected", "revised"}
             or doc.contradiction_count
             or doc.allowed_roles
             or doc.required_public_facts
@@ -51,12 +53,7 @@ def snapshot_advice(db: Session, match_id: str, roles: list[str], player_count: 
         ):
             continue
         # Reconstruct from a closed vocabulary. No source identifiers, free text or role rosters cross the boundary.
-        allowed = {
-            advice_for(doc.phase, doc.role, action)
-            for action in ("vote", "talk", "attack", "guard", "divine", "witch_save", "witch_poison", "shoot")
-        }
-        allowed.update(advice_for(doc.phase, doc.role, "talk", dialogue_mode=mode) for mode in ("challenge", "reply"))
-        if not doc.recommended_action or doc.recommended_action not in allowed:
+        if not allowed_advice(doc.phase, doc.role, doc.recommended_action):
             continue
         tips = result.setdefault(doc.role, {}).setdefault(doc.phase, [])
         if len(tips) < 2 and doc.recommended_action not in tips:

@@ -33,9 +33,12 @@ try {
     await page.getByRole("button", { name: "确认入座" }).click();
     assert.match(await page.locator("#streak").innerText(), /连中 1 盏/);
     await page.getByRole("button", { name: "取消等待" }).click();
-    await page.getByRole("button", { name: "确认入座" }).waitFor();
+    await page.waitForFunction(() => document.activeElement?.textContent.trim() === "确认入座", null, { timeout: 3000 });
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "旁观", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.activeElement?.textContent.trim() === "旁观", null, { timeout: 3000 });
+    await page.keyboard.press("Enter");
     await waiting;
     await page.clock.fastForward(180000);
     assert.equal(

@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" id="overview" viewBox="0 0 1160 554" role="group" aria-labelledby="map-title map-desc">
+  <title id="map-title">月隐村系统架构</title>
+  <desc id="map-desc">单机桌完全在浏览器运行。自托管快速桌用 Python 重演操作。模型房由对局进程调用智能体，规则引擎裁决。服务器把状态写入 PostgreSQL，复盘通过审核后才能供后续对局参考。</desc>
+  <defs>
+    <marker id="point" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto-start-reverse">
+      <path d="M0 0 6 3 0 6Z" fill="#315953"/>
+    </marker>
+    <marker id="advice" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">
+      <path d="M0 0 6 3 0 6Z" fill="#9b402a"/>
+    </marker>
+    <style>
+      #overview text{font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;fill:#163936;text-anchor:middle;font-size:17px}
+      #overview .mode{font-size:18px;font-weight:700;letter-spacing:1px;text-anchor:start}
+      #overview .tag{fill:#913824;text-anchor:end;font-size:16px}
+      #overview .box{fill:#fffef8;stroke:#819990;stroke-width:1.3}
+      #overview .head{font-weight:650;font-size:20px}
+      #overview .sub{font-size:16px;fill:#435e56}
+      #overview .store{fill:#173f3a;stroke:#173f3a}
+      #overview .white{fill:#fffbee}
+      #overview .gold{fill:#f7daa0}
+      #overview .wire{stroke:#315953;stroke-width:1.8;fill:none;marker-end:url(#point)}
+      #overview .both{marker-start:url(#point)}
+      #overview .return{stroke:#9b402a;stroke-dasharray:6 5;marker-end:url(#advice)}
+      #overview .edge{font-size:15px}
+      #overview a{text-decoration:none;cursor:pointer}
+      #overview a:hover rect,#overview a:focus rect{stroke:#b74928;stroke-width:3}
+    </style>
+  </defs>
+  <rect width="1160" height="554" fill="#faf8f0"/>
+  <rect width="1160" height="128" fill="#e5ede6"/>
+  <text class="mode" x="22" y="29">01　浏览器单机桌 · GitHub Pages</text>
+  <text class="tag" x="1138" y="29">本机推演与存档，离线资源由 Service Worker 缓存</text>
+  <a href="#pages">
+    <rect class="box" x="22" y="45" width="214" height="66" rx="5"/>
+    <text class="head" x="129" y="72">静态牌桌</text><text class="sub" x="129" y="96">玩家入座或旁观</text>
+    <path class="wire" d="M236 78H309"/><text class="edge" x="273" y="69">操作</text>
+    <rect class="box" x="312" y="45" width="214" height="66" rx="5"/>
+    <text class="head" x="419" y="72">Web Worker</text><text class="sub" x="419" y="96">JavaScript 重演规则</text>
+    <path class="wire" d="M526 78H607"/><text class="edge" x="566" y="69">结果</text>
+    <rect class="box" x="610" y="45" width="224" height="66" rx="5"/>
+    <text class="head" x="722" y="72">存档校验</text><text class="sub" x="722" y="96">历史事件与版本比对</text>
+    <path class="wire" d="M834 78H921"/><text class="edge" x="878" y="69">事务</text>
+    <rect class="store" x="924" y="45" width="214" height="66" rx="5"/>
+    <text class="head white" x="1031" y="72">IndexedDB</text><text class="sub gold" x="1031" y="96">当前浏览器 · 最近 20 局</text>
+  </a>
+  <text class="mode" x="22" y="161">02　自托管 · 快速桌与模型房</text>
+  <path class="wire both" d="M419 185V157H1031V182"/>
+  <rect x="570" y="142" width="310" height="30" fill="#faf8f0"/>
+  <text class="sub" x="725" y="162">模型房写入任务，直播读取已提交快照</text>
+  <a href="#table">
+    <rect class="box" x="22" y="185" width="214" height="72" rx="5"/>
+    <text class="head" x="129" y="214">Next.js 客户端</text><text class="sub" x="129" y="239">操作与直播续读</text>
+    <path class="wire" d="M236 211H309M312 237H239"/>
+    <text class="edge" x="274" y="205">REST</text><text class="edge" x="274" y="231">SSE</text>
+    <rect class="box" x="312" y="185" width="214" height="72" rx="5"/>
+    <text class="head" x="419" y="214">FastAPI</text><text class="sub" x="419" y="239">身份、归属与命令校验</text>
+    <path class="wire" d="M526 221H607"/><text class="edge" x="568" y="212">快速桌</text>
+    <rect class="box" x="610" y="185" width="224" height="72" rx="5"/>
+    <text class="head" x="722" y="214">QuickTable</text><text class="sub" x="722" y="239">Python 重演到下一步</text>
+    <path class="wire both" d="M835 221H921"/><text class="edge" x="878" y="212">按版本写</text>
+  </a>
+  <a href="#recovery">
+    <rect class="store" x="924" y="185" width="214" height="296" rx="5"/>
+    <text class="head white" x="1031" y="216">PostgreSQL</text>
+    <text class="sub gold" x="1031" y="241">快速桌动作与当前视角</text>
+    <path d="M942 267H1120M942 386H1120" stroke="#73928b"/>
+    <text class="white" x="1031" y="300">对局任务与租约</text>
+    <text class="white" x="1031" y="329">决策、事件、快照</text>
+    <text class="white" x="1031" y="358">恢复检查点</text>
+    <text class="sub gold" x="1031" y="427">胜负与分析任务</text>
+    <text class="sub gold" x="1031" y="455">报告、建议与发件箱</text>
+  </a>
+  <a href="#model">
+    <rect class="box" x="22" y="292" width="214" height="74" rx="5"/>
+    <text class="head" x="129" y="322">模型服务</text><text class="sub" x="129" y="347">返回发言或动作提议</text>
+    <path class="wire both" d="M237 329H309"/><text class="edge" x="273" y="320">推理</text>
+    <rect class="box" x="312" y="292" width="214" height="74" rx="5"/>
+    <text class="head" x="419" y="322">Agent Harness</text><text class="sub" x="419" y="347">分席视角、记忆与技能</text>
+    <path class="wire both" d="M527 329H607"/><text class="edge" x="568" y="320">决策</text>
+    <rect class="box" x="610" y="292" width="224" height="74" rx="5"/>
+    <text class="head" x="722" y="322">Match Worker</text><text class="sub" x="722" y="347">规则引擎裁决与推进</text>
+    <path class="wire both" d="M835 329H921"/><text class="edge" x="878" y="320">领任务</text><text class="edge" x="878" y="351">写进度</text>
+  </a>
+  <a href="#debate">
+    <rect fill="#f7eee0" stroke="#9b402a" stroke-dasharray="5 3" x="22" y="407" width="214" height="74" rx="5"/>
+    <text class="head" x="129" y="437">实例 · 5 号改票 ↘</text><text class="sub" x="129" y="462">表态、改口、最终票型</text>
+  </a>
+  <a href="#analysis">
+    <path class="wire" d="M609 444H529"/><text class="edge" x="568" y="435">审核</text>
+    <rect class="box" x="312" y="407" width="214" height="74" rx="5"/>
+    <text class="head" x="419" y="437">Track C · 跨局经验</text><text class="sub" x="419" y="462">独立对局支持与筛选</text>
+    <path class="wire return" d="M419 407V386H722V368"/>
+    <rect x="470" y="373" width="192" height="26" fill="#faf8f0"/>
+    <text class="tag" x="653" y="392">下一局首次领取时冻结</text>
+    <rect class="box" x="610" y="407" width="224" height="74" rx="5"/>
+    <text class="head" x="722" y="437">Analysis Worker</text><text class="sub" x="722" y="462">Track B · 评分与复盘</text>
+    <path class="wire both" d="M835 444H921"/><text class="edge" x="878" y="435">终局后</text>
+  </a>
+  <path d="M22 504H1138" stroke="#b7c6bc"/>
+  <text class="sub" x="580" y="536">服务端辅助设施　　Redis · 限流与唤醒　　 /　　 可选 Kafka · 投递生命周期事件　　 /　　 可选 Grafana · 日志与指标</text>
+</svg>

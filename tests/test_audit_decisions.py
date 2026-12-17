@@ -228,3 +228,35 @@ def test_audit_rejects_misattributed_views_even_when_public_speech_matches(histo
     payload = json.loads(result.stdout)
     assert payload["rule_replay"]["unverified_views"] == 1
     assert payload["rule_replay"]["coverage"]["speeches"]["matched"] == 1
+
+
+def test_audit_does_not_count_unanchored_questions_as_learning_sources(history):
+    from scripts.audit_decisions import audit
+
+    with closing(sqlite3.connect(history)) as db, db:
+        text = "2号，你有没有证据？"
+        row = db.execute("select truth_state from game_snapshots where game_id='first' and seq=4").fetchone()
+        data = json.loads(row[0])
+        data["events"][1]["payload"].update(speech=text, metadata={})
+        db.execute("update game_snapshots set truth_state=? where game_id='first' and seq=4", (json.dumps(data),))
+        view = {"player_id": "a", "players": [{"id": "a", "seat": 1}, {"id": "b", "seat": 2}]}
+        db.execute(
+            "update agent_decisions set observation=?,parsed_action=? where game_id='first' and phase='DAY_SPEECH'",
+            (json.dumps(view), json.dumps({"action_type": "talk", "speech": text})),
+        )
+    result = audit(history, ["first"])
+    assert result["before_review"]["eligible_steps"] == 2
+    assert result["before_review"]["audit_only_steps"] == 1
+    assert result["replay_passed"]
+
+
+def test_audit_rejects_a_reply_link_to_a_nonpublic_source(history):
+    from scripts.audit_decisions import audit
+
+    with closing(sqlite3.connect(history)) as db, db:
+        db.execute("""update game_snapshots set truth_state=json_set(truth_state,'$.events[1].payload.reply_to_seq',1)
+            where game_id='first' and seq=4""")
+    result = audit(history, ["first"])
+    assert not result["replay_passed"]
+    assert result["rule_replay"]["additional_replies"] == 1
+    assert result["rule_replay"]["verified_reply_links"] == 0

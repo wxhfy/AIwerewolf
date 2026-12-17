@@ -34,7 +34,17 @@ class ContextTokenBudgetManager:
                     f"mandatory context needs about {minimum} tokens, budget is {input_token_budget}"
                 )
             path, category = candidate
-            self._remove_path(result, path)
+            if path == ("reply_to",) or (
+                result.get("reply_to") and path[:3] == ("decision_context", "current_task", "discussion")
+            ):
+                # 核对提示依赖本人原话和票据，删除这些证据前先移除相关回应指令。
+                self._drop_reply(result)
+            else:
+                self._remove_path(result, path)
+            if path[:4] == ("decision_context", "current_task", "discussion", "ballots"):
+                discussion = result["decision_context"]["current_task"]["discussion"]
+                if not any(b.get("seq") == discussion.get("own_ballot_seq") for b in discussion["ballots"]):
+                    discussion.pop("own_ballot_seq", None)
             pruned[category] += 1
         manifest = result.setdefault("context_manifest", {})
         decision = result.get("decision_context") or {}
@@ -85,15 +95,27 @@ class ContextTokenBudgetManager:
         encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
         return max(1, math.ceil(len((encoded + "".join(fixed_parts)).encode("utf-8")) * 0.58))
 
+    @staticmethod
+    def _drop_reply(payload: dict[str, Any]) -> None:
+        if payload.pop("reply_to", None):
+            payload.pop("speaking_turn", None)
+            discussion = ((payload.get("decision_context") or {}).get("current_task") or {}).get("discussion") or {}
+            discussion.pop("question_seq", None)
+            discussion.pop("mentioned_by", None)
+
     def _minimum_payload_tokens(self, payload: dict[str, Any], *, fixed_parts: tuple[str, ...]) -> int:
         minimum = copy.deepcopy(payload)
         for path, _category in self._optional_root_candidates(minimum):
             self._remove_path(minimum, path)
+        self._drop_reply(minimum)
         decision = minimum.get("decision_context")
         if isinstance(decision, dict):
             for key in ("current_task", "agent_state"):
                 value = decision.get(key)
                 if isinstance(value, dict):
+                    if key == "current_task" and isinstance(value.get("decision_frame"), dict):
+                        for name in ("last_public_position", "later_speeches"):
+                            value["decision_frame"].pop(name, None)
                     if key == "current_task" and "discussion" in value:
                         value["discussion"] = {"speeches": [], "ballots": []}
                     for optional in (
@@ -120,6 +142,8 @@ class ContextTokenBudgetManager:
 
     def _candidates(self, payload: dict[str, Any]) -> list[tuple[tuple[Any, ...], str, int]]:
         candidates: list[tuple[tuple[Any, ...], str, int]] = []
+        if payload.get("reply_to"):
+            candidates.append((("reply_to",), "discussion", 90))
         decision = payload.get("decision_context") or {}
         if not isinstance(decision, dict):
             return candidates
@@ -155,6 +179,13 @@ class ContextTokenBudgetManager:
                     candidates.append((("decision_context", "agent_state", key, index), category, priority))
         task = decision.get("current_task") or {}
         if isinstance(task, dict):
+            frame = task.get("decision_frame") or {}
+            if isinstance(frame, dict):
+                for key, priority in (("later_speeches", 72), ("last_public_position", 78)):
+                    if key in frame:
+                        candidates.append(
+                            (("decision_context", "current_task", "decision_frame", key), "vote_context", priority)
+                        )
             # Keep at least one attributed voice and ballot ahead of duplicate
             # timeline entries. On tiny budgets they too are optional.
             discussion = task.get("discussion") or {}

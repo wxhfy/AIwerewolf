@@ -37,7 +37,8 @@ try {
         assert.equal(label.split(" · ")[0], "玩家 " + (index + 1));
         assert.match(label, / · \d+\.\d 分$/);
     });
-    assert.equal(labels[0], "玩家 1 · 47.1 分");
+    assert.equal(labels[0], "玩家 1 · 53.8 分");
+    assert.equal(labels[4], "玩家 5 · 86.0 分");
     await page.getByRole("link", { name: "回村" }).click();
     await press("入座");
     await press("预言家");

@@ -24,6 +24,30 @@ async function play(width, height, role) {
     try {
         await page.goto(baseURL, { waitUntil: "networkidle" });
         await assertFit();
+        await press("村口推理");
+        await press("一票翻案");
+        const puzzle = page.locator(".ballotCase");
+        const note = puzzle.getByRole("status");
+        await press("一票改不了");
+        assert.match(await note.innerText(), /再想想/);
+        await press("9 号改投 6 号");
+        assert.match(await note.innerText(), /6 号出局/);
+        await press("辨认狼人");
+        await button("验明身份").waitFor();
+        await press("一票翻案");
+        for (const [move, verdict] of [
+            ["7 号改投 9 号", "加赛"],
+            ["3 号改投 7 号", "7 号出局"],
+            ["一票改不了", "仍是最高票"],
+        ]) {
+            await press("下一题");
+            await press(move);
+            assert((await note.innerText()).includes(verdict));
+            assert(await puzzle.evaluate((el) => el.scrollWidth <= el.clientWidth));
+        }
+        await press("回村");
+        await page.getByRole("dialog").waitFor({ state: "hidden" });
+        await assertFit();
         if (role) {
             await press("入座");
             await press(role);

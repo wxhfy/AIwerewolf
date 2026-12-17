@@ -53,7 +53,7 @@ export function Scene({ turn, result, speed }: { turn: Turn; result: string; spe
       </div>
       <div className="sceneType">
         <span>
-          第 {turn.day} {kind === "night" ? "夜" : "天"}
+          第 {turn.day} {kind === "night" || (kind === "end" && turn.phase.startsWith("夜晚")) ? "夜" : "天"}
           {kind === "end" ? "　终局" : ""}
         </span>
         <strong>{kind === "night" ? "夜幕降临" : kind === "day" ? "晨光初现" : result}</strong>

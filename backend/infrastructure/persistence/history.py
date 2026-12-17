@@ -323,6 +323,7 @@ def get_game_metrics(game_id: str) -> dict | None:
                 {
                     "game_id": game_id,
                     "winner": game.winner,
+                    "score_version": (payload.get("calibration_info") or {}).get("score_version"),
                     "scoreboard": payload.get("scoreboard", []),
                     "player_scores": payload.get("metadata", {}).get("player_scores", []),
                     "speech_acts": review.speech_acts or [],

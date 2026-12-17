@@ -68,6 +68,7 @@ def game_review_status(game_id: str):
         "grade": payload.get("grade"),
         "score": payload.get("score"),
         "publishedAt": payload.get("published_at"),
+        "scoreVersion": ((payload.get("review_report") or {}).get("calibration_info") or {}).get("score_version"),
         "playerScores": _player_scores(payload),
     }
 

@@ -5,7 +5,10 @@ from __future__ import annotations
 import re
 from unicodedata import normalize
 
-_SEATS = "一 二 三 四 五 六 七 八 九 十 十一 十二".split()
+from backend.domains.werewolf.ballots import VOTE_FACT
+from backend.domains.werewolf.ballots import ballot_evidence
+from backend.domains.werewolf.ballots import player_aliases
+
 _ROLES = {
     "预言家": "Seer",
     "女巫": "Witch",
@@ -26,68 +29,10 @@ _ACCUSE = re.compile(r"(?:怀疑|踩|归票|投(?:票)?(?:给|向)?|放逐|出|v
 _DEFEND = re.compile(r"(?:保|站边|支持|相信|信|trust)\s*$", re.I)
 _AS_WOLF = re.compile(r"^(?:像狼|是狼|是?铁狼|狼面大|有问题|(?:有点|很|比较)?可疑|偏狼|是?查杀|is a wolf)", re.I)
 _AS_GOOD = re.compile(r"^(?:是?(?:铁好人|好人|金水)|不像狼|不是狼|偏好人?|像好人|is good)", re.I)
-_VOTE_FACT = re.compile(r"(?:上轮|昨天|之前)?(?:投了|投给了?|选择了|票投给了?|投向了?|voted for)", re.I)
-
-
-def _aliases(players: list[dict]) -> dict[str, str]:
-    names = {}
-    seats = {}
-    for p in players:
-        pid = p.get("id")
-        if not pid:
-            continue
-        name = normalize("NFKC", p.get("name") or "")
-        if name:
-            # A duplicate display name cannot disambiguate two seats.
-            names[name] = pid if names.get(name, pid) == pid else ""
-        if p.get("seat"):
-            seats[str(p["seat"])] = pid
-    for seat, label in enumerate(_SEATS, 1):
-        pid = seats.get(str(seat)) if players else f"{seat}号"
-        if pid:
-            names[f"{seat}号"] = names[f"{label}号"] = pid
-    return names
-
-
-def _check_vote(sentence: str, voter: str, target: str, day: int, ballots: list[dict]) -> tuple[str, str]:
-    """Return a supporting or contradicting public event. Abstain when scope is ambiguous."""
-    if re.search(r"\?|吗|是否|如果|假如|要是|可能|听说|据说|好像|不是|并非", sentence):
-        return "", ""
-    election = bool(re.search(r"警徽|竞选|选警长|上警|警长选举|选举警长", sentence))
-    if "选择了" in sentence and not election and "投" not in sentence:
-        return "", ""
-    yesterday = "昨天" in sentence
-    previous = "上轮" in sentence
-    eligible = []
-    for ballot in ballots:
-        payload = ballot["payload"]
-        if ballot.get("phase") not in ("DAY_BADGE_ELECTION", "DAY_VOTE"):
-            continue
-        if bool(payload.get("badge_election") or ballot.get("phase") == "DAY_BADGE_ELECTION") != election:
-            continue
-        if yesterday and (not day or ballot.get("day") != day - 1):
-            continue
-        eligible.append(ballot)
-    if previous and eligible:
-        # A new PK ballot supersedes the regular vote for "last round".
-        last = eligible[-1]
-        eligible = [
-            b
-            for b in eligible
-            if b.get("day") == last.get("day")
-            and bool(b["payload"].get("is_pk_vote")) == bool(last["payload"].get("is_pk_vote"))
-        ]
-    votes = [b for b in eligible if b["payload"].get("voter_id") == voter]
-    for ballot in reversed(votes):
-        if ballot["payload"].get("target_id") == target:
-            return ballot["id"], ""
-    if votes and (yesterday or previous):
-        return "", votes[-1]["id"]
-    return "", ""
 
 
 def speech_signals(text: str, actor: str, players: list[dict], public_votes: list[dict], *, day: int) -> dict:
-    aliases = _aliases(players)
+    aliases = player_aliases(players)
     # Match the longest label first and never read an unknown 12号 as 2号.
     pattern = re.compile(
         r"(?<![0-9一二三四五六七八九十])(?:" + "|".join(map(re.escape, sorted(aliases, key=len, reverse=True))) + ")"
@@ -95,8 +40,8 @@ def speech_signals(text: str, actor: str, players: list[dict], public_votes: lis
     text = normalize("NFKC", text)
     claim = _CLAIM.search(text)
     role = _ROLES.get(claim[1], claim[1].title()) if claim else None
-    mentioned, suspected, defended, grounded = [], [], [], []
-    contradicted = []
+    mentioned, suspected, defended = [], [], []
+    grounded, contradicted, unverified = ballot_evidence(text, actor, aliases, public_votes, day)
     for sentence in re.findall(r"[^。!?;\n]+[。!?;]?", text):
         previous = None
         clause = sentence
@@ -109,17 +54,10 @@ def speech_signals(text: str, actor: str, players: list[dict], public_votes: lis
             # Distinguish a quoted ballot ("A voted for B") from the speaker's intent.
             reported = False
             if previous:
-                voter, end = previous
-                between = clause[end : match.start()].strip()
-                ballot = _VOTE_FACT.fullmatch(between)
-                if ballot:
-                    supporting, conflicting = _check_vote(sentence, voter, pid, day, public_votes)
-                    if supporting:
-                        grounded.append(supporting)
-                    if conflicting:
-                        contradicted.append(conflicting)
+                between = clause[previous : match.start()].strip()
+                ballot = VOTE_FACT.fullmatch(between)
                 reported = bool(ballot or _ACCUSE.fullmatch(between) or _DEFEND.fullmatch(between))
-            previous = (pid, match.end())
+            previous = match.end()
             if pid == actor:
                 continue
             mentioned.append(pid)
@@ -152,6 +90,7 @@ def speech_signals(text: str, actor: str, players: list[dict], public_votes: lis
         claims.append("check_result")
     return {
         "claimed_role": role,
+        "unverified_ballot_claim": unverified,
         "claims": claims,
         "risk_flags": flags,
         "stance": "claim" if role else "accuse" if suspected else "defend" if defended else "neutral",

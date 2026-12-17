@@ -52,20 +52,25 @@ try {
     await page.reload({ waitUntil: "networkidle" });
     await page.getByText("本地模拟模型", { exact: true }).waitFor();
     await page.getByTestId("open-settings-button").click();
-    await page.getByRole("spinbutton").fill("17");
+    // This deterministic exercise must reach daytime to cover the replay transition.
+    const seed = 18;
+    await page.getByRole("spinbutton").fill(String(seed));
     await click("保存");
     assert.equal(
         await page.evaluate(() => JSON.parse(localStorage.getItem("gameSettings")).modelProvider),
         "siliconflow",
     );
+    await click("8");
+    assert.doesNotMatch(await page.locator(".arenaSetup").innerText(), /仅有一名普通村民/);
     await click("7");
+    assert.match(await page.locator(".arenaSetup").innerText(), /仅有一名普通村民/);
     const created = page.waitForResponse(
         (r) => r.url().endsWith("/api/rooms") && r.request().method() === "POST",
     );
     const prepared = page.waitForResponse((r) => r.url().includes("/prepare?"));
     await click("开始 AI 对局");
     const response = await created;
-    assert.equal(response.request().postDataJSON().seed, 17);
+    assert.equal(response.request().postDataJSON().seed, seed);
     assert.equal(
         response.request().postDataJSON().llm_config,
         undefined,
@@ -95,6 +100,7 @@ try {
     assert(streams.some(({ searchParams: p }) => p.get("delta") === "true"));
     assert(streams.some(({ searchParams: p }) => !p.has("delta") && Number(p.get("after_seq")) === missed - 1));
     const restored = await page.evaluate((key) => JSON.parse(sessionStorage.getItem(key)), projection);
+    assert(restored.events.some((event) => event.kind === "day"), "演练种子须包含白天，才能验证日夜回放");
     const complete = await ctx.request.get(route + "/snapshot?show_private=true&table=true");
     assert.deepEqual(restored, await complete.json(), "缺帧重连后须与服务端完整牌桌相同");
 
@@ -106,8 +112,15 @@ try {
     await faces.first().waitFor();
     assert.equal(await faces.count(), 7);
     await faces.evaluateAll((images) => Promise.all(images.map((image) => image.decode())));
+    // Connectivity may return before the room API does. Do not require a second online event.
+    let interrupted = 0;
+    await page.route("**/api/rooms/*/control-status", async (request) => {
+        if (!interrupted++) return request.abort("failed");
+        await request.continue();
+    });
     await ctx.setOffline(false);
     await page.locator(".offlineNotice").waitFor({ state: "hidden" });
+    assert(interrupted >= 2);
     await page.keyboard.press("Escape");
     await click("终局");
     await page.locator(".sceneChange[data-phase=end][open]").waitFor();
@@ -118,6 +131,8 @@ try {
     const statusPath = "/api/games/" + match + "/reviews/status";
     const saved = await (await ctx.request.get(statusPath)).json();
     assert.equal(saved.playerScores.length, 7);
+    assert.equal(saved.scoreVersion, "v4-guard-survival");
+    assert.match(await page.locator(".matchScores [role=status]").innerText(), /评分版本 v4-guard-survival/);
     for (const row of saved.playerScores) {
         const label = page.getByTestId("seat-score-" + row.seat).locator("b");
         assert.equal(await label.innerText(), "玩家 " + row.seat);
@@ -168,6 +183,13 @@ try {
     assert.equal(await reportRow.locator(".sb-name").innerText(), firstPlayer.name);
     const reportScore = reportRow.locator(".sb-score");
     assert.equal(await reportScore.innerText(), firstScore);
+    const brief = await ctx.newPage();
+    await brief.route("**/reviews/status**", (route) => route.fulfill({
+        json: { ...saved, status: "ready", publishAllowed: false, grade: "needs_revision", hasHtml: false },
+    }));
+    await brief.goto(page.url(), { waitUntil: "networkidle" });
+    await brief.getByText(/本局复盘未通过发布审核/).waitFor({ timeout: 8000 });
+    await brief.close();
     const audit = await (await ctx.request.get("/api/v1/matches/" + match + "/analysis")).json();
     assert.equal(audit.job.status, "completed");
     const phases = Object.values(audit.debate_phases);
@@ -183,6 +205,7 @@ try {
         String(speech.challenges),
         String(speech.replies),
         speech.mean_dialogue_score?.toFixed(2) ?? "—",
+        speech.evidence_checked ? `${speech.evidence_passed}/${speech.evidence_checked}` : "—",
     ]);
     assert.equal(audit.trace_gaps, 0);
     assert.equal(audit.learning_status, "blocked");
@@ -190,6 +213,61 @@ try {
     assert.deepEqual(audit.strategy_counts, {});
     assert.equal(audit.decision_count, audit.evaluated_decision_count);
     assert(audit.decision_count > 0);
+    // One failed data source must not erase the available model results.
+    await page.setViewportSize({ width: 320, height: 860 });
+    await page.route("**/api/metrics/aggregate**", (route) => route.fulfill({ status: 503, json: {} }));
+    await page.route("**/api/eval/role-scores**", (route) => route.fulfill({ status: 503, json: {} }));
+    const board = {
+        sample: { games: 1, seats: 2, unobserved_seats: 0 },
+        agents: [{
+            agent_label: "test", model_name: "local/test", strategy_version: "test-v1", source: "model",
+            by_role: { Werewolf: { distinct_games: 1, seats: 2, wins: 2, win_rate: 1, interventions: 3, decisions: 18 } },
+        }],
+        diagnostics: [{
+            model_name: "lab/diagnostic-model-with-a-very-long-unbroken-name", provider: "local",
+            strategy_version: "actor-v1", prompt_version: "v2", rule_pack_id: "standard", player_count: 7,
+            distinct_games: 3, seats: 6, decisions: 21, requests: 20,
+            wolf: { games: 3, wins: 2, win_rate: 0.6667 },
+            village: { games: 0, wins: 0, win_rate: null },
+            invalid: { count: 0, observed: 21, rate: 0 },
+            fallback: { count: 2, observed: 19, rate: 0.1053 },
+            repair: { count: null, observed: 0, rate: null },
+            tokens: { total: 19800, observed: 16, coverage: 0.8, p50: 1200, p95: 1700 },
+            latency_ms: { observed: 20, coverage: 1, p50: 810, p95: 3400 },
+        }],
+    };
+    await page.route("**/api/leaderboard/role_matrix**", (route) => route.fulfill({ json: board }));
+    await page.getByRole("link", { name: "跨局评测" }).click();
+    await page.getByText("模型与策略表现", { exact: true }).waitFor();
+    assert.match(await page.locator("body").innerText(), /暂时不可用/);
+    assert.doesNotMatch(await page.locator("body").innerText(), /0[.]00|0\/0/);
+    const last = page.locator("table tbody tr").first().locator("td").last();
+    assert.match(await last.innerText(), /3 \/ 18/);
+    const rect = await last.boundingBox();
+    assert(rect && rect.width > 0 && rect.x + rect.width <= 320);
+    const diagnostics = page.getByRole("region", { name: "模型运行诊断" });
+    const summary = diagnostics.locator("summary");
+    await summary.click();
+    const detail = await diagnostics.innerText();
+    for (const expected of [
+        "21 条动作", "20 次请求", "66.7%", "暂无对局", "0.0%", "0 / 21", "2 / 19", "10.5%",
+        "未记录", "19,800", "16 / 20", "80.0%", "1,200", "1,700", "810", "3,400",
+    ]) assert(detail.includes(expected), expected);
+    assert.doesNotMatch(detail, /NaN|undefined|null|0\s*\/\s*0/);
+    for (const width of [320, 1440]) {
+        await page.setViewportSize({ width, height: 860 });
+        assert(await diagnostics.evaluate((el) => el.scrollWidth <= el.clientWidth));
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    }
+    await summary.click();
+    assert(!await diagnostics.locator("details").evaluate((el) => el.open));
+    board.diagnostics = [];
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
+    await diagnostics.getByText("暂无可用于诊断的模型动作。").waitFor();
+    delete board.diagnostics;
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
+    await diagnostics.getByText("当前接口未提供诊断数据。").waitFor();
+    assert.match(await last.innerText(), /3 \/ 18/);
     assert.deepEqual(errors, []);
     console.log(
         "PASS",

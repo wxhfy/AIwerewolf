@@ -16,9 +16,31 @@ export interface MatchAnalysis {
   trace_gaps: number;
   fallback_count: number;
   strategy_counts: Record<string, number>;
+  interactions?: {
+    model_actions: number;
+    policy_changes: number;
+    speech_rewrites: number;
+    reply_repairs: number;
+    night_choices: number;
+    proposals_seen: number;
+    proposal_matches: number;
+    replies: number;
+    replies_with_vote: number;
+    replies_with_stance: number;
+    votes_matching_stance: number;
+    reply_ballots?: {
+      day: number; speaker: number; asker: number; before: number | null;
+      after: number | null; executed: number; pk: boolean;
+    }[];
+    vote_changes: { day: number; seat: number; original: number; executed: number; pk: boolean }[];
+  } | null;
   debate_phases?: Record<string, {
     speech_turns: number;
     eligible_turns: number;
+    evidence_checked?: number;
+    evidence_passed?: number;
+    evidence_rejections?: Record<string, number>;
+    bystander_turns?: number;
     skill_loads: number;
     scored_turns: number;
     challenges: number;
@@ -49,6 +71,7 @@ export interface ReviewStatus {
   status: "idle" | "pending" | "ready" | "error";
   hasHtml: boolean;
   hasMarkdown: boolean;
+  scoreVersion?: string | null;
   playerScores?: PlayerScore[];
   publishAllowed?: boolean;
   grade?: string | null;

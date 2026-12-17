@@ -14,8 +14,16 @@ const cues: Record<string, Note[]> = {
   end: [[262, 0, 1.2, .04], [392, .17, 1.2, .032], [523, .35, 1.5, .03], [784, .55, 1.4, .018]],
 };
 
+export function soundEnabled() {
+  try {
+    return localStorage.getItem("moon.sound") === "yes";
+  } catch {
+    return false;
+  }
+}
+
 function play(notes: Note[]) {
-  if (!window.AudioContext || document.hidden || localStorage.getItem("moon.sound") !== "yes") return;
+  if (!window.AudioContext || document.hidden || !soundEnabled()) return;
   const audio = context ??= new AudioContext();
   if (audio.state === "suspended") void audio.resume().catch(() => {});
   for (const [hz, delay, duration, peak, endHz = hz, wave = "sine"] of notes) {

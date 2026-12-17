@@ -11,7 +11,6 @@
     <link rel="icon" href="data:," />
     <link rel="preload" as="script" href="./game.js" fetchpriority="high" />
     <link rel="preload" as="style" href="./game.css" />
-    <link rel="preload" as="image" href="./moon/title.webp" />
     <link rel="license" href="./licenses.txt" />
     <title>月隐村 · AI 狼人杀</title>
     <style>/* arrival.css */</style>
@@ -34,17 +33,19 @@
           </g>
           <path d="M93 34q6 0 9 5 1-6 8-9m-1-9q4 0 6 3 1-4 5-5" stroke="#29453c" fill="none" stroke-width="1.5"/>
         </svg>
-        <strong>月隐村</strong>
-        <p>点红灯，或按对应数字键</p>
+        <strong>追狼灯阵</strong>
+        <p>从红灯出发，跟着脚印找狼。首尾相连。</p>
+        <div id="trail" aria-live="polite" aria-atomic="true"></div>
         <div id="lights" role="group" aria-label="灯火引路"></div>
-        <output id="streak" aria-live="polite">连中 0 盏</output>
+        <output id="streak" aria-live="polite">连中五盏，守住月隐村</output>
         <div class="meter">
           <progress aria-label="加载进度"></progress>
           <span id="percent"></span>
         </div>
-        <div id="arrivalText">加载中</div>
+        <div id="arrivalText" aria-live="polite">加载中</div>
         <div class="routes">
           <button id="leave" hidden>先逛大厅</button>
+          <button id="caseReward" hidden>去破警徽案</button>
           <button id="reload" hidden onclick="location.reload()">重新加载</button>
         </div>
       </div>
@@ -56,6 +57,8 @@
           <path fill="currentColor" d="M20 12h20v4H20zm0 45h20v4H20z"/>
           <rect class="shade" x="7" y="16" width="46" height="41" rx="17" fill="#efe2c3"/>
           <path class="rib" opacity=".72" d="M23 17c-12 8-12 32 0 39m14-39c12 8 12 32 0 39m-7-39v39M9 29h42M9 44h42"/>
+          <path class="wolf" stroke="none" fill="#fff0bb" d="M17 24l9 5h8l9-5-2 12 2 6-7 2-6 7-6-7-7-2 2-6z"/>
+          <path class="wolf" stroke="#70241a" stroke-width="2" d="M22 36l5 2m11-2-5 2m-5 6h4"/>
           <path d="M26 64h8" stroke-width="3"/>
         </svg>
       </button>

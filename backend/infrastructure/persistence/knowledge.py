@@ -16,6 +16,8 @@ from backend.db.models import Game
 from backend.db.models import PublishedReview
 from backend.db.models import StrategyKnowledgeDoc
 from backend.db.models import TrackCPostGameJob
+from backend.domains.werewolf.lessons import AUDIT_ONLY
+from backend.domains.werewolf.lessons import allowed_advice
 from backend.eval.evolution import StrategyKnowledgeDoc as StrategyKnowledgeDocData
 from backend.infrastructure.persistence.common import _now
 
@@ -100,6 +102,8 @@ def promote_advice(db: Session, game_id: str) -> int:
         sources = set(doc.source_report_ids or [])
         if (
             game_id in sources
+            and AUDIT_ONLY not in (doc.tags or [])
+            and allowed_advice(doc.phase, doc.role, doc.recommended_action)
             and len(sources) >= 2
             and sources.issubset(eligible)
             and doc.human_verdict not in {"rejected", "revised"}
@@ -208,6 +212,8 @@ def _upsert_strategy_knowledge_rows(db, docs: list[StrategyKnowledgeDocData]) ->
     pending: dict[tuple, StrategyKnowledgeDoc] = {}
 
     for doc in docs:
+        if AUDIT_ONLY in (getattr(doc, "tags", None) or []):
+            continue
         # ── Content quality gates ──
         action = (doc.recommended_action or "").strip()
         sit = (doc.situation_pattern or "").strip()

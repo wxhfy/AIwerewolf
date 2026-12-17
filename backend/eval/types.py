@@ -157,6 +157,8 @@ SEVERITY_LABELS = {"critical": "致命失误", "major": "重大失误", "minor":
 
 @dataclass
 class ReviewArtifact:
+    """Structured replay payload for RAG indexing and review analysis."""
+
     game_id: str
     winner: str | None
     timeline: list[dict[str, Any]]
@@ -167,6 +169,8 @@ class ReviewArtifact:
 
 @dataclass
 class PlayerScore:
+    """Per-player multi-dimension score for one completed match."""
+
     player_id: str
     player_name: str
     persona_id: str | None
@@ -181,8 +185,16 @@ class PlayerScore:
     survival_score: float
     mistake_penalty: float
     final_score: float
+    # Outcome-independent score (0-100): same formula as final_score but
+    # drops camp_result_score and re-normalizes the remaining weights.
+    # Use this when comparing decision quality across players regardless of
+    # whether they happened to be on the winning side.
     process_score: float = 0.0
+    # Pure outcome contribution (0-100): 100 if player's alignment won.
+    # Before clamping and rounding, weights are 90% process and 10% outcome.
     outcome_bonus: float = 0.0
+    # vNext: learned decision quality from PairwiseLogisticRanker (0-1).
+    # Compared against baseline (median features) to produce meaningful scores.
     vnext_score: float = 0.0
     highlights: list[str] = field(default_factory=list)
     mistakes: list[str] = field(default_factory=list)
@@ -202,6 +214,8 @@ class PlayerScore:
 
 @dataclass
 class PersonaMetrics:
+    """Cross-game persona aggregation with role-normalized fairness."""
+
     persona_id: str | None
     persona_name: str | None
     games_played: int
@@ -218,6 +232,8 @@ class PersonaMetrics:
 
 @dataclass
 class ReviewBonus:
+    """Replay-layer bonus/penalty with explicit evidence."""
+
     player_id: str
     bonus_type: str
     score_delta: float
@@ -234,6 +250,8 @@ class ReviewBonus:
 
 @dataclass
 class MVPResult:
+    """MVP output from replay-layer weighted selection."""
+
     player_id: str
     player_name: str
     role: str
@@ -247,6 +265,8 @@ class MVPResult:
 
 @dataclass
 class RoleMetrics:
+    """Per-role performance metrics (Advanced B scoring dimensions)."""
+
     role: str
     player_name: str
     alive_at_end: bool
@@ -262,6 +282,8 @@ class RoleMetrics:
 
 @dataclass
 class GameMetrics:
+    """Game-level statistics for one match."""
+
     game_id: str
     winner: str | None
     total_days: int
@@ -277,6 +299,8 @@ class GameMetrics:
 
 @dataclass
 class LeaderboardEntry:
+    """One row in an aggregated leaderboard view."""
+
     leaderboard_type: str
     key: str
     display_name: str
@@ -300,6 +324,8 @@ class LeaderboardEntry:
 
 @dataclass
 class LeaderboardResult:
+    """Container for one leaderboard output."""
+
     leaderboard_type: str
     entries: list[LeaderboardEntry]
     generated_at: str
@@ -312,6 +338,8 @@ class LeaderboardResult:
 
 @dataclass
 class BadCaseReport:
+    """A detected mistake with improvement suggestions."""
+
     game_id: str
     day: int
     player_name: str
@@ -339,6 +367,8 @@ class BadCaseReport:
 
 @dataclass
 class TurningPoint:
+    """One decisive moment that materially changed the game trajectory."""
+
     day: int | None
     phase: str | None
     title: str
@@ -351,6 +381,8 @@ class TurningPoint:
 
 @dataclass
 class StrategySuggestion:
+    """Actionable follow-up advice derived from review findings."""
+
     target_type: str
     target: str
     suggestion_type: str
@@ -363,6 +395,8 @@ class StrategySuggestion:
 
 @dataclass
 class PlayerReview:
+    """Per-player structured replay narrative."""
+
     player_id: str
     player_name: str
     role: str
@@ -386,6 +420,8 @@ class PlayerReview:
 
 @dataclass
 class CounterfactualCase:
+    """Lightweight local counterfactual explanation without full game-tree replay."""
+
     case_id: str
     game_id: str
     day: int | None
@@ -417,6 +453,8 @@ class CounterfactualCase:
 
 @dataclass
 class StrategyKnowledge:
+    """Sanitized reusable strategy knowledge safe to feed back into role agents."""
+
     knowledge_id: str
     target_role: str
     source_game_id: str
@@ -432,6 +470,8 @@ class StrategyKnowledge:
 
 @dataclass
 class ReviewReport:
+    """Structured replay report for one completed match."""
+
     game_id: str
     winner: str | None
     total_days: int
@@ -470,6 +510,8 @@ class ReviewReport:
 
 @dataclass
 class ReportEvaluationResult:
+    """Structured evaluator output for one markdown review draft."""
+
     grade: str
     score: float
     issues: list[str] = field(default_factory=list)
@@ -479,6 +521,8 @@ class ReportEvaluationResult:
 
 @dataclass
 class ReportOptimizationState:
+    """State container for evaluator-optimizer style report revision."""
+
     game_id: str
     review_report: ReviewReport
     review_context: dict[str, Any] = field(default_factory=dict)

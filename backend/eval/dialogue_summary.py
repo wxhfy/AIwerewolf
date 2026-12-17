@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from statistics import mean
 from typing import Any
 
@@ -29,10 +30,21 @@ def _scored(metadata: dict) -> bool:
     )
 
 
-def summarize_phase(speeches: list[dict]) -> dict[str, int | float | None]:
+_REJECTIONS = {
+    "unanchored_challenge": "missing_source",
+    "ambiguous_challenge": "ambiguous_target",
+    "indirect_mention": "indirect_mention",
+    "unsubstantiated_reply": "unsupported_reply",
+    "echoed_question": "echo",
+    "missing_question": "missing_source",
+}
+
+
+def summarize_phase(speeches: list[dict]) -> dict[str, Any]:
     """One metadata object per speech. Preserve zero scores, abstain on missing evidence."""
     eligible = [row for row in speeches if not row.get("learning_block_reason")]
     scored = [row["dialogue_quality"] for row in eligible if _scored(row)]
+    checked = [row for row in eligible if _scored(row) and "dialogue_learning_block" in row]
     questions = [item for item in scored if item["mode"] == "challenge"]
     answers = [item for item in scored if item["mode"] == "reply"]
     return {
@@ -41,6 +53,18 @@ def summarize_phase(speeches: list[dict]) -> dict[str, int | float | None]:
         "skill_loads": sum(_loaded(row) for row in speeches),
         "fallback_turns": sum(bool(row.get("fallback_used")) for row in speeches),
         "scored_turns": len(scored),
+        "evidence_checked": len(checked),
+        "evidence_rejections": dict(
+            Counter(
+                _REJECTIONS.get(row["dialogue_learning_block"], "other")
+                for row in checked
+                if row["dialogue_learning_block"] is not None
+            )
+        ),
+        "bystander_turns": sum(
+            row.get("dialogue_learning_block") == "indirect_mention" and not _scored(row) for row in eligible
+        ),
+        "evidence_passed": sum(row["dialogue_learning_block"] is None for row in checked),
         "challenges": len(questions),
         "anchored_challenges": sum(bool(item.get("specific_anchor")) for item in questions),
         "replies": len(answers),

@@ -11,10 +11,10 @@ async function preview(path, width) {
     return 'url("data:image/webp;base64,' + image.toString("base64") + '")';
 }
 
-async function fit(path, width) {
+async function fit(path, width, alphaQuality = 80) {
     const source = readFileSync(folder + path);
     const smaller = await sharp(source).resize({ width, withoutEnlargement: true })
-        .webp({ quality: 82, alphaQuality: 80, effort: 6 }).toBuffer();
+        .webp({ quality: 82, alphaQuality, effort: 6 }).toBuffer();
     if (smaller.length < source.length) writeFileSync(folder + path, smaller);
 }
 
@@ -22,7 +22,13 @@ export async function prepareArt() {
     const rules = [];
     // Title ink is transparent. Swap the two images once decoded to avoid double outlines.
     rules.push(`.menu h1{background-image:var(--village-title,${await preview("title.webp", 256)})}`);
-    await fit("title.webp", 1100);
+    await fit("title.webp", 1100, 65);
+    // Retain the panoramic crop. Keep more horizontal resolution on the wide table.
+    await fit("ink.webp", 1800);
+    await fit("paper.webp", 400);
+    await fit("paint.webp", 480);
+    for (const name of ["dawn", "nocturne"]) await fit(name + ".webp", 2400);
+    for (const name of ["sunrise", "nightfall"]) await fit(name + ".webp", 2080);
     const views = [
         [".valley", "ink"],
         [".landscape", "dawn"],
@@ -34,13 +40,15 @@ export async function prepareArt() {
         const path = name + ".webp";
         const small = await preview(path, 240);
         // Opaque WebP layers share the existing responsive position and size.
-        rules.push(`${selector}{background-image:url("./moon/${path}"),${small}}`);
+        const full = `url("./moon/${path}")`;
+        const layer = name === "ink" ? `var(--village-ink,${full})` : full;
+        rules.push(`${selector}{background-image:${layer},${small}}`);
     }
     for (const group of ["portraits", "cast"]) {
         for (const file of readdirSync(folder + group).sort()) {
             if (!file.endsWith(".webp")) continue;
             const path = group + "/" + file;
-            const small = await preview(path, 64);
+            const small = await preview(path, 40);
             rules.push(`img[src$="/moon/${path}"]{background:${small} center/cover no-repeat}`);
             await fit(path, 288);
         }

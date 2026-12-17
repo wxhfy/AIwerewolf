@@ -48,6 +48,28 @@ _REASONING_EVENT_TYPES = {
 }
 
 
+def pack_proposals(actor, day, phase, known_wolves, players, private_events, legal) -> list[dict]:
+    """Only legal teammate targets visible to this actor, never private reasoning."""
+    pack = {w["id"]: w["seat"] for w in known_wolves if w.get("alive")}
+    targets = {p["id"]: p["seat"] for p in players if p["id"] in legal}
+    proposals = {}
+    for event in private_events:
+        data = event.get("payload") or {}
+        voter, target = data.get("actor_id"), data.get("target_id")
+        if (
+            event.get("type") == "NIGHT_ACTION"
+            and event.get("day") == day
+            and event.get("phase") == phase == "NIGHT_WOLF_ACTION"
+            and data.get("kind") == "wolf_attack_vote"
+            and voter in pack
+            and voter != actor
+            and target in targets
+            and target not in pack
+        ):
+            proposals[voter] = {"from_seat": pack[voter], "target_seat": targets[target]}
+    return list(proposals.values())
+
+
 class WerewolfDecisionAdapter:
     """Translate role-safe engine views into portable harness contracts."""
 
@@ -105,25 +127,15 @@ class WerewolfDecisionAdapter:
         if request_kind == "WOLF_TEAM_VOTE" and view.known_wolves:
             # NIGHT_ACTION contains reasoning and provider data. Forward only the
             # seats of actual votes delivered to this actor for this decision.
-            pack = {w["id"]: w["seat"] for w in view.known_wolves if w["alive"]}
-            legal = {o.parameters.get("target_id") for o in options}
-            targets = {p["id"]: p["seat"] for p in view.players if p["id"] in legal}
-            proposals = {}
-            for event in view.private_events:
-                data = event["payload"]
-                voter, target = data.get("actor_id"), data.get("target_id")
-                if (
-                    event["type"] == "NIGHT_ACTION"
-                    and event["day"] == view.day
-                    and event["phase"] == view.phase == "NIGHT_WOLF_ACTION"
-                    and data.get("kind") == "wolf_attack_vote"
-                    and voter in pack
-                    and voter != player.id
-                    and target in targets
-                    and target not in pack
-                ):
-                    proposals[voter] = {"from_seat": pack[voter], "target_seat": targets[target]}
-            observation["pack_proposals"] = list(proposals.values())
+            observation["pack_proposals"] = pack_proposals(
+                player.id,
+                view.day,
+                view.phase,
+                view.known_wolves,
+                view.players,
+                view.private_events,
+                {o.parameters.get("target_id") for o in options},
+            )
         # The engine and old checkpoints use TALK for both public rounds.
         # Keep the replay key stable while giving the planner the actual speaking task.
         decision_kind = "PK_SPEECH" if request_kind == "TALK" and state.phase == Phase.DAY_PK_SPEECH else request_kind
@@ -162,6 +174,7 @@ class WerewolfDecisionAdapter:
                 "day": state.day,
                 "phase": state.phase.value,
                 "harness_mode": harness_mode,
+                "strategy_version": str(strategy_version or "baseline"),
                 "player_count": len(state.players),
                 "role_configuration": dict(Counter(item.role.value for item in state.players)),
             },
@@ -265,6 +278,7 @@ class WerewolfDecisionAdapter:
                 {"option_id": option.option_id, **option.parameters} for option in request.action_space.options
             ],
             **action.metadata,
+            "strategy_version": request.domain_metadata.get("strategy_version", "unknown"),
             "cross_episode_tips": sum(
                 len(k["content"]) for k in request.knowledge_context if k.get("version") == "advice-v2"
             ),

@@ -26,6 +26,9 @@ from uuid import uuid4
 from backend.engine.models import EventType
 from backend.engine.models import GameEvent
 from backend.engine.models import GameState
+from backend.eval.game_replay import VoteSnapshot
+from backend.eval.game_replay import extract_vote_snapshot
+from backend.eval.game_replay import recompute_vote_flip
 from backend.eval.report_html import HTMLReviewRenderer
 from backend.eval.review import LeaderboardAggregator
 from backend.eval.review import generate_review_report
@@ -60,6 +63,10 @@ class ReplayBundle:
     final_state: dict[str, Any]
     winner: str | None
     finished_at: str
+
+    def vote_snapshot(self, day: int) -> VoteSnapshot | None:
+        roles = {p["id"]: p["role"] for p in self.players}
+        return extract_vote_snapshot(self.events, day, roles=roles)
 
 
 @dataclass
@@ -374,6 +381,9 @@ class ReplayBundleBuilder:
                 "phase": event.phase.value,
                 "voter_id": event.payload.get("voter_id"),
                 "target_id": event.payload.get("target_id"),
+                "vote_weight": event.payload.get("vote_weight"),
+                "is_pk_vote": event.payload.get("is_pk_vote", False),
+                "badge_election": event.payload.get("badge_election", False),
             }
             for event in state.events
             if event.type == EventType.VOTE_CAST
@@ -858,58 +868,50 @@ class TrackBValidator:
                 )
         return issues
 
+    @staticmethod
+    def _valid_vote_flip(bundle: ReplayBundle, item: dict[str, Any]) -> bool:
+        """Recalculate from source events, independent of the report's claimed tally."""
+        day = item.get("day")
+        actor = item.get("actor_id")
+        outcome = item.get("recomputed_outcome")
+        if not isinstance(day, int) or not isinstance(actor, str) or not isinstance(outcome, dict):
+            return False
+        snapshot = bundle.vote_snapshot(day)
+        target = outcome.get("new_target_id")
+        if not snapshot or not snapshot.actual_exile or actor not in snapshot.event_ids or not isinstance(target, str):
+            return False
+        try:
+            expected = recompute_vote_flip(snapshot, actor, target)
+        except ValueError:
+            return False
+        return (
+            expected["original_exile"] == snapshot.actual_exile
+            and expected["original_target_id"] == snapshot.actual_exile
+            and expected["outcome_changed"]
+            and target in expected["new_leaders"]
+            and item.get("phase") == "DAY_VOTE"
+            and item.get("evidence_event_ids") == snapshot.evidence_for(actor)
+            and outcome == expected
+        )
+
     def _counterfactual_soundness(
         self, replay_bundle: ReplayBundle, review_report: dict[str, Any]
     ) -> list[ValidationIssue]:
         issues: list[ValidationIssue] = []
-        vote_events = list(replay_bundle.votes)
-        grouped_votes: dict[int, list[dict[str, Any]]] = {}
-        for vote in vote_events:
-            grouped_votes.setdefault(int(vote["day"]), []).append(vote)
         for index, item in enumerate(review_report.get("counterfactuals", [])):
             cf_type = item.get("counterfactual_type")
             effect_type = item.get("effect_type", "estimated")
-            recomputed = item.get("recomputed_outcome") or {}
             if cf_type == "vote":
-                day = int(item.get("day") or 0)
-                evidence_ids = set(item.get("evidence_event_ids", []))
-                if day not in grouped_votes or not evidence_ids:
+                if effect_type != "exact_recalculation" or not self._valid_vote_flip(replay_bundle, item):
                     issues.append(
                         self._issue(
                             "CounterfactualSoundnessGate",
-                            "major",
+                            "critical",
                             "invalid_vote_cf",
                             {"index": index},
-                            "vote_flip 反事实缺少原始票型依据",
-                            list(evidence_ids),
-                            "补齐投票证据并重算",
-                            "CounterfactualRecomputeTool",
-                        )
-                    )
-                # B §21 vote_flip must declare exact_recalculation and present a recomputed tally.
-                if effect_type != "exact_recalculation":
-                    issues.append(
-                        self._issue(
-                            "CounterfactualSoundnessGate",
-                            "major",
-                            "vote_cf_wrong_effect_type",
-                            {"index": index, "effect_type": effect_type},
-                            "vote_flip 反事实必须标记 effect_type=exact_recalculation",
-                            [],
-                            "在 CounterfactualCase 上补 effect_type=exact_recalculation",
-                            "CounterfactualRecomputeTool",
-                        )
-                    )
-                if "new_tally" not in recomputed and "tally_unchanged" not in recomputed:
-                    issues.append(
-                        self._issue(
-                            "CounterfactualSoundnessGate",
-                            "major",
-                            "vote_cf_no_recompute",
-                            {"index": index},
-                            "vote_flip 反事实未给出重算后的票型 (new_tally / tally_unchanged)",
-                            [],
-                            "调用 _recompute_vote_flip 写入 recomputed_outcome",
+                            "投票反事实与决胜轮的票据、合法目标、票权或放逐结果不符",
+                            item.get("evidence_event_ids") or [],
+                            "从当轮投票事件重新计算并核对改票者和放逐结果",
                             "CounterfactualRecomputeTool",
                         )
                     )
@@ -1175,9 +1177,10 @@ class ReviewRepairLoop:
             day = item.get("day")
             affected = item.get("affected_players") or []
             if item.get("counterfactual_type") == "vote":
-                item["evidence_event_ids"] = [
-                    event["event_id"] for event in vote_events if int(event.get("day") or 0) == int(day or 0)
-                ][:5]
+                snapshot = replay_bundle.vote_snapshot(day) if isinstance(day, int) else None
+                actor = item.get("actor_id")
+                if snapshot and isinstance(actor, str) and actor in snapshot.event_ids:
+                    item["evidence_event_ids"] = snapshot.evidence_for(actor)
             else:
                 names = [name for name in affected if isinstance(name, str)]
                 item["evidence_event_ids"] = self._evidence_from_names_and_day(
@@ -1255,6 +1258,7 @@ def _build_leaderboard_snapshot(review_report: dict[str, Any]) -> dict[str, Any]
 def _compute_per_step_scores(
     state: GameState,
     *,
+    decision_dicts: list[dict[str, Any]] | None = None,
     llm_client: Any = None,
     cascade: bool = False,
 ) -> list[dict[str, Any]]:
@@ -1266,7 +1270,8 @@ def _compute_per_step_scores(
 
     scorer = PerStepScorer(llm_client=llm_client)
     state_dict = _build_state_dict(state)
-    decision_dicts = build_scoring_inputs(state.decision_records, state)
+    if decision_dicts is None:
+        decision_dicts = build_scoring_inputs(state.decision_records, state)
     acts_dicts = build_speech_acts_from_decisions(decision_dicts)
 
     # Run cascade scoring
@@ -1436,11 +1441,24 @@ def generate_published_review_document(
     knowledge_feedback: list[dict[str, Any]] = []
     leaderboard_snapshot = _build_leaderboard_snapshot(review_report)
     # B Track: per-step decision scoring (three-tier cascade when llm_client provided)
+    from backend.eval.post_game import build_scoring_inputs
+
+    inputs = build_scoring_inputs(state.decision_records, state)
     per_step_scores = _compute_per_step_scores(
         state,
+        decision_dicts=inputs,
         llm_client=llm_client,
         cascade=cascade,
     )
+    if status == "approved" and state.winner and state.decision_records:
+        from backend.eval.interactions import interactions
+
+        review_report.setdefault("metadata", {})["interactions"] = interactions(
+            state.players,
+            [e.to_dict() for e in state.events],
+            inputs,
+            state.decision_records,
+        )
     review_report.setdefault("metadata", {})["per_step_scores"] = per_step_scores
 
     # C Track: LLM Judge Panel game-level scoring (optional, heavy)
@@ -1523,5 +1541,6 @@ def reconstruct_review_report(payload: dict[str, Any]) -> ReviewReport:
         strategy_suggestions=[
             _coerce_dataclass(StrategySuggestion, item) for item in payload.get("strategy_suggestions", [])
         ],
+        calibration_info=dict(payload.get("calibration_info") or {}),
         metadata=dict(payload.get("metadata", {})),
     )

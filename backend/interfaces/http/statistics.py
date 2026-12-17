@@ -65,6 +65,8 @@ def leaderboard_role_matrix(
     Filters to all-LLM games by default so heuristic AB-tournament noise from
     other tenants doesn't enter the table. `since_iso` further constrains the
     sample to games finished after a wall-clock cutoff (ISO-8601 UTC).
+    Diagnostics use the same time window but include model seats with fallback
+    decisions regardless of llm_only. Their camp wins count distinct games.
     """
     from backend.infrastructure.persistence.leaderboards import get_role_model_leaderboard
 

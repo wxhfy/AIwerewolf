@@ -1,7 +1,7 @@
 "use client";
 import { browserOnly, waitForTable } from "@/components/table/transport";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import VillageCases from "@/components/table/VillageCases";
 import RoleBook from "@/components/table/RoleBook";
 import VillageTitle from "@/components/table/VillageTitle";
@@ -18,7 +18,16 @@ export default function LobbyPage() {
   const [role, setRole] = useState<Role>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  async function start(mode: Mode) {
+  const starter = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    // The button was disabled while the waiting dialog was open.
+    if (!busy && starter.current) {
+      starter.current.focus();
+      starter.current = null;
+    }
+  }, [busy]);
+  async function start(mode: Mode, trigger: HTMLButtonElement) {
+    starter.current = trigger;
     setBusy(true);
     setError("");
     chime(330);
@@ -77,7 +86,7 @@ export default function LobbyPage() {
             >
               入座
             </button>
-            <button className="lineBtn" disabled={busy} onClick={() => start("watch")}>
+            <button className="lineBtn" disabled={busy} onClick={(event) => start("watch", event.currentTarget)}>
               {busy && !picking ? "开局中" : "旁观"}
             </button>
           </div>
@@ -88,6 +97,11 @@ export default function LobbyPage() {
             <button disabled={busy} onClick={() => setPuzzle(true)}>
               <Icon name="pen" size={18} />村口推理
             </button>
+            {browserOnly && (
+              <button disabled={busy} onClick={() => window.dispatchEvent(new Event("moon-lanterns"))}>
+                <Icon name="moon" size={18} />追狼灯阵
+              </button>
+            )}
           </div>
           {browserOnly && (
             <p className="siteNote">
@@ -124,36 +138,40 @@ export default function LobbyPage() {
             if (!busy) setPicking(false);
           }}
         >
-          <p className="hint">你坐 1 号位。白天点头像问票，听完再决定信谁。</p>
-          <div className="pickRoles">
-            <button aria-pressed={!role} onClick={() => setRole(undefined)}>
-              <Sigil name="random" />
-              随机身份
-            </button>
-            {board.roles.map((r) => (
-              <button
-                key={r}
-                aria-pressed={role === r}
-                onClick={() => {
-                  setRole(r);
-                  chime(520);
-                }}
-              >
-                <Sigil name={roles[r][2]} />
-                {roles[r][0]}
+          <div className="pickContent">
+            <p className="hint">你坐 1 号位。白天点头像问票，听完再决定信谁。</p>
+            <div className="pickRoles">
+              <button aria-pressed={!role} onClick={() => setRole(undefined)}>
+                <Sigil name="random" />
+                随机身份
               </button>
-            ))}
+              {board.roles.map((r) => (
+                <button
+                  key={r}
+                  aria-pressed={role === r}
+                  onClick={() => {
+                    setRole(r);
+                    chime(520);
+                  }}
+                >
+                  <Sigil name={roles[r][2]} />
+                  {roles[r][0]}
+                </button>
+              ))}
+            </div>
+            <p className="roleHint">{role ? roles[role][1] : "身份随机分配。狼队可以互认，其他人各自保密。"}</p>
           </div>
-          <p className="roleHint">{role ? roles[role][1] : "身份随机分配。狼队可以互认，其他人各自保密。"}</p>
-          {error && (
-            <p className="error" role="alert">
-              {error}
-            </p>
-          )}
-          <button className="goldBtn fill" disabled={busy} onClick={() => start("play")}>
-            {busy ? "正在发牌…" : "确认入座"}
-            <Icon name="arrows" />
-          </button>
+          <div>
+            {error && (
+              <p className="error" role="alert">
+                {error}
+              </p>
+            )}
+            <button className="goldBtn fill" disabled={busy} onClick={(event) => start("play", event.currentTarget)}>
+              {busy ? "正在发牌…" : "确认入座"}
+              <Icon name="arrows" />
+            </button>
+          </div>
         </Modal>
       )}
     </Shell>

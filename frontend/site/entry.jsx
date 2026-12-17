@@ -7,9 +7,29 @@ import Excerpt from "../app/demo/replay/page";
 import { prepare } from "./store";
 import "./site.css";
 
+const rulesReady = new Promise(resolve => window.addEventListener("moon-ready", resolve, { once: true }));
+let brush;
+function loadTitle() {
+  if (brush) return brush;
+  const title = new Image();
+  title.fetchPriority = "high";
+  title.src = "./moon/title.webp";
+  brush = title.decode().then(() => {
+    document.documentElement.style.setProperty("--village-title", 'url("./moon/title.webp")');
+  }).catch(() => { brush = undefined; }); // Keep the inline lettering. Retry on return.
+  return brush;
+}
 function App() {
-  useEffect(() => { window.arrival.mounted(); }, []);
   const [route, go] = useState(location.hash);
+  useEffect(() => {
+    window.arrival.mounted();
+    window.dispatchEvent(new Event("moon-mounted"));
+  }, []);
+  useEffect(() => {
+    rulesReady.then(() => {
+      if (document.querySelector(".menu")) loadTitle();
+    });
+  }, [route]);
   useEffect(() => {
     const change = () => {
       const route = location.hash;
@@ -30,6 +50,18 @@ function App() {
   return <Lobby />;
 }
 window.villageStyle.then(() => createRoot(document.getElementById("root")).render(<App />));
+// A fast worker can finish before React mounts. Give the visible images the
+// connection first, without making offline installation depend on a stuck image.
+const lobbyMounted = new Promise(resolve => window.addEventListener("moon-mounted", resolve, { once: true }));
+const firstView = Promise.all([rulesReady, lobbyMounted]).then(() => {
+  if (!("serviceWorker" in navigator) || navigator.serviceWorker.controller || !document.querySelector(".menu")) return;
+  const ink = new Image();
+  ink.src = "./moon/ink.webp";
+  return Promise.race([
+    Promise.allSettled([loadTitle(), ink.decode(), document.fonts.ready]),
+    new Promise(resolve => setTimeout(resolve, 5000)),
+  ]);
+});
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.addEventListener("message", ({ data, source }) => {
     // Activation can overtake queued install messages. Accept the current worker's last
@@ -41,34 +73,30 @@ if ("serviceWorker" in navigator) {
     document.documentElement.style.setProperty("--cache-progress", JSON.stringify(progress));
     document.documentElement.dataset.offlineProgress = progress;
   });
-  window.addEventListener(
-    "moon-ready",
-    () => {
-      navigator.serviceWorker
-        .register("./sw.js", { updateViaCache: "none" })
-        .then((registration) => {
-          // ready never rejects if an initial installation fails.
-          const installing = registration.installing;
-          if (!registration.active && installing) {
-            installing.addEventListener("statechange", () => {
-              if (installing.state === "redundant" && !navigator.serviceWorker.controller)
-                document.documentElement.dataset.offlineReady = "no";
-            });
-          }
-          return navigator.serviceWorker.ready;
-        })
-        .then(() => {
-          const ready = () => {
-            document.documentElement.dataset.offlineReady = "yes";
-          };
-          if (navigator.serviceWorker.controller) ready();
-          else navigator.serviceWorker.addEventListener("controllerchange", ready, { once: true });
-        })
-        .catch(() => {
-          document.documentElement.dataset.offlineReady = "no";
-        });
-    },
-    { once: true },
-  );
+  firstView.then(() => {
+    navigator.serviceWorker
+      .register("./sw.js", { updateViaCache: "none" })
+      .then((registration) => {
+        // ready never rejects if an initial installation fails.
+        const installing = registration.installing;
+        if (!registration.active && installing) {
+          installing.addEventListener("statechange", () => {
+            if (installing.state === "redundant" && !navigator.serviceWorker.controller)
+              document.documentElement.dataset.offlineReady = "no";
+          });
+        }
+        return navigator.serviceWorker.ready;
+      })
+      .then(() => {
+        const ready = () => {
+          document.documentElement.dataset.offlineReady = "yes";
+        };
+        if (navigator.serviceWorker.controller) ready();
+        else navigator.serviceWorker.addEventListener("controllerchange", ready, { once: true });
+      })
+      .catch(() => {
+        document.documentElement.dataset.offlineReady = "no";
+      });
+  });
 }
 prepare();

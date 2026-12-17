@@ -16,6 +16,7 @@ from backend.engine.models import GameState
 from backend.engine.models import Phase
 from backend.engine.models import Player
 from backend.engine.models import Role
+from backend.eval.report_html import HTMLReviewRenderer
 from backend.eval.review import BadCaseReport
 from backend.eval.review import GameMetrics
 from backend.eval.review import LeaderboardAggregator
@@ -181,6 +182,32 @@ def test_b_gate2_all_dimensions_covered() -> None:
         formula = metrics.metadata.get("role_score_formula", "")
         assert "camp" in formula and "role_task" in formula and "vote" in formula
         assert "speech" in formula and "skill" in formula and "survival" in formula
+
+
+def test_b_gate2_report_formula_matches_rule_scores() -> None:
+    document = generate_published_review_document(_full_game_state())
+    metadata = document.review_report["metadata"]
+    assert metadata["score_formula"] == (
+        "0.10*camp + 0.40*role_task + 0.20*vote + 0.10*speech + 0.10*skill + 0.10*survival - mistake_penalty"
+    )
+    assert metadata["player_scores"]
+    for row in metadata["player_scores"]:
+        expected = (
+            10 * row["camp_result_score"]
+            + 40 * row["role_task_score"]
+            + 20 * row["vote_score"]
+            + 10 * (row["speech_score"] + row["skill_score"] + row["survival_score"])
+            - 100 * row["mistake_penalty"]
+        )
+        # The report rounds components to four decimals and scores to two.
+        assert abs(row["final_score"] - max(0, min(100, expected))) < 0.02
+
+
+def test_b_gate2_outcome_marker_is_not_added_to_process_score() -> None:
+    document = generate_published_review_document(_full_game_state())
+    assert " + 胜负加成" not in document.markdown
+    assert "阵营获胜计 10 分" in document.markdown
+    assert "胜负标记" in HTMLReviewRenderer().render(document)
 
 
 # ---------------------------------------------------------------------------

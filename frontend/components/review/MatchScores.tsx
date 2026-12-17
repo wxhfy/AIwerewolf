@@ -26,7 +26,10 @@ export function MatchScores({ matchId, offline }: { matchId: string; offline: bo
     <section className="matchScores" aria-label="终局评分">
       <header>
         <h2>终局评分</h2>
-        <p role="status">{note}</p>
+        <p role="status">
+          <span>{note}</span>
+          {!!rows.length && !offline && <span> · 评分版本 {status.scoreVersion || "未标注"}</span>}
+        </p>
         {!offline && error && (
           <button type="button" className="lineBtn" onClick={review.refresh}>重新读取</button>
         )}

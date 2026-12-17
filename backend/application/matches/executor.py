@@ -97,6 +97,7 @@ def build_game(
     players=None,
     sampled_personas: list[dict] | None = None,
     agent_runtime: AgentRuntime | None = None,
+    day_reply_enabled: bool = False,
     decision_replayer=None,
 ) -> WerewolfGame:
     runtime = agent_runtime or LocalAgentRuntime()
@@ -122,6 +123,7 @@ def build_game(
         for role, bias in strategy_bias_by_role.items():
             role_models[role] = {**dict(role_models.get(role) or {}), "strategy_bias": bias}
         runtime_config["role_models"] = role_models
+    game.day_reply_enabled = day_reply_enabled
     game.decision_replayer = decision_replayer
     runtime.attach(game, runtime_config)
     return game
@@ -230,6 +232,7 @@ class MatchExecutor:
             rule_pack_id=spec.rule_pack_id,
             phase_delay_ms=spec.phase_delay_ms,
             llm_config=spec.llm_config,
+            day_reply_enabled=spec.day_reply_enabled,
             game_id=spec.match_id,
             players=spec.build_players(),
             sampled_personas=spec.personas,

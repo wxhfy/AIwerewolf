@@ -75,6 +75,13 @@ export function LobbyConfigCard(props: LobbyConfigCardProps) {
               ))}
             </dd>
           </dl>
+          {playerCount === 7 && (
+            <p role="status">
+              {zh
+                ? "本桌仅有一名普通村民，首夜出局就会分出胜负。想看多轮辩论，建议选 9 人。"
+                : "The lone Villager can be eliminated on the first night, ending the game. Try 9 seats for more debate."}
+            </p>
+          )}
           <p>
             {props.simulation
               ? zh

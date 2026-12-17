@@ -1,15 +1,47 @@
 // A cold visitor can see the village and every seat before any artwork arrives.
 import assert from "node:assert/strict";
+import { statSync } from "node:fs";
 import { chromium } from "playwright";
+
+// Keep the transparent brush title sharp at 2x, with a separate transfer budget.
+const title = new URL("dist/moon/title.webp", import.meta.url);
+assert.ok(statSync(title).size <= 40 * 1024, "HD title exceeds 40 KiB");
 
 const browser = await chromium.launch();
 let deliver;
 const wait = new Promise(resolve => { deliver = resolve; });
 try {
+    const base = process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/";
+    const slow = await browser.newPage({ reducedMotion: "reduce" });
+    let start;
+    const gate = new Promise(resolve => { start = resolve; });
+    await slow.route("**/worker.js", async route => { await gate; await route.continue(); });
+    const art = [];
+    slow.context().on("request", r => {
+        if (/\.(webp|woff2)$|\/sw\.js$/.test(r.url())) art.push(r.url().split("/").pop());
+    });
+    await slow.goto(base, { waitUntil: "domcontentloaded" });
+    await slow.getByRole("button", { name: "先逛大厅" }).waitFor();
+    assert.deepEqual(art, [], "高清图、字体和离线缓存不能抢规则脚本的带宽");
+    start();
+    await slow.waitForFunction(() => document.documentElement.style.getPropertyValue("--village-title"));
+    assert.ok(await slow.evaluate(async () => {
+        const title = new Image();
+        title.src = "./moon/title.webp";
+        await title.decode();
+        return title.naturalWidth >= 1100;
+    }));
+    await slow.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes");
+    assert(art.includes("ink.webp"));
+    const foreground = await slow.evaluate(() => performance.getEntriesByType("resource")
+        .filter(r => r.name.endsWith(".woff2")).map(r => r.name.split("/").pop()));
+    assert.deepEqual(foreground, ["menu.woff2"], "大厅只使用入口字形，牌桌字体走离线缓存");
+    assert(art.includes("hand.woff2"), "完整牌桌字体仍需离线可用");
+    await slow.close();
     const page = await browser.newPage({ serviceWorkers: "block", reducedMotion: "reduce", viewport: { width: 390, height: 844 } });
     page.setDefaultTimeout(15000);
     await page.route("**/*.webp", async route => { await wait; await route.continue(); });
-    await page.goto(process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/", { waitUntil: "commit" });
+    await page.goto(base, { waitUntil: "commit" });
     const preview = async (selector, pseudo) => {
         const image = await page.locator(selector).evaluate((el, pseudo) =>
             getComputedStyle(el, pseudo).backgroundImage, pseudo);

@@ -19,9 +19,13 @@ body { margin: 0; background: #f1e8cf }
 #arrival[open] { display: grid; place-content: safe center }
 #arrival [hidden], #arrival:not([open]) { display: none }
 #arrival::backdrop { background: #f2ead4 }
-#arrival .mountains { display: block; width: min(84vw, 400px); margin: 0 auto -8px }
+#arrival .mountains { display: block; width: min(90vw, 62vh, 620px); margin: 0 auto -8px }
 #arrival strong { font: 600 clamp(30px, 6vw, 42px)/1.4 "Songti SC", SimSun, serif; letter-spacing: .35em; padding-left: .35em }
-#arrival p { margin: 8px auto; font: inherit }
+#arrival p { margin: 8px auto; font-size: clamp(13px, 3.8vw, 17px) }
+#trail { display: flex; justify-content: center; align-items: center; gap: 9px; height: 38px; color: #823e26 }
+#trail .origin { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+#trail b { font: 600 18px/1.65 "Songti SC", serif; padding: 0 6px; border-block: 1px solid #93482669 }
+#lights :not([data-lit]) > svg .wolf { display: none }
 #arrival button {
   box-sizing: border-box;
   font: inherit;
@@ -35,25 +39,26 @@ body { margin: 0; background: #f1e8cf }
 #arrival button:focus-visible { outline: 2px dashed #923821; outline-offset: 2px }
 #lights {
   position: relative;
-  width: min(91vw, 380px);
-  margin: 16px auto 0;
+  width: min(94vw, 720px);
+  margin: 22px auto 0;
   display: flex;
   justify-content: center;
 }
 #lights::before { content: ""; position: absolute; inset: -12px 0 auto; height: 18px; border-bottom: 1px solid #785a35; border-radius: 0 0 50% 50% }
-#lights button { width: 19%; height: 106px; position: relative; color: #796b50 }
-#lights button:nth-child(2n) { padding-top: 4px }
-#lights button:nth-child(3) { padding-top: 6px }
-#lights button svg { display: block; width: min(16vw, 62px); margin: auto; overflow: visible; transform-origin: 50% 0 }
-#lights button::after { content: attr(data-key); font-size: 13px; font-variant-numeric: tabular-nums }
+#lights button { width: 19%; height: clamp(108px, min(28vw, 21vh), 192px); position: relative; color: #796b50 }
+#arrival #lights button { display: flex; flex-direction: column; align-items: center; padding-top: 2px }
+#arrival #lights button:nth-child(2n) { padding-top: 5px }
+#arrival #lights button:nth-child(3) { padding-top: 6px }
+#lights button svg { display: block; width: min(17vw, 12vh, 120px); overflow: visible; transform-origin: 50% 0 }
+#lights button::after { content: attr(data-key); font: 18px Georgia, serif }
 #lights button[data-lit] { color: #a4301a; font-weight: bold }
 #lights [data-lit] svg { filter: drop-shadow(0 5px 9px #e68d2d88) }
 #lights [data-lit] .shade { fill: #c03920 }
 #lights [data-lit] .rib { stroke: #ffd88e }
-#arrival #streak { display: block; color: #923821; min-height: 26px; font-size: 15px }
+#arrival #streak { display: block; color: #923821; min-height: 26px; font-size: 16px }
 #arrival .meter {
   position: relative;
-  width: min(62vw, 272px);
+  width: min(62vw, 400px);
   margin: 23px auto 12px;
 }
 #percent {
@@ -76,12 +81,17 @@ body { margin: 0; background: #f1e8cf }
 #arrivalText { font-size: 14px; letter-spacing: .04em; font-variant-numeric: tabular-nums }
 #arrival .routes { min-height: 54px; margin-top: 12px }
 #arrival .routes button { padding: 7px 20px; color: #873520; border: 1px solid #96371f99; font-size: 16px }
+#arrival .routes #caseReward { color: #fff5d9; background: #923821; margin-left: 6px }
 @media (prefers-reduced-motion: no-preference) {
   #arrival progress::-webkit-progress-value { transition: width .14s linear }
   #arrival progress:indeterminate { animation: arrivalBrush 1.6s ease-in-out infinite alternate }
   @keyframes arrivalBrush { from { background-position-x: 0 } to { background-position-x: 100% } }
   #lights [data-lit] svg { animation: lanternSwing 1.5s ease-in-out infinite alternate }
   @keyframes lanternSwing { from { transform: rotate(-6deg) } to { transform: rotate(6deg) } }
+}
+@media (max-height: 630px) {
+  #arrival .mountains { width: min(80vw, 300px) }
+  #arrival #lights, #arrival .meter { margin-top: 10px }
 }
 @media (max-height: 520px) {
   #arrival .mountains { display: none }
@@ -91,6 +101,11 @@ body { margin: 0; background: #f1e8cf }
   #arrival .routes { margin-top: 5px; min-height: 42px }
   #lights button { height: 86px }
   #lights button svg { width: 48px }
+}
+@media (max-height: 365px) {
+  #arrival strong { display: none }
+  #trail { height: 31px }
+  #arrival #lights { margin-top: 4px }
 }
 #arrival > div:focus { outline: none }
 @media (prefers-reduced-motion: no-preference) {

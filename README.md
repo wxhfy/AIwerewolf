@@ -10,7 +10,22 @@
 
 [播放演示](https://wxhfy.github.io/AIwerewolf/demo/) · [下载 MP4](https://raw.githubusercontent.com/wxhfy/AIwerewolf/main/docs/assets/moon-village.mp4)　前 32 秒是九人单机入座，随后切到另一局七人历史回放。第 49 秒起可查看七位玩家的评分。无声，含中文字幕。
 
-**[开局与玩法](docs/game/quick-table.md)** · [在 Codespaces 演练模型房](https://codespaces.new/wxhfy/AIwerewolf) · [无密钥容器演练](DEPLOY.md#无密钥演练) · [架构图](docs/architecture/README.md) · [评分与跨局经验](docs/architecture/track-b-c.md) · [构建与发布](docs/CI_CD.md)
+**[开局与玩法](docs/game/quick-table.md)** · [在 Codespaces 演练模型房](https://codespaces.new/wxhfy/AIwerewolf) · [无密钥容器演练](DEPLOY.md#无密钥演练) · [系统架构](#系统架构) · [评分与跨局经验](docs/architecture/track-b-c.md) · [项目评分与验收](docs/architecture/rubric.md) · [构建与发布](docs/CI_CD.md)
+
+## 系统架构
+
+[![单机桌在浏览器保存。自托管快速桌按版本提交，模型房经分席决策、规则裁决、持久化进入复盘与学习。](docs/assets/system-layers.svg)](https://wxhfy.github.io/AIwerewolf/architecture/)
+
+| 设计问题 | 如何处理 | 验证依据 |
+| --- | --- | --- |
+| 断网前投的票，重试会不会多算一次？ | 单机桌在 IndexedDB 事务中核对版本。自托管快速桌用原版本与内容重试，冲突时返回 409 | [第 6 版提交后丢失回执](docs/architecture/BACKEND_SKELETON.md#快速桌的版本) |
+| 模型怎么避免看到其他玩家的暗票？ | 同轮先冻结分席视角，再分批推理。由规则引擎确认实际动作 | [密封投票](docs/agents/AGENT_HARNESS_V2.md#密封投票) · [并发回归](tests/test_vote_scheduling.py) |
+| 服务中断后谁接手？ | 数据库租约决定写入权，新进程从检查点恢复。模型已返回、尚未提交时仍可能重复调用 | [故障接管](docs/architecture/operations.md#worker-中断与双实例竞争) |
+| 有了复盘，为什么下一局还没采用建议？ | Track B 按实际行动评分。Track C 核对来源、审核和独立局数，下局首次领取时冻结可用建议 | [评分与回流](docs/architecture/track-b-c.md) |
+
+[系统全图与故障处理](https://wxhfy.github.io/AIwerewolf/architecture/) · [分层实现](docs/architecture/README.md) · [跟着一次改票读代码](docs/architecture/walkthrough.md)
+
+## 选择运行方式
 
 | 入口 | 你能做什么 | 启动条件 |
 | --- | --- | --- |
@@ -18,7 +33,7 @@
 | 自托管首页 → 入座 | 坐在 1 号位，查验、救人、发言或投票。其他人只会根据自己的线索行动 | 前端和 API，其他席位为本地策略 |
 | 自托管首页 → 旁观 | 观察所有身份，暂停、单步、倍速，按章节和票型回看 | 同上，无需模型密钥 |
 | 模型房 `/arena` | 让 7–12 名模型玩家完成一局，追踪决策、实际动作与赛后报告 | 数据库、模型配置、Match Worker 和 Analysis Worker |
-| 七人局选段 `/demo/replay` | 浏览预置片段，了解角色和回放界面 | 前端，无需登录 |
+| 七人局选段 `/demo/replay` | 在「警徽迷局」里核对原话和明票，猜猎人的最后一枪 | 前端，无需登录 |
 
 ![九人局实机画面，右侧可以查阅发言和票型](docs/assets/table.jpg)
 
@@ -32,7 +47,7 @@
 
 离开后在原浏览器的「对局簿」继续。单机版直接在浏览器里运行快速桌，首次打开无需加载 Python。每次发布前都会逐步核对浏览器与服务端的对局结果。清除站点数据会删除存档。七人选段来自一场历史对局。
 
-首次打开时，可以点红灯，或用数字键 1–5 接灯。选「先逛大厅」就能翻阅八种身份的「角色图鉴」，也能在「村口推理」里挑战三组证词。想直接开始，等进度条走完就会自动进村。桌上点发言可展开全文，右上角可开启音效。详见[玩法与离线说明](docs/game/quick-table.md)。
+首次打开可以玩「追狼灯阵」。从红灯出发，按足迹左右移动，连中五次守住村口。也能先逛大厅，翻阅八种身份的「角色图鉴」，在「村口推理」里辨狼或改一张票试着翻案。想看真实模型对战，打开「七人选段」，跟着两次传徽，在第三夜替猎人选人。详见[玩法与离线说明](docs/game/quick-table.md)。
 
 ## 用 GitHub 体验模型房
 
@@ -74,19 +89,6 @@ BACKEND_ORIGIN=http://127.0.0.1:8000 PORT=3001 npm start
 - **故障恢复**。PostgreSQL 保存对局进度、任务和事件。Redis 协助限流与唤醒。可选 Kafka 投递完局和分析结果，Grafana 可按对局查看处理过程。详见[值班与恢复手册](docs/architecture/operations.md)。
 
 ## 仓库地图
-
-[交互架构图](https://wxhfy.github.io/AIwerewolf/architecture/)里的每一步都能打开源码。想跟着代码跑一遍，可以从[一张放逐票的来历](docs/architecture/walkthrough.md)开始。
-
-```mermaid
-flowchart TB
-  Board[共享牌桌 MatchBoard] --> A[Pages 单机版]
-  Board --> B[自托管快速桌]
-  Board --> C[自托管模型房]
-  A --> JS[浏览器 Worker] --> Local[(本机 IndexedDB)]
-  B --> Q[FastAPI 重演操作] --> DB[(服务端数据库)]
-  C --> M[对局进程与模型] --> DB
-  DB -->|仅模型局| Review[复盘评分与经验审核]
-```
 
 | 想修改的内容 | 先看这里 |
 | --- | --- |

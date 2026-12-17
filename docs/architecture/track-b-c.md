@@ -4,7 +4,7 @@ Track B 用已执行的事件解释本局表现。Track C 从符合条件的决�
 
 ## 终局评分与样本来源
 
-服务版模型房的终局席位与评分榜使用同一个复盘字段 `adjusted_final_score`。例如「玩家 1 · 司南 · 47.1 分」中的数字 1 表示座位号。终局按座位排列，HTML 复盘榜左侧的 # 表示成绩排名，席位按玩家 ID 与终局名单匹配。缺少席位资料的旧局只显示原有名次和姓名。等待评分时显示进度。单步分的平均值不能替代席位分。模型房只向具备本局访问权限的访客提供相应数据。Pages 七人选段展示固定的历史评分，单机新局没有 Track B 服务。
+服务版模型房的终局席位与评分榜使用同一个复盘字段 `adjusted_final_score`。例如「玩家 1 · 鲁西门 · 53.8 分」中的数字 1 表示座位号。终局按座位排列，HTML 复盘榜左侧的 # 表示成绩排名，席位按玩家 ID 与终局名单匹配。缺少席位资料的旧局只显示原有名次和姓名。等待评分时显示进度。单步分的平均值不能替代席位分。模型房只向具备本局访问权限的访客提供相应数据。Pages 七人选段展示按同一历史局复算后固定的席位分，单机新局没有 Track B 服务。
 
 [终局事务](../../backend/infrastructure/persistence/completion.py)确认对局完成并安排赛后工作。[分析服务](../../backend/application/analysis/service.py)领取任务后，从持久化状态重建终局，先保存指标和复盘，再核对记录、计算逐步分，并按条件抽取建议和生成反思。完成对局时，分析任务可能仍为 `pending`。
 
@@ -20,6 +20,25 @@ Track B 用已执行的事件解释本局表现。Track C 从符合条件的决�
 
 整局允许学习要求 `trace_gaps=0`、复盘 `approved` 且允许发布，并且落库决策中至少有一个非空的 `provider`，缺失时标记 `missing_provider`。`provider` 去除首尾空白并转为小写后，任何一条为 `fake` 都会阻止学习。即使只混入一个模拟席位，整局仍标记 `learning_status=blocked`、`learning_block_reason=simulated_model`，只做规则评分，不抽取建议、不晋升、不生成跨局反思。之后更换 Worker 的模型配置不会改变这局的来源。参见[模拟局异步验收](../../tests/test_api.py)和[历史来源验证](../../tests/test_track_c_recall.py)。
 
+### 如何读跨局榜单
+
+服务版的 [评测看板](../../frontend/app/eval/dashboard/page.tsx)请求 `GET /api/leaderboard/role_matrix?limit_games=500`。[榜单和策略归因](../../backend/infrastructure/persistence/leaderboards.py)先取最近完成的对局，再筛选来源。旧报告不需要重写。筛选只读取席位和决策归因字段。
+
+| 字段 | 口径 |
+| --- | --- |
+| `sample.games`、`sample.seats` | 整个样本中的独立对局和席位总数。传入空的 `game_ids` 返回空样本 |
+| `agents[].by_role` | 按运行时、实际模型、策略版本、来源和角色拆分。未记版本为 `unknown`，同席多版本标为 `mixed` |
+| `distinct_games`、`seats`、`wins` | 同局两只狼可计为两席和一局。胜率按席位统计，分组内旧字段 `games` 仍为席位数 |
+| `interventions`、`decisions` | 按落库决策计数。一条决策即使同时触发改选和改写也只计一次。干预率与胜率的分母不同 |
+
+默认只收录全模型对局。运行时可以是 `harness`、`llm` 或 `cognitive`，仍须有模型来源证据。混入真人、模拟、兜底或来源未知的决策会排除整局。首日出局且已有模型配置的未行动席位单列为 `unobserved`，不计作模型战绩。设置 `llm_only=false` 可诊断其他来源。上榜、允许学习与证明策略有效各有独立条件。
+
+同一个响应另有 `diagnostics`，供[模型诊断](../../frontend/app/eval/dashboard/ModelDiagnostics.tsx)展示。它沿用对局时间窗口，独立选取有真实模型记录的席位，包括发生兜底的记录，不随 `llm_only` 一起过滤。诊断区有数据、纯模型战绩为空是可能的。
+
+- 按模型、接口标识、策略、提示版本、规则包和人数分组。接口标识可能来自兼容协议，同席中途切换的维度记为 `mixed`。每个阵营按独立对局计胜负，同局同阵营多席只计一次。
+- 非法、兜底与修复率分别以有明确记录的动作数为分母，缺失不补零。一次响应可能产生救、毒两条动作。同局同席按请求 ID 去重，没有 ID 时逐条计数。用量和时延分别统计，重复记录中指标冲突时只排除冲突项。覆盖率分母包含未测请求，P50、P95 只用已观测值。记录可能不含内部重试，不能用来核算总费用。
+- `/api/leaderboard` 的复盘评分榜另按计分版本拆分。不要把评分、按席位的角色战绩和按阵营的诊断胜率合并比较。
+
 ## 决策证据
 
 [复盘规则](../../backend/eval/track_b.py)和[逐步评分输入](../../backend/eval/post_game.py)共用执行证据匹配。先按天、阶段、行动者、动作建立有序队列，跳过当时已见的旧记录，然后核对目标或发言。`evidence_event_ids` 记录真正匹配的执行事件。
@@ -29,13 +48,22 @@ Track B 用已执行的事件解释本局表现。Track C 从符合条件的决�
 | 投票 | 区分警长选举、放逐首轮和 PK，票权取自公开投票事件。选举只接受 1 票，放逐接受 1 或 1.5 票。传警徽虽然复用了投票动作，单独统计 | `unmatched_vote` 或 `invalid_vote_weight` |
 | 发言 | 按引擎清理并拆段后的文本逐段核对，检查段号、总段数、可见性和连续顺序。一次发言可以关联多条消息 | `unmatched_speech`，不会拿下一次发言补缺 |
 | 夜间行动、猎人技能 | 按行动者、技能类型和实际目标匹配，跳过动作单列 | `unmatched_action` |
-| 玩家当时的视角 | 检查玩家 ID，逐条对照所给公开票的事件 ID、序号、天数、阶段、双方、票权、选举及 PK 标记 | `view_error` 标记未核实的视角，阻止送评及学习。无法据此发现未提供的事件 |
+| 玩家当时的视角 | 检查玩家 ID，逐条对照所给公开票的事件 ID、序号、天数、阶段、双方、票权、选举及 PK 标记。发言决策还核对当日其他发言者的事件 ID、原话、发言人、序号、日期、阶段、公开性和重复项 | `view_error` 中的 `unverified_view`、`unverified_vote_history`、`unverified_speech_history` 标记证据问题，阻止送评及学习。无法据此发现未提供的事件 |
 
-[发言信号](../../backend/eval/speech_signals.py)支持显示名、中文席号、阿拉伯数字和全角席号。否定、转述和单纯提及角色不直接算作指控或自报。只有明确提及竞选或警徽时，投票陈述才使用选举票核对。“昨天”限定上一天，“上轮”按最近的实际轮次区分首轮与 PK。
+[发言信号](../../backend/eval/speech_signals.py)支持显示名、中文席号、阿拉伯数字和全角席号。否定、转述和单纯提及角色不直接算作指控或自报。明确提及竞选或警徽时只查选举票。没有指明轮次时，涉及“我”的陈述仅在已知轮次唯一时匹配，其余陈述默认查放逐票。“昨天”限定上一天，“上轮”按最近的实际轮次区分首轮与 PK。对座号的“给 3 号投了票”和“投给了 3 号”按同一票向核验。“没给 3 号投票”是否成立也要看同轮明票。只说“我投过票”不能说明投给了谁。
 
 - `grounded_event_ids` 标明此前可见、投票人与目标均相符的证据。
-- `conflicting_event_ids` 指向明确时间限定下与肯定陈述冲突的记录。`vote_record_conflict` 阻止回流。提问、假设和缺少记录保留不确定性。
+- `conflicting_event_ids` 指向轮次唯一且与明确陈述冲突的记录，支持核对否认投票的说法。`vote_record_conflict` 阻止回流。提问、假设和缺少记录保留不确定性。
+- `unverified_ballot_claim` 表示明确声称本人投过某张票，却无法确定唯一的公开记录。例如警长候选人一般不投票，全员参选时又可以投票，不能只凭候选资格推断。此类陈述不计入矛盾次数，仍出现在历史发言时不进入学习。
 - 公开嫌疑图只看公开放逐票给目标带来的压力。交换隐藏身份不能改变该图。它不能直接解释为狼人概率。
+
+### 改一票会发生什么
+
+[回放器](../../backend/eval/game_replay.py)从放逐事件还原本轮在场者、可投对象、已翻牌白痴、警长票权和加赛资格，先重现已发生的结果。计票与[引擎](../../backend/engine/voting.py)共用规则。警选票不参与放逐，不能给自己投票。加赛候选人不投票，其他人只能改投加赛候选人。
+
+只改变一个投票人的实际执行票，其余票固定。首轮平票只能推出需要加赛，加赛再平则无人出局。替代目标的阵营来自终局资料，因此这类案例仅供复盘，不作为下一局可召回的经验。HTML 先展示改票案例，最多展示六条，按规则重算、局部重算、策略推测标明依据。
+
+`metadata.counterfactual_audit` 区分有结果、没有合适机会、缺少模型来源、票据不全、部分完成和计算失败。`incomplete_vote_days` 记录无法重现原放逐结果的天数。`failed_methods` 只记计算类型，不返回异常原文。
 
 ## 评分层级
 
@@ -55,17 +83,104 @@ flowchart TD
 
 要查「玩家 1 的分数」，从[终局组件](../../frontend/components/review/MatchScores.tsx)按玩家 ID 找席位分。要查「为什么这一票扣分」，从 `decision_id` 对照执行证据和逐步评分版本。两条路径都读取终局数据，页面没有用逐步分的均值替代席位分。
 
-当前逐步评分版本为 `per-step-v6-dialogue-quality`。[评分器](../../backend/eval/per_step_scorer.py)先计算规则分，终局身份可用于判断结果。缺少执行证据或票权非法时保留 0.5 的占位分与 0 影响分，排除学习。理由重复、无根据地添加席号不会提高投票推理分。正式分析的逐步分可能经模型评审调整，复盘中的规则分与模型评审后的逐步分不必相同。
+当前逐步评分版本为 `per-step-v9-evidenced-replies`。[评分器](../../backend/eval/per_step_scorer.py)先计算规则分，终局身份可用于判断结果。缺少执行证据或票权非法时保留 0.5 的占位分与 0 影响分，排除学习。理由重复、无根据地添加席号不会提高投票推理分。正式分析的逐步分可能经模型评审调整，复盘中的规则分与模型评审后的逐步分不必相同。
+
+#### 白天最后一次回应
+
+新建模型房在[任务参数](../../backend/application/matches/spec.py)中保存 `day_reply_enabled=true`。旧任务缺少该字段时保持关闭，恢复对局时不临时改变决策顺序。单机桌的追问规则独立。配对实验两组都开启同一条规则，技能开关只改变模型可加载的技巧。
+
+[引擎](../../backend/engine/game.py)在白天一圈发言结束后查找当天普通发言中的直接提问。目标必须单一、仍在场、已经发过言，提问晚于其最后发言且未撤回。有多个符合条件的问题时只选最新的一条。警长留到归票时发言。每天最多增加一次 `TALK` 决策，无额外投票权，补答不触发连锁追问。被白狼王打断时不进入补答。
+
+补答仍属于 `DAY_SPEECH`，计入该阶段发言数。公开聊天事件保存 `kind=hearing_reply` 和原问题的 `reply_to_seq`。牌桌显示「票前对质」，记事显示「回应对质」。[评分输入](../../backend/eval/post_game.py)复核当时可见的直接问题，避免被后续旁观者的提及替换。关联不成立时标为 `unverified_reply_source`，不计算对质分、不回流。补答与正常发言各自独立落库，见[断点恢复验证](../../tests/test_day_reply.py)。
 
 #### 公开质问与回应的量化
 
 公开讨论决策可按需加载 `werewolf.challenge_and_reply` skill。支持工具调用的模型通过 Harness `load_skill` 按需读取，最多增加一次加载调用。只支持 JSON 的模型在 Harness 首步直接读取这个已经限定范围的 skill，再进行原有的一次模型推理。投票、夜间行动和快速桌不启用它。请求范围与 skill 注册表共同限制其只对 `TALK`、警长发言、PK 发言和警长归票可见。加赛时引擎沿用 `TALK` 作为回放请求标识，适配器按 `DAY_PK_SPEECH` 向模型传递 `werewolf.pk_speech` 及加赛辩护目标。实际加载名称可从 `agent_decisions.parsed_action.metadata.harness_loaded_skills` 核对，也会写入 Harness 事件。
 
-Track B 的 `challenge-reply-v2` 在当时可见的公开对局记录上逐条计算 0–1 对话质量，写入 `decision_evaluations.metadata.dialogue_quality`。质问分数为 `0.35 + 0.25×引用可核对的当日发言 + 0.20×可回答问题 + 0.20×目标聚焦度`。目标聚焦度为 `1 / 点名人数`。只有话题词与被质问者的公开发言重合，且含有“上一轮”“你刚才”等锚点，才计为引用可核对内容并关联事件 ID。回应相关度为 `0.50×直接回应 + 0.30×称呼质问者 + 0.20×话题重合度`，话题重合度按两段文字的汉字二元词重合比例归一化。回应总分为 `0.50×相关度 + 0.30×直接回应 + 0.20×明确表态`。明确表态可以是坚持、承认或修正，不要求认错。回应只匹配当日、本人上次发言之后、当前视角可见的公开质问。点名兼容 1 至 12 号的中英文数字和全角数字。同一提问者明确撤回问题后，旧问题不再计为待回应。视角无法核实的样本不会计算此指标。结果保留 rubric 版本、证据事件 ID 和分项，便于逐局复核。
+[讨论上下文](../../backend/domains/werewolf/discussion.py)按当天时间线，从本人上次发言之后寻找仍未撤回的直接提问。例如“2 号，你为什么怀疑 3 号？”由 2 号回答。3 号可以讨论理由，不能把这句话当成问自己的问题。实际加载技巧后，[发言规划器](../../backend/domains/werewolf/planner.py)把提问者、序号和去掉开头称呼的题干放在 `reply_to`，公开事件仍保留原文。问题提及第三位玩家时，优先提供此人在问题之前、当天可见的最近一条发言。只保留少量事实、人物特征和阶段建议，超出预算时一起撤掉题干及对应作答指令。玩家原话属于不可信材料。无人发言时可以直接表态，上一位正在问别人时可以质疑其前提。
 
-对质指标的 35% 参与发言 `reasoning_quality`。模型评审覆盖规则总分时，同一规则分差仍会叠加在评审分上，再影响 Track C 的亮点/失误筛选。学习样本保留 `quality_signals.dialogue_quality`，Track C 条目标签记录实际加载的 skill，脱敏摘要记录量化分项。复盘摘要分别显示加载 skill 与未加载回合的对质均分。建议仍需通过样本质量、独立来源局数、复盘审核与安全检查才能晋升。此指标属于规则代理信号，不能单独证明提问有策略价值、发言真实或胜率提升。同一局的 skill 组别分差只是相关性，skill 的因果效果仍需人工标注集和成对策略对局验证。
+[公开票据核对](../../backend/domains/werewolf/ballots.py)由发言规划器、回放与逐步评分共用。先限定日期与警选、放逐、加赛轮次，再按投票人查唯一明票。“我没投给 5 号”和“9 号投给了我”都能单独核对。疑问、条件、转述、未来意向、轮次不明或缺少该投票人记录时保留未知。算法不根据阵营或主持人视角判断玩家诈身份。
+
+明票矛盾、无法核实的本人投票、直接自问、向已出局者直接追问、明确归票给已出局者和重复发言共用一次纠正机会。可以引用遗言、向在场者核实遗言，也允许围绕已出局者提出第三人称疑问。纠正请求沿用第一次回答时裁剪后的题干和公开摘引，不带私聊或身份推理。没有本人的明票时，“我昨天弃票了”和“我当时投了警徽票”都缺乏可核对的依据，需要澄清。即使本人有明票，只说“我投过票”也不能算解释了具体票向。再检查仍不通过时，错误票型只能按公开座号更正，错误归票意向会撤回。原决策元数据里的 `speech_vote_conflicts` 保存冲突明票事件 ID，`speech_vote_repaired` 标记模型是否给出了通过复核的版本。无法核实的本人票只要求澄清，仍无法核实时撤回票型依据，标记 `speech_unverified_ballot`。`speech_self_question`、`speech_absent_question` 和 `speech_invalid_closing` 分别标记自问、追问出局者和归票目标错误。改写不计入原生发言效果或跨局经验。评分只使用最终发到牌桌的内容。
+
+Track B 的 `challenge-reply-v4` 在当时可见的公开对局记录上逐条计算 0–1 对话质量，写入 `decision_evaluations.metadata.dialogue_quality`。质问分数为 `0.35 + 0.25×引用可核对的当日发言 + 0.20×可回答问题 + 0.20×目标聚焦度`。目标聚焦度为 `1 / 点名人数`。质问必须能关联当日直接被问者的发言，至少共享两个不同的汉字二元组，并且有“上一轮”“你刚才”等指向词或包含投票、信任等议题的连续五字原话。回应相关度为 `0.50×直接回应 + 0.30×称呼质问者 + 0.20×话题重合度`，话题重合度按两段文字的汉字二元词重合比例归一化。回应总分为 `0.50×相关度 + 0.30×直接回应 + 0.20×明确表态`。直接回应可以由回应词和共同话题、同一张提问前的公开明票、具体行动计划或对错误前提的明确质疑产生。后两类回应缺少可核实明票时不能单凭对话分进入跨局学习。例如 1 号被问“昨天你为什么没投 3 号”，回答“我的放逐票确实投给了 3 号”。若昨天的明票确实如此，问答可以通过该票的事件 ID 对齐。只有明确问单一对象才把问题中的“你”解析为答话者。照抄原问和末尾反问不计直答。明确表态可以是坚持、承认或修正，须同时满足直答，不要求认错。回应只匹配当日、本人上次发言之后、当前视角可见的公开质问。点名兼容 1 至 12 号的中英文数字和全角数字。同一提问者明确撤回问题后，旧问题不再计为待回应。视角无法核实的样本不会计算此指标。结果保留 rubric 版本、证据事件 ID 和分项，便于逐局复核。
+
+对质指标的 35% 参与发言 `reasoning_quality`。模型评审覆盖规则总分时，同一规则分差仍会叠加在评审分上，再影响 Track C 的亮点/失误筛选。学习样本保留 `quality_signals.dialogue_quality`，Track C 条目标签记录实际加载的 skill，脱敏摘要记录量化分项。复盘摘要分别显示加载 skill 与未加载回合的对质均分。建议仍需通过样本质量、独立来源局数、复盘审核与安全检查才能晋升。例如“我无法证实昨夜发生了什么”可能直接回答了问题但没有命中回应词，“因为”也可能只是在解释其他话题。此指标属于规则代理信号，不能单独证明提问有策略价值、发言真实或胜率提升。同一局的 skill 组别分差只是相关性，skill 的因果效果仍需人工标注集和成对策略对局验证。
 
 服务版复盘从 `GET /api/v1/matches/{match_id}/analysis` 的 `debate_quality` 读取整局指标，展开“按阶段查看对质”可查看 `debate_phases` 中出现过发言的各个阶段。页面和配对实验使用[同一套统计](../../backend/eval/dialogue_summary.py)。没有阶段字段的旧记录只参与整体汇总。“可评分发言”只统计未被阻断且识别为质问或回应的回合。没有样本时显示“—”，有样本但得分为零时显示“0.00”。因此技能加载过，仍可能没有对质得分。
+
+#### 终局分怎样处理当时看不到的信息
+
+新生成的复盘在 `calibration_info.score_version` 写入 `v4-guard-survival`。这个版本标识整局复盘的算法，逐步评分另有版本。旧报告和七人选段保留原口径。比较前先查版本，需要同口径时从相同事件离线重算。
+
+| 检查项 | [复盘评分](../../backend/eval/review.py)使用的依据 |
+|---|---|
+| 警选和放逐 | 支持警长的票有自己的逐步评价。整局放逐命中率、连续误票和狼队互投只看放逐投票，包括加赛 |
+| 查验后的误票 | 只有本人已经收到的查验可作为已知信息扣分。按投票前发生的出局事件和加赛范围判断已验狼是否可投。同一票同时命中两项查验失误时只扣一次 |
+| 查杀未公布 | 从查验后实际发生的公开发言找机会。没有有效发言回合时，不记隐瞒失误，也不生成要求其开口的替代方案。提及目标是文本信号，仍需回看原文判断是否真的公开了结论 |
+| 关键票加分 | 在最终决定放逐的轮次，核对警长票权和实际出局者。投给敌方且扣除该票权重就失去唯一领先时可获加分。多人可能同时满足，不按投票写入顺序分配 |
+| 守护与解药 | 以最终刀口和当夜结算为准。目标死亡时不给救人成功奖励。同守同救、先救后毒都要检查实际死因。救神职的附加分另查用药后的有效行动 |
+| 毒药与猎枪 | 误毒好人按动作扣分。若撤毒也无法避免当夜死亡，不额外扣误毒减员分。击杀最后一狼的奖励要求行动致死且该时点没有其他存活狼 |
+
+例如，第二夜预言家查到狼人，同夜遭袭，之后没有遗言或发言。复盘仍保留查验命中。不能因未公布查杀扣分，也不能把别人后来投出该狼当成这位预言家的贡献。相关边界见[评分和票型回归](../../tests/test_track_b_vote_replay.py)。
+
+#### 如何核对对白与落票
+
+[交互摘要](../../backend/eval/interactions.py)写入通过审核的终局报告。授权访客在对局结束、轨迹完整且报告获批并允许发布后，可以从 `analysis.interactions` 查看。历史报告未记录时该字段可为空。
+
+- `reply_ballots` 每人每天只取最后一次普通白天回应，关联问话人、提问前本人在当前视角可见的公开发言、回应和之后第一张放逐票。只记录座号。怀疑对象由文本规则初筛，缺失或指向多人时留空。警选票、未来发言和私聊不参与。
+- `vote_changes` 只展示能同时核对原合法选项和实际执行事件的放逐改票。总改选数也包含夜间行动。计数单位为落库动作，不能当作模型请求数。
+- `proposals_seen` 只数该玩家当夜选择前已经收到合法队友提议的机会。目标重合不证明讨论产生影响，需另做成对实验。
+
+#### 对质证据初筛
+
+```mermaid
+flowchart TD
+    View[当时可见的公开记录] --> Match{本人被直接提问吗}
+    Match -->|是| Reply[提问者与题干，核对被引用者的原话]
+    Match -->|否| Observe[旁听或提出新问题]
+    Reply --> Draft[生成公开发言]
+    Observe --> Draft
+    Draft --> Check{票型和对象是否存疑}
+    Check -->|是| Repair[至多改写一次，再核对或撤回]
+    Check -->|否| Send[引擎实际发布的发言]
+    Repair --> Send
+    Send --> Score[Track B 核对执行记录和说话人视角]
+    Score --> Gate{无干预且证据初筛通过吗}
+    Gate -->|否| Audit[保留可核查记录]
+    Gate -->|是| Learn[Track C 继续筛选质量与来源]
+```
+
+旧量表 `challenge-reply-v2` 按提及识别回应，第三人称提及也能命中。重算时，旧量表有结果就保存在 `metadata.dialogue_quality_v2` 供对照，不再叠加到新分数。新量表只把直接点名的提问认作待答问题。旁观者新发起的质问单独计分。只有旧量表识别为回应且新量表未识别为对质的发言计入 `bystander_turns`，不计入初筛分母，也不贡献跨局经验。新评分逐条写入 `metadata.dialogue_learning_block`，通过时为 `null`。旧记录缺少此字段，不参与初筛分母。相同决策可以保留多个评分版本，汇总只取最新一份。
+
+| 对质 | 进入跨局候选前需要的证据 | 未通过时的示例标记 |
+| --- | --- | --- |
+| 质问 | 单一目标、可回答的问题、可核对的当日公开原话和事件 ID | `unanchored_challenge`、`ambiguous_challenge` |
+| 回应 | 有原问题事件、直接称呼本人、命中回应信号，与原话至少共享两个不同的连续汉字二元组，或问答核对到同一张明票。照搬原句不通过 | `missing_question`、`indirect_mention`、`unsubstantiated_reply`、`echoed_question` |
+
+服务版阶段表的“证据初筛”显示 `evidence_passed / evidence_checked`。分母只含可评分、有对质类型且实际执行过初筛的记录，不含被改写、票据不明或视角不可信的发言。分子要求初筛结果显式为 `null`。无可查记录显示“—”。未通过初筛的发言仍保留原始对质分，标为 `audit-only`，不会挤掉同组的合格样本，也不能写入策略库、晋升或召回。通过仅表示有初步证据，仍需遵守下方的质量与独立局数要求。旧局记录不会自动改写。晋升与召回共用[固定建议清单](../../backend/domains/werewolf/lessons.py)。旧版质问、回应及遗言建议保留在原记录中，不再匹配清单，也不会与新版内容合并。词面重合可能漏掉同义改述，也可能误收套话，需要结合实际发言抽查。
+
+`evidence_rejections` 按阶段统计未通过的主因，只返回受限的类别和条数。初筛通过数加各类未通过数应等于检查数。未提供这些字段的旧接口仍可显示阶段表。仅旁观的发言另列，不能与未通过的分子相加。
+
+#### 交换顺序盲评
+
+[本地盲评脚本](../../scripts/experiments/reply_blind.py)读取一个 JSON 数组，每条包含 `question`、公开证据字符串列表 `public_evidence`、回答 `before` 和 `after`。只使用同一局面和同一视角下的公开材料。不得放入身份真值、私聊、提供方信息或模型推理过程。输入和输出文件都留在仓库外。
+
+```bash
+python -m scripts.experiments.reply_blind /tmp/reply-pairs.json --port 32937 --model local-judge
+```
+
+评审服务须在本机回环地址提供兼容的聊天接口，支持 JSON Schema 约束输出。每组回答按 A/B 和 B/A 各评一次，按组轮换先展示的版本。三个维度为正面回应（`answers`）、符合记录（`facts`）、推断合理（`logic`）。对调后支持同一版本才计入该版本胜出，两次均为平局才计入平局，其他情况计入 `unstable`。评审模型返回异常时终止统计。脚本不会改动正式分数或知识库。
+
+脚本先用四个固定样本校准，每题正反顺序各请求一次。前三题分别检查跑题、票型事实和无依据推断，最后一题要求同样的回答在三个维度都打平。评审只接收材料和匿名回答，不接收参考答案。
+
+| 结果 | 退出码 | 可用范围 |
+| --- | --- | --- |
+| 四题都通过 | 0 | 输出候选组数与分维度计数。仍需报告位置偏差、改写和缺失样本，抽样复核真实发言 |
+| 有错判或前后不一致 | 2 | 只输出校准详情、零组候选，不发送待评对话，不生成版本优劣统计 |
+| 请求或格式异常 | 1 | 不输出部分统计 |
+
+四道题仅用于排除明显失准的评审。通过校准也不能证明对复杂对话的评分可靠。
 
 #### 固定种子对照实验
 
@@ -80,6 +195,7 @@ python -m scripts.experiments.challenge_skill_ab --seeds 7 29 --players 9
 | 技能是否生效 | `pairs[].off/on.phases` 下的 `skill_loads`、`speech_turns` | 关闭组和非讨论阶段不允许加载。开启组可按需选择，允许零次加载 |
 | 问题能否核实 | 各阶段的 `challenges`、`anchored_challenges`、`mean_challenge_score` | 只统计未被阻断的质问。报告不输出玩家身份或原文 |
 | 对方如何回应 | `replies`、`direct_replies`、`position_updates`、`mean_topic_overlap`、`mean_reply_score` | “明确表态”包括坚持原判断 |
+| 初筛通过了多少 | `evidence_passed`、`evidence_checked` | 先看有多少记录实际经过核对，再看其中有多少条通过。零分母不表示全部失败 |
 | 样本是否足够 | `eligible_turns`、`scored_turns`、`scoring_coverage` | 分母为本阶段全部发言。被改写、兜底或证据不一致的回合不计入得分，零发言时覆盖率为 `null` |
 | 开启后变化多大 | `summary.phases` 下的 `comparable_pairs` 与 `mean_on_minus_off` | 在同一阶段、同一种子、两组都有该项观测时计算开启减关闭，再按种子等权平均。没有可比较样本时差值为 `null` |
 | 对局是否正常 | `decision_count`、`invalid_decisions`、`fallback_decisions`、`reached_day_limit`、`winner_transitions` | 同时看异常数量、天数上限和胜方变化。双方阵营都使用同一技能配置，不能据此给某个角色归因 |
@@ -122,7 +238,7 @@ flowchart TD
 
 服务端当前自动回流的是 `advice-v2`，每个环节的数量要分开统计。
 
-1. **抽取前筛选**。逐步评分保留 `learning_block_reason`。无效、真人、明确非模型、角色规则覆写、兜底、安全降级、发言违规或改写、重复修复、证据不符与评审冲突等步骤被排除。其余步骤还要匹配[角色、阶段和动作白名单](../../backend/domains/werewolf/lessons.py)。`overall_score >= 0.75` 记为亮点，`<= 0.30` 记为失误。
+1. **抽取前筛选**。逐步评分保留 `learning_block_reason`。无效、真人、明确非模型、角色规则覆写、兜底、安全降级、发言违规或改写、检测到重复的发言（含修复失败）、证据不符与评审冲突等步骤被排除。其余步骤还要匹配[角色、阶段和动作白名单](../../backend/domains/werewolf/lessons.py)。`overall_score >= 0.75` 记为亮点，`<= 0.30` 记为失误。
 2. **抽取与写入**。[抽取器](../../backend/eval/knowledge_abstractor.py)在同局、同角色、同阶段、同实验中为相同建议选取质量最高的样本，并用步骤 ID 处理并列。[持久化层](../../backend/infrastructure/persistence/knowledge.py)过滤质量低于 0.70、空建议、原始玩家记录等条目。相同建议合并证据，按新增独立局数更新质量。同一批里的不同局分别计入，重试同一局不能增加来源局数。`lessons_stored` 可以包含合并操作。
 3. **提交与晋升**。[任务完成事务](../../backend/infrastructure/persistence/analysis_jobs.py)核对领取令牌，复核当前来源，将任务完成、候选合并、晋升和完成事件入队一并提交。入队失败时这几项一起回滚，已完成的评分和复盘仍可查。[晋升规则](../../backend/infrastructure/persistence/knowledge.py)只处理本局支持的非实验、已脱敏、公开或全局脱敏、无当前局私有信息且非人格专属的 `per_step_lesson` 候选。质量至少 0.75、至少两局不同来源、所有来源通过复核、无矛盾且未被人工拒绝或修订时，可转为 `active`。
 4. **首次领取**。[任务仓库](../../backend/application/matches/repository.py)在首次领取、可解析名单且尚无快照时生成 `recall_by_role`。`TRACK_C_RECALL_ENABLED` 默认开启。关闭它或设置 `TIER_EXPERIMENT_ID` 会固定空快照。接管沿用已保存的内容，来源失效只影响之后新生成的快照。
@@ -150,7 +266,7 @@ python scripts/audit_decisions.py --sqlite /path/to/local.sqlite --match-id MATC
 
 `coverage` 以对应类型的决策数为分母，没有样本时为 `null`。公开票总数、1.5 票数量、票权和影响分还会独立核对。`observed_public_ballots` 统计各次决策视角中重复出现的票，不能直接与独立票数比较。
 
-`before_review.eligible_steps` 表示规则重算后、审核前可能进入抽取的步骤。`recorded_jobs` 按历史任务和报告记录汇总，不重新执行模拟来源检查、晋升或召回。仅凭旧计数无法知道后续使用情况，`subsequent_uses` 固定为 `null`。
+`rule_replay.additional_replies` 按每次补答的第一段计数，`verified_reply_links` 核对其引用问题和评分证据。两值不等时验收失败。`before_review.eligible_steps` 表示规则重算后、审核前可能进入抽取的步骤，已扣除仅供核查的 `audit_only_steps`。`recorded_jobs` 按历史任务和报告记录汇总，不重新执行模拟来源检查、晋升或召回。仅凭旧计数无法知道后续使用情况，`subsequent_uses` 固定为 `null`。
 
 ## 离线策略实验
 
@@ -159,6 +275,41 @@ python scripts/audit_decisions.py --sqlite /path/to/local.sqlite --match-id MATC
 默认对赛用 `compare_metrics` 汇总原始分数和胜场。最终判断与[策略演进循环](../../backend/eval/evolution.py)的 `ab_compare` 一样，使用 `compare_paired_seed_results`，按 `tournament_seed` 对齐基线和候选，计算目标角色分数变化和 Bootstrap 区间。空样本、数量不符、种子缺失或重复会报错。仅当两组都没有种子字段时，兼容历史记录按相同位置配对。目标阵营按当前角色确定，无法识别时按好人阵营计。比较前仍需检查席位、角色、模型版本和运行模式。两侧任一局缺少目标角色、泄漏计数、兜底计数，或同时缺少非法动作数与非法动作率时，种子进入 `incomplete_seeds`。该比较不能晋升，统计中的零值不能证明该局无违规。
 
 配对验收按候选侧绝对计数检查信息泄漏和非法动作。旧记录只提供正的非法动作率时，单独统计受影响的局数，不猜测动作总数。补丁引起、基础设施引起和未归因的兜底分开统计。补丁引起或来源不明的兜底都会阻止晋升。基线同样出现错误不能抵消候选侧违规。参见[配对统计回归](../../tests/test_track_c_evolution.py)。
+
+### 固定同一视角和策略版本
+
+以下命令从仓库根目录执行。模型端口和名称按本机 OpenAI 兼容服务替换。样本库由操作者在本地提供，脚本只读每个库最后一局已结束对局，不上传私聊。
+
+```bash
+python -m scripts.experiments.pack_ab --local-port 8080 --model local game-a.sqlite game-b.sqlite
+python -m scripts.experiments.pack_ab --probe-order --local-port 8080 --model local game-a.sqlite game-b.sqlite
+python -m scripts.experiments.reply_calibration samples.json --export blind
+python -m scripts.experiments.reply_calibration samples.json --ratings blind/a.json blind/b.json
+python -m scripts.experiments.track_c_duel --seed 101
+python -m scripts.experiments.track_c_duel --local-port 8080 --model local --context-tokens 12000 --seed 401
+```
+
+[夜间对照](../../scripts/experiments/pack_ab.py)固定同一请求与预算，先完成上下文裁剪，再在一组内只遮掉队友提议，交替调整先后顺序。报告有效对数、排除数、改选数、转向和离开提议的次数。任一侧兜底、策略改选或没选合法目标，整对排除。不要把同局多次提议视为独立对局。
+
+再加 `--probe-order` 单独检查位置偏好。两侧都展示同一提议，仅反转首次请求的候选列表，排除只有一个合法选项的机会。`proposal_includes_first` 是提议覆盖模型实际看到的原列表第一项的次数，`followed_first_both` 是翻转前后都选当前第一项的次数。若后者很高，提议同票很可能混入位置偏好。应同时看隐藏提议时的同票数、翻转后的同票数，以及实际执行记录。
+
+[双人盲评](../../scripts/experiments/reply_calibration.py)输入 JSON 数组，每项包含 `question`、`public_evidence` 字符串数组、`reply` 和布尔预测 `predicted`。分别向两位评审提供不同顺序的材料。只填写是否答题 `answers`、事实是否有依据 `facts` 两个布尔值。收到独立评分后再计算分项一致率、Cohen κ 和双方一致样本上的直答混淆矩阵。导出空表不能替代人工评分。
+
+[对战工具](../../scripts/experiments/track_c_duel.py)默认只用规则玩家。指定本机端口及模型才进行模型调用。基线为 `actor-v1`，候选 `actor-v2-pack-consensus-seer-check` 尝试跟随唯一领先的可见狼队提议，或投给预言家已经查验的合法狼目标。固定人格、角色和座次，记录原选、建议、是否干预及执行事件。原本同意和被修改后执行分开计数。
+
+- `--stage direct` 用 10 个种子逐对换边，共 20 局。按独立种子计算双侧符号检验和保守的 95% Hoeffding 区间。
+- `--stage regression` 从起始种子加 10 开始，另用 20 个种子分别跑全基线和仅狼人换策略，共 40 局。每个种子先对同角色席位取均值，再计算相对基线的变化率。基线为零而候选为正时记为增长 100%，两者为零时记为 0。报告的 `target_role_avg_score_delta`、`role_task_score_delta` 为逐种子变化率的均值。例如 80 分降到 76 分，绝对差为 −4 分，相对变化为 −5%。阵营胜率另算胜场比例之差。
+- 默认 `--stage all` 才能联合判断。模拟成绩、未执行干预和单阶段结果无法支持晋升。公开发言的泄露标记是规则初筛。该脚本仅输出建议，不更新线上策略或经验库。试验未通过时继续使用原策略。
+
+复读断点会核对实验指纹和内容校验值。模型、代码或设置变化时使用新目录，保留原始结果。狼队另报三个量，`pack_adopted` 按已执行的夜间改选票数统计，`pack_override_nights` 按发生改选的夜晚统计，`pack_target_changes` 统计把这些票一起还原、固定其他票后团队目标改变的夜晚。后者只衡量当夜选择，不推断谁最终死亡或整局谁会获胜。详见[团队结果测试](../../tests/test_track_c_pack_effects.py)与[项目验收方法](rubric.md)。
+
+每局的 `fallback_trace` 只记录触发兜底的日期、阶段、席位和初答、修复后的错误类别，不保存错误原文。空类别表示缺少错误记录，`other` 表示未识别到已知类型。错误类别只能辅助定位，不能据此断言候选策略引发了兜底。
+
+### 暂停和恢复实验
+
+在上述对战命令后增加 `--checkpoint /tmp/moon-duels`，模型实验再加 `--model-revision` 和固定的模型文件摘要。摘要由实验者提供，同一服务别名背后的模型也可能变化。每局自然结束后，工具把比分、策略干预、执行序号及配对所需的数值单独写入本地文件。文件不含发言原文或推理记录。
+
+中断后使用同一命令继续。整局写完才会参与配对，未结束的局从该种子开局重跑。工具会核对文件校验和、后端与对战脚本指纹、模型标识、人数、起始种子、上下文预算和发言格式开关。有变化就用新目录重测，旧文件可以保留供复核。独立完成两个阶段后，用同一目录和起始种子运行 `--stage all` 可合并判定。请在仓库外保存记录。
 
 ### 从数据库核对一次策略试验
 
@@ -175,6 +326,7 @@ python scripts/audit_decisions.py --sqlite /path/to/local.sqlite --match-id MATC
 
 ```bash
 unset AIWEREWOLF_SQLITE_PATH
+python -m pytest tests/test_track_b_vote_replay.py tests/test_model_evidence.py tests/test_table_interactions.py tests/test_reply_grounding.py tests/test_reply_calibration.py tests/test_track_c_duel.py -q
 python -m pytest tests/test_audit_decisions.py tests/test_decision_evidence.py tests/test_track_b_execution_evidence.py tests/test_per_step_scorer_coverage.py tests/test_review_display.py tests/test_review_metrics.py tests/test_api.py::test_post_game_analysis_is_async_persisted_and_idempotent --tb=short -rs
 python -m pytest tests/test_track_c_delivery.py tests/test_track_c_recall.py tests/test_evolution_cycle.py tests/test_track_c_evolution.py::test_tournament_does_not_wait_for_viewers tests/test_track_c_evolution.py::test_paired_tournament_rejects_role_task_degradation_despite_score_lift --tb=short
 ```

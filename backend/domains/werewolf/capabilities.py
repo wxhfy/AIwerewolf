@@ -46,11 +46,9 @@ def build_skill_registry() -> SkillRegistry:
             name=CHALLENGE_SKILL,
             description="Ask a specific, answerable question about a public claim or vote, then answer the question aimed at you.",
             instructions=(
-                "Use only the supplied public timeline and current actor-visible facts. A challenge should identify one "
-                "speaker, one concrete claim or vote, and one answerable question. When challenged, answer that point "
-                "first, then state whether you keep or update your read and why. Do not demand certainty from incomplete "
-                "evidence, invent quotations, or treat silence as guilt. A good exchange may end with both players keeping "
-                "their positions."
+                "A challenge should identify one speaker and one verifiable claim. "
+                "有 reply_to 时先答再说理由。只认 prior_reply 中本人的表态，明票只证明票向。被误引就澄清，不反问。"
+                "没有待答问题时，抓住一句公开发言的漏洞追问，给对方解释的机会。沉默不能定罪。"
             ),
             environment_ids=frozenset({"werewolf"}),
             decision_kinds=frozenset(

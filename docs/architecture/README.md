@@ -1,6 +1,26 @@
 # 月隐村系统架构
 
-从[玩法](../game/quick-table.md)进入，先确认对局运行在哪里。同一套[牌桌组件](../../frontend/components/table/MatchBoard.tsx)可以连接三种不同的数据源。打开[交互图](https://wxhfy.github.io/AIwerewolf/architecture/)逐步查看实现与验证方法，或下载[单文件](system-architecture.html)离线阅读。
+[![从表现层到存储与消息层，右侧为可选监控栈，底部为独立单机版。](../assets/system-layers.svg)](https://wxhfy.github.io/AIwerewolf/architecture/)
+
+**箭头表示分层职责。** 快速桌在请求内处理动作，模型房与分析进程通过数据库任务交接。模型房直播从已提交的快照读取，浏览器不直接连接 Worker。
+
+**读图从一票开始。** 在浏览器单机桌，这一票写入本机。自托管快速桌把操作交给服务器重演。模型房里，同轮选票先保密，规则引擎收齐再计票，直播随后读取已提交的快照。模型房的赛后评分和经验审核独立执行。
+
+[在线全图](https://wxhfy.github.io/AIwerewolf/architecture/) · [下载单文件图解](system-architecture.html) · [项目评分与验收](rubric.md) · [还原一次真实计票过程](walkthrough.md)
+
+## 如何处理常见故障
+
+| 发生了什么 | 设计与实现 | 核验方式 |
+| --- | --- | --- |
+| 桌面出现了，高清图还没到 | [入口](../../frontend/site/entry.jsx)先显示小图，规则就绪即可入座。离线缓存另行安装 | [延迟图片与规则请求](../../frontend/site/art-smoke.mjs)，核对按钮和头像 |
+| 快速桌投票后断线 | [前端](../../frontend/components/table/useTable.ts)在当前标签页暂存动作。[服务端](../../backend/application/matches/table_service.py)比较版本与已提交内容。丢回执可重试，冲突返回 409 | [核对版本 6 到 7](BACKEND_SKELETON.md#快速桌的版本)。关页前尚未提交的操作可能丢失 |
+| 两个访客打开同一个私有房间 | [接口](../../backend/interfaces/http/ownership.py)按当前主体核对归属，快速桌另检查浏览器标记 | [身份边界](BACKEND_SKELETON.md#先识别访问者)。更换访客后访问已有私有房间应返回 404 |
+| 质问张冠李戴，或同轮投票泄露 | [公开上下文](../../backend/domains/werewolf/discussion.py)按席保留原话。[调度](../../backend/application/agents/harness_runtime.py)按冻结的视角推理 | [质问核对](../../tests/test_reply_grounding.py)和[密封投票测试](../../tests/test_vote_scheduling.py)。核对有限原话不能消除所有幻觉 |
+| 模型房进程崩溃或直播中断 | [租约](../../backend/infrastructure/persistence/match_lease.py)挡住过期写入，接管者读取检查点。观众按已应用序号续读 | [竞争接管](../../tests/test_queue_recovery.py)与[直播帧](../../tests/test_stream_frames.py)。已调用未提交的推理可能重做 |
+| Redis 或 Kafka 不可用 | API 改用进程内限流，直播回查数据库。[发件箱](../../backend/infrastructure/persistence/outbox.py)保留待发送事件 | [故障演练](operations.md#中间件中断)。降级期间无法保证集群总限额，重投需要消费端按事件 ID 去重 |
+| 评分正常却没有新经验 | [审核](../../backend/infrastructure/persistence/knowledge.py)检查报告与独立来源，[召回](../../backend/application/matches/recall.py)在下局首次领取时固定 | [召回用例](../../tests/test_track_c_recall.py)。核对候选、冻结、引用与执行，分别统计 |
+
+## 谁推进游戏，谁保存状态
 
 | 入口 | 谁推进游戏 | 进度在哪里确认 | 网络中断时 |
 | --- | --- | --- | --- |
@@ -20,6 +40,10 @@
 | 断线重试会不会重复投票，进程退出从哪里接管 | [接口时序](BACKEND_SKELETON.md#快速桌的版本) · [表关系与提交点](storage.md) · [任务状态](operations.md#数据流和恢复条件) |
 | 谁给席位打分，为什么有报告却没有新经验 | [评分证据](track-b-c.md#评分层级) · [跨局建议](track-b-c.md#跨局建议) |
 | 如何运行、定位故障、发布 | [容器拓扑](../../DEPLOY.md#服务如何连接) · [监控](operations.md#grafana-与告警) · [持续交付](../CI_CD.md) |
+
+## 数据流与确认点
+
+![动作、决策、状态和经验如何流转](../assets/system-overview.svg)
 
 ## 自托管的数据流
 
@@ -50,7 +74,7 @@ PostgreSQL 保存服务端可恢复状态。本机预览可以用 SQLite。图�
 
 ## 按一次操作找实现
 
-1. **入座和投票**。[前端](../../frontend/components/table/useTable.ts)提交操作，静态构建换用[本机存档](../../frontend/site/store.js)与[浏览器 Worker](../../frontend/site/worker.js)，服务版使用 [HTTP](../../frontend/components/table/transport.ts) 与[快速桌服务](../../backend/application/matches/table_service.py)。Python 用 [QuickTable.play_turn](../../backend/application/matches/quick.py)，JavaScript 用 [playTurn](../../frontend/site/quick/game.js) 重建历史。旧事件前缀不一致时保留原记录并拒绝写入。第五版的[性格表](../../backend/domains/werewolf/table_roleplay.json)由两个运行时共用。[快速桌策略](../../backend/domains/werewolf/table_roleplay.py)从该角色可见的事件还原旧票、争论和当日战术，私语只发给当夜存活的狼队成员。模型房沿用独立的[决策上下文](../../backend/domains/werewolf/context.py)，夜间仅传已确认提议的双方座号，公开发言不附夜谈内容。
+1. **入座和投票**。[前端](../../frontend/components/table/useTable.ts)提交操作，静态构建换用[本机存档](../../frontend/site/store.js)与[浏览器 Worker](../../frontend/site/worker.js)，服务版使用 [HTTP](../../frontend/components/table/transport.ts) 与[快速桌服务](../../backend/application/matches/table_service.py)。Python 用 [QuickTable.play_turn](../../backend/application/matches/quick.py)，JavaScript 用 [playTurn](../../frontend/site/quick/game.js) 重建历史。旧事件前缀不一致时保留原记录并拒绝写入。快速桌的[性格表](../../backend/domains/werewolf/table_roleplay.json)由两个运行时共用。[快速桌策略](../../backend/domains/werewolf/table_roleplay.py)从该角色可见的事件还原旧票、争论和当日战术，私语只发给当夜存活的狼队成员。模型房沿用独立的[决策上下文](../../backend/domains/werewolf/context.py)，夜间仅传已确认提议的双方座号，公开发言不附夜谈内容。
 2. **模型行动**。[对局进程](../../backend/application/matches/executor.py)按[任务租约](../../backend/application/matches/repository.py)推进。[引擎](../../backend/engine/game.py)先固定同轮投票各席视角，再由[运行时](../../backend/application/agents/harness_runtime.py)按模型地址限制并发。返回顺序不改变记录顺序。已确认决策可重放，外部模型返回后、提交前中断仍可能重复计费。
 3. **观看和续读**。[查询层](../../backend/infrastructure/persistence/match_feed.py)用同一条 SQL 读取任务对应的对局状态和指定视角的快照。直播每页最多 64 帧，归还连接后解析 JSON。[推送层](../../backend/interfaces/http/match_stream.py)在线程里查询、投影和编码，主事件循环发送数据。[接收方](../../frontend/hooks/useRoomStream.ts)只在同一条连接内拼接增量。
 4. **赛后处理**。[终局事务](../../backend/infrastructure/persistence/completion.py)同时确认胜负和分析调度。[分析服务](../../backend/application/analysis/service.py)执行评分、报告和学习检查。报告能打开不代表建议已获采用。下一局首次领取时冻结可用建议，重试沿用原快照。

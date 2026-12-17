@@ -19,6 +19,8 @@ COUNT_METRICS = (
     "skill_loads",
     "fallback_turns",
     "scored_turns",
+    "evidence_checked",
+    "evidence_passed",
     "challenges",
     "anchored_challenges",
     "replies",
@@ -52,6 +54,7 @@ def _run_match(seed: int, enabled: bool, args: argparse.Namespace) -> tuple[tupl
     game = build_game(
         seed=seed,
         player_count=args.players,
+        day_reply_enabled=True,
         llm_config={
             "provider": args.provider,
             "model": args.model,

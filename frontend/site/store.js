@@ -2,15 +2,23 @@ import { openDB } from "idb";
 import { TableError } from "../components/table/errors";
 
 export const browserOnly = true;
-const database = openDB("moon-pages-" + location.pathname.replace(/index\.html$/, ""), 1, {
-  upgrade(db) {
-    db.createObjectStore("profile");
-    db.createObjectStore("tables", { keyPath: "id" }).createIndex("created", "created");
-  },
-});
+// Opening IndexedDB can throw synchronously. Keep the lobby and replay independent of storage.
+let connection;
+async function database() {
+  connection ??= openDB("moon-pages-" + location.pathname.replace(/index\.html$/, ""), 1, {
+    upgrade(db) {
+      db.createObjectStore("profile");
+      db.createObjectStore("tables", { keyPath: "id" }).createIndex("created", "created");
+    },
+  }).catch(error => {
+    connection = undefined;
+    throw error;
+  });
+  return connection;
+}
 export async function getViewer() {
   try {
-    const db = await database;
+    const db = await database();
     const tx = db.transaction("profile", "readwrite");
     let user_id = await tx.store.get("guest");
     if (!user_id) {
@@ -112,7 +120,7 @@ function required(record) {
   return record;
 }
 export async function load(id) {
-  return required(await (await database).get("tables", id)).table;
+  return required(await (await database()).get("tables", id)).table;
 }
 function alreadyApplied(record, command) {
   if (required(record).table.revision === command.revision) return false;
@@ -121,7 +129,7 @@ function alreadyApplied(record, command) {
   throw new TableError(409, "另一标签页已行动，已为你同步最新进度。");
 }
 export async function post(path, payload) {
-  const db = await database;
+  const db = await database();
   if (!path) {
     const { mode, count, role = null } = payload;
     const id = crypto.randomUUID();

@@ -17,6 +17,7 @@ Each game produces:
 
 from __future__ import annotations
 
+import hashlib
 import os
 from collections import defaultdict
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ from typing import Dict
 from typing import List
 from typing import Optional
 
+from backend.domains.werewolf.lessons import AUDIT_ONLY
 from backend.eval.per_step_scorer import PlayerReviewReport
 from backend.eval.per_step_scorer import ScoredStep
 
@@ -99,9 +101,14 @@ class AbstractedLesson:
         them native also matches StrategyKnowledgeDocData's dataclass contract.
         """
         version = "advice-v2" if "advice-v2" in self.tags else "v1"
+        identity = f"{version}:{self.experiment_id}:{self.source_game_id}:{self.source_step_id}:{self.source_type}"
+        if version == "advice-v2":
+            # Reanalysis can produce a new recommendation from the very same
+            # step. Keep the retired row and make each wording idempotent.
+            identity += ":" + hashlib.sha256(self.recommended_action.strip().encode()).hexdigest()[:24]
         return {
             "doc_version": version,
-            "doc_id": f"{version}:{self.experiment_id}:{self.source_game_id}:{self.source_step_id}:{self.source_type}",
+            "doc_id": identity,
             "doc_type": "per_step_lesson",
             "role": self.target_role,
             "phase": self.phase,
@@ -202,6 +209,8 @@ class KnowledgeAbstractor:
         strongest = {}
         for review in reviews:
             for lesson in self.abstract_from_review(review):
+                if AUDIT_ONLY in lesson.tags:
+                    continue
                 if "advice-v2" not in lesson.tags:
                     by_role.setdefault(lesson.target_role, []).append(lesson)
                     continue
@@ -411,7 +420,8 @@ class KnowledgeAbstractor:
         """Deduplicate lessons with similar content within the same game."""
         seen: Dict[str, AbstractedLesson] = {}
         for lesson in lessons:
-            key = f"{lesson.target_role}:{lesson.phase}:{lesson.source_type}:{lesson.recommended_action}"
+            # An excluded high score must never eclipse an eligible example from the same player.
+            key = f"{lesson.target_role}:{lesson.phase}:{lesson.source_type}:{lesson.recommended_action}:{AUDIT_ONLY in lesson.tags}"
             if key not in seen or lesson.quality_score > seen[key].quality_score:
                 seen[key] = lesson
         return list(seen.values())
@@ -426,7 +436,7 @@ def lesson_documents(lessons: List[AbstractedLesson]):
     """Prepare sanitized advice for a single transactional merge."""
     from backend.eval.evolution import StrategyKnowledgeDoc
 
-    return [StrategyKnowledgeDoc(**lesson.to_pg_dict()) for lesson in lessons]
+    return [StrategyKnowledgeDoc(**lesson.to_pg_dict()) for lesson in lessons if AUDIT_ONLY not in lesson.tags]
 
 
 def store_lessons_to_db(

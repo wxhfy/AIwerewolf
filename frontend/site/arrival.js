@@ -8,31 +8,51 @@
   const bar = panel.querySelector("progress");
   const retry = panel.querySelector("#reload");
   const leave = panel.querySelector("#leave");
-  let score = 0, best = 0, target = Math.floor(Math.random() * 5);
+  const reward = panel.querySelector("#caseReward");
+  const trail = document.getElementById("trail");
+  let score = 0, best = 0, origin = Math.floor(Math.random() * 5), target;
+  let playing = false;
   const buttons = Array.from({ length: 5 }, (_, i) => {
     const node = document.getElementById("lantern").content.firstElementChild.cloneNode(true);
     node.dataset.key = i + 1;
     node.onclick = () => {
+      playing = true;
       if (i !== target) {
         score = 0;
-        streak.textContent = "再试试，找那盏红灯 · 最佳 " + best;
-        return;
+        streak.textContent = "狼躲在 " + (target + 1) + " 号灯 · 最佳 " + best;
+      } else {
+        score++;
+        best = Math.max(score, best);
+        streak.textContent = (score % 5 === 0 ? "守村成功！" : "") + "连中 " + score + " 盏 · 最佳 " + best;
       }
-      score++;
-      best = Math.max(score, best);
-      target = (target + 1 + Math.floor(Math.random() * 4)) % 5;
-      streak.textContent = (score % 5 === 0 ? "满街灯火！" : "") + "连中 " + score + " 盏 · 最佳 " + best;
+      origin = (origin + 1 + Math.floor(Math.random() * 4)) % 5;
       paint();
     };
     lights.appendChild(node);
     return node;
   });
   function paint() {
+    reward.hidden = best < 5 || !mounted || !!cancel || !playing;
+    target = origin;
+    const start = document.createElement("span");
+    start.className = "origin";
+    start.textContent = "红灯起点 " + (origin + 1) + " 号。";
+    trail.replaceChildren(start);
+    if (!score) trail.append("第一夜 · 点红灯，或按数字 1–5");
+    for (let i = 0; i < Math.min(score, 5); i++) {
+      const distance = 1 + Math.floor(Math.random() * (score >= 3 ? 3 : 2));
+      const left = Math.random() < .5;
+      const clue = document.createElement("b");
+      clue.textContent = (left ? "左" : "右") + distance;
+      trail.appendChild(clue);
+      target = (target + (left ? -distance : distance) + 5) % 5;
+    }
     buttons.forEach((button, i) => {
-      button.toggleAttribute("data-lit", i === target);
-      button.setAttribute("aria-label", (i + 1) + " 号灯" + (i === target ? "，已点亮" : ""));
+      button.toggleAttribute("data-lit", i === origin);
+      button.setAttribute("aria-label", (i + 1) + " 号灯" + (i === origin ? "，红灯起点" : ""));
     });
   }
+  let mounted = false, ready = false, interrupted = false, cancel;
   paint();
   panel.addEventListener("keydown", event => {
     if (!event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey && /^[1-5]$/.test(event.key))
@@ -43,11 +63,35 @@
     if (!leave.hidden) leave.click();
   });
   panel.showModal();
-  let mounted = false, ready = false, interrupted = false, cancel;
   function close() {
     panel.close();
+    playing = false;
+    reward.hidden = true;
     cancel = undefined;
   }
+  function enter() {
+    if (!panel.open || !playing || cancel) return close();
+    text.textContent = "月隐村已就绪";
+    leave.textContent = "进入月隐村";
+  }
+  window.addEventListener("moon-lanterns", () => {
+    if (panel.open || cancel) return;
+    playing = true;
+    reward.hidden = best < 5;
+    leave.textContent = "先逛大厅";
+    if (interrupted) {
+      text.textContent = "规则加载中断，请回大厅重新入座";
+      bar.hidden = true;
+      percent.hidden = true;
+    }
+    panel.showModal();
+    if (ready) enter();
+  });
+  reward.onclick = () => {
+    if (cancel || !mounted) return;
+    close();
+    location.hash = "/demo/replay";
+  };
   leave.onclick = () => {
     cancel?.();
     close();
@@ -72,17 +116,25 @@
       text.textContent = "加载中";
       bar.hidden = false;
       leave.hidden = false;
-      if (interrupted || ready || location.hash || navigator.serviceWorker?.controller) close();
+      reward.hidden = best < 5 || !playing;
+      if (ready) enter();
+      else if (interrupted || location.hash || (!playing && navigator.serviceWorker?.controller)) close();
     },
     update(state) {
       ready = state === "ready";
       interrupted = state === "failed";
       if (ready) {
         complete("rules");
-        if (mounted) close();
+        if (mounted) enter();
         return;
       }
       if (!mounted && !retry.hidden) return;
+      if (state === "loading") {
+        if (finished.delete("rules")) complete("lanterns");
+        text.textContent = "加载中";
+        bar.hidden = false;
+        percent.hidden = false;
+      }
       if (state === "failed") {
         cancel?.();
         if (mounted) close();
@@ -92,6 +144,7 @@
     },
     queue(onCancel) {
       cancel = onCancel;
+      reward.hidden = true;
       leave.textContent = "取消等待";
       panel.showModal();
     },
@@ -102,12 +155,8 @@
       text.textContent = "加载失败，请检查网络";
     }
   };
-  const deadline = setTimeout(window.arrival.failed, 45000);
-  const title = new Image();
-  title.src = "./moon/title.webp";
-  title.decode().then(() => {
-    document.documentElement.style.setProperty("--village-title", 'url("./moon/title.webp")');
-  }).catch(() => {}); // The inline title remains legible offline.
+  // Slow connections can still be receiving the app. Only onerror confirms failure.
+  const deadline = setTimeout(() => { retry.hidden = false; }, 45000);
   window.villageStyle = new Promise(resolve => {
     const sheet = document.createElement("link");
     sheet.rel = "stylesheet";

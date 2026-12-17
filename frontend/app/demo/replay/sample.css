@@ -75,3 +75,28 @@
     display: block;
   }
 }
+
+.excerpt .lastShot, .excerpt .shotAnswer {
+  margin-block: 14px;
+  border-block: 1px solid var(--line);
+  color: var(--ink);
+  padding: 12px 0;
+  text-align: center;
+  font: 16px/1.65 var(--serif);
+}
+.excerpt .lastShot button {
+  color: var(--red);
+  margin: 8px 4px 0;
+  padding: 8px 14px;
+  min-height: 44px;
+  border: 1px solid currentColor;
+}
+.excerpt .lastShot button:hover, .excerpt .lastShot button:focus-visible {
+  color: var(--paper-color, #fff3d6);
+  background: #963622;
+}
+.excerpt details { margin-top: 20px }
+@media (max-width: 480px) {
+  .excerpt .lastShot, .excerpt .shotAnswer { font-size: 14px }
+  .excerpt .lastShot button { margin-inline: 2px; padding-inline: 6px }
+}

@@ -239,3 +239,73 @@ def test_explicit_private_source_gets_audited_without_treating_it_as_public_fact
     _, _, scores, admitted = score(game.state)
     assert scores[0].metadata["learning_block_reason"] == "private_info_leak_risk"
     assert not admitted
+
+
+@pytest.mark.parametrize("damage", ["text", "actor", "id", "visibility", "duplicate"])
+def test_mismatched_public_challenge_cannot_supply_learning_evidence(game, damage):
+    original = GameEvent.create(
+        seq=1,
+        day=3,
+        phase=Phase.DAY_SPEECH,
+        type=EventType.CHAT_MESSAGE,
+        visibility="public",
+        payload={"actor_id": "b", "speech": "一号，你为什么说三号不可信？"},
+    )
+    game.state.events.append(original)
+    emit(game, "二号，因为三号不肯解释自己的判断，所以我说三号不可信。")
+    import copy
+
+    record = game.state.decision_records[0]
+    history = copy.deepcopy(record.observation["public_events"])
+    record.observation["public_events"] = history
+    if damage == "text":
+        history[0]["payload"]["speech"] = "一号，你为什么要保三号？"
+    elif damage == "actor":
+        history[0]["payload"]["actor_id"] = "c"
+    elif damage == "id":
+        history[0]["id"] = "missing"
+    elif damage == "visibility":
+        history[0]["visibility"] = "private"
+    else:
+        history.append(history[0])
+    data, _, scores, admitted = score(game.state)
+    assert data[0]["view_error"] == "unverified_speech_history"
+    assert not scores[0].metadata.get("dialogue_quality")
+    assert not admitted
+
+
+@pytest.mark.parametrize(
+    "line,unverified",
+    [
+        ("警长选举我的票确实给了1号，但这不代表我会信任他的所有判断。", True),
+        ("警长选举时，我把票投给了宋雨。", True),
+        ("我的票给了3号。", True),
+        ("我没投给3号。", False),
+        ("要是我的票给了3号，你会怀疑我吗？", False),
+        ("我打算投给3号。", False),
+        ("我相信3号的判断。", False),
+        ("警长选举时，许舟把票投给了3号。", False),
+    ],
+)
+def test_missing_public_vote_cannot_supply_a_lesson_or_prove_a_lie(game, line, unverified):
+    ballot(game, "c", badge=True)
+    emit(game, line)
+    _, acts, scores, admitted = score(game.state)
+    assert not acts[0]["conflicting_event_ids"]
+    assert (scores[0].metadata.get("learning_block_reason") == "unverified_ballot_claim") == unverified
+    assert ("d0" in admitted) != unverified
+
+
+@pytest.mark.parametrize("reference", [1, 2, 99])
+def test_added_reply_has_to_match_its_public_question_not_a_later_mention(game, reference):
+    game._log(EventType.CHAT_MESSAGE, "public", {"actor_id": "b", "speech": "1号，你为什么坚持要听改票理由？"})
+    game._log(EventType.CHAT_MESSAGE, "public", {"actor_id": "c", "speech": "2号，你怎么理解1号的改票理由？"})
+    emit(game, "因为只有知道改票理由，才能看出谁在跟票，所以我坚持先听解释。")
+    game.state.events[-1].payload.update(kind="hearing_reply", reply_to_seq=reference)
+    data, _, scores, admitted = score(game.state)
+    if reference == 1:
+        assert scores[0].metadata["dialogue_quality"]["evidence_event_ids"] == [game.state.events[0].id]
+        assert "d0" in admitted
+    else:
+        assert data[0]["learning_block_reason"] == "unverified_reply_source"
+        assert not admitted and not scores[0].metadata.get("dialogue_quality")

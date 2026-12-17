@@ -157,7 +157,7 @@ def test_loaded_skill_and_dialogue_signal_reach_track_c_learning_reviews():
 
     lesson = KnowledgeAbstractor().abstract_from_review(report)[0]
     doc = lesson.to_pg_dict()
-    assert "challenge-reply-v2" in doc["tags"]
+    assert "challenge-reply-v4" in doc["tags"]
     assert "skill:werewolf.challenge_and_reply" in doc["tags"]
     assert "对话评分" in doc["evidence_summary"]
     assert "二号，你刚才" not in doc["evidence_summary"]
@@ -438,3 +438,343 @@ def test_retracted_question_is_no_longer_an_open_challenge():
         for seq, text in [(1, "二号，你为什么改变判断？"), (2, "我收回刚才的问题，我看错了。")]
     ]
     assert score_public_dialogue(_decision("今天先看票型。", actor="b", history=history)) is None
+
+
+@pytest.mark.parametrize(
+    "line,eligible",
+    [
+        ("因为我要认真思考，所以我坚持自己的判断。", False),
+        ("我坚持先听听大家，大家觉得呢？", False),
+        ("二号，因为四号突然改票，我收回之前说他会投三号的判断。", True),
+    ],
+)
+def test_track_c_requires_evidenced_dialogue_before_cross_match_dedup(line, eligible):
+    from backend.eval.knowledge_abstractor import KnowledgeAbstractor
+    from backend.eval.post_game import build_learning_reviews
+
+    source = {
+        "id": "ask",
+        "seq": 5,
+        "day": 2,
+        "type": "CHAT_MESSAGE",
+        "visibility": "public",
+        "payload": {"actor_id": "b", "speech": "一号，你为什么说四号会投三号？"},
+    }
+    decision = _decision(line, history=[source])
+    score = PerStepScorer().score_all([decision], {}, [])[0]
+    score.overall_score = 0.95
+    report = build_learning_reviews("game", [score], [decision])[0]
+    assert report.scored_steps[0].quality_signals["dialogue_quality"]["mode"] == "reply"
+    assert bool(KnowledgeAbstractor().abstract_from_game([report])) == eligible
+
+
+@pytest.mark.parametrize("line", ["二号，你刚才说过改票，怎么又变了？", "二号，你为什么还不表态？"])
+def test_no_positive_challenge_lesson_without_a_real_citation(line):
+    from backend.eval.knowledge_abstractor import KnowledgeAbstractor
+    from backend.eval.post_game import build_learning_reviews
+
+    decision = _decision(line)
+    score = PerStepScorer().score_all([decision], {}, [])[0]
+    score.overall_score = 0.99
+    reviews = build_learning_reviews("g", [score], [decision])
+    assert reviews and not KnowledgeAbstractor().abstract_from_game(reviews)
+    assert score.metadata["dialogue_learning_block"] == "unanchored_challenge"
+
+
+def test_evidence_screen_does_not_change_score_denominator_or_count_unknown_old_rows():
+    from backend.application.analysis.contracts import DiscussionPhaseView
+    from backend.eval.dialogue_summary import summarize_phase
+
+    row = {"dialogue_quality": {"mode": "challenge", "score": 0.75}}
+    summary = DiscussionPhaseView.model_validate(
+        summarize_phase(
+            [
+                row,
+                {**row, "dialogue_learning_block": None},
+                {**row, "dialogue_learning_block": "unanchored_challenge"},
+                {**row, "dialogue_learning_block": None, "learning_block_reason": "speech_rewritten"},
+            ]
+        )
+    )
+    assert summary.scored_turns == 3 and summary.mean_dialogue_score == 0.75
+    assert summary.evidence_checked == 2 and summary.evidence_passed == 1
+    assert summarize_phase([row])["evidence_checked"] == 0
+
+
+def test_a_bystander_cannot_supply_a_high_scoring_reply_lesson():
+    from backend.eval.knowledge_abstractor import KnowledgeAbstractor
+    from backend.eval.knowledge_abstractor import lesson_documents
+    from backend.eval.post_game import build_learning_reviews
+
+    source = {
+        "id": "ask",
+        "seq": 5,
+        "day": 2,
+        "type": "CHAT_MESSAGE",
+        "visibility": "public",
+        "payload": {"actor_id": "b", "speech": "三号，你凭什么说一号昨天投错了？"},
+    }
+    decision = _decision("因为一号昨天投错了，我坚持你的说法。", history=[source])
+    score = PerStepScorer().score_all([decision], {}, [])[0]
+    score.overall_score = 0.93
+    assert score.metadata["dialogue_quality_v2"]["direct_answer"]
+    assert "dialogue_quality" not in score.metadata
+    assert "dialogue_quality_adjustment" not in score.metadata
+    assert score.metadata["dialogue_learning_block"] == "indirect_mention"
+    review = build_learning_reviews("g", [score], [decision])[0]
+    lessons = KnowledgeAbstractor().abstract_from_review(review)
+    assert lessons and not lesson_documents(lessons)
+
+
+def test_reanalysis_keeps_old_version_and_counts_only_the_new_screen(isolated_analysis):
+    from backend.application.analysis.repository import AnalysisRepository
+    from backend.db.database import SessionLocal
+    from backend.db.models import AgentDecision
+    from backend.db.models import DecisionEvaluation
+    from backend.db.models import Game
+    from backend.db.models import Player
+
+    decision = _decision("二号，你昨天为什么不说话？")
+    game = "versioned"
+    with SessionLocal.begin() as db:
+        db.add(Game(id=game, status="finished"))
+        db.add(Player(id="a", game_id=game, seat_no=1, name="甲", role="Villager"))
+        db.add(AgentDecision(id="d1", game_id=game, player_id="a", provider="siliconflow", phase="DAY_SPEECH"))
+    scores = PerStepScorer().score_all([decision], {}, [])
+    repo = AnalysisRepository()
+    repo.save_decision_scores(game, scores, evaluator_version="per-step-v6-dialogue-quality")
+    repo.save_decision_scores(game, scores)
+    repo.save_decision_scores(game, scores)
+    with SessionLocal() as db:
+        assert db.query(DecisionEvaluation).count() == 2
+    summary = repo.get_summary(game)
+    assert summary["evaluator_versions"] == {"per-step-v9-evidenced-replies": 1}
+    assert summary["debate_phases"]["DAY_SPEECH"]["evidence_checked"] == 1
+    assert summary["debate_phases"]["DAY_SPEECH"]["evidence_passed"] == 0
+
+
+@pytest.mark.parametrize(
+    "line,eligible",
+    [
+        ("二号，你刚才说三号的票很奇怪，具体是哪张票？", True),
+        ("二号，三号，你们刚才说三号的票很奇怪，具体是哪张票？", False),
+        ("三号，你刚才说二号的票很奇怪，具体是哪张票？", False),
+    ],
+)
+def test_challenge_only_learns_when_the_addressed_speaker_owns_the_citation(line, eligible):
+    source = {
+        "id": "claim",
+        "seq": 1,
+        "day": 2,
+        "type": "CHAT_MESSAGE",
+        "visibility": "public",
+        "payload": {"actor_id": "b", "speech": "三号的票很奇怪。"},
+    }
+    decision = _decision(line, history=[source])
+    decision["observation"]["players"].append({"id": "c", "seat": 3, "name": "丙"})
+    score = PerStepScorer().score_all([decision], {}, [])[0]
+    assert score.metadata["dialogue_quality"]["target_count"] == 2
+    assert (score.metadata["dialogue_learning_block"] is None) == eligible
+
+
+def _public(seq, speaker, text):
+    return {
+        "id": f"public-{seq}",
+        "seq": seq,
+        "day": 2,
+        "type": "CHAT_MESSAGE",
+        "visibility": "public",
+        "payload": {"actor_id": speaker, "speech": text},
+    }
+
+
+def test_direct_question_wins_over_later_third_person_reference_in_track_b():
+    history = [_public(1, "b", "1号，你为什么改票？"), _public(2, "c", "2号，你怎么看1号的发言？")]
+    d = _decision("2号，因为新证据，我才改票。", history=history)
+    d["observation"]["players"].append({"id": "c", "seat": 3})
+    metadata = PerStepScorer().score_all([d], {}, [])[0].metadata
+    assert metadata["dialogue_quality"]["evidence_event_ids"] == ["public-1"]
+    assert metadata["dialogue_quality_v2"]["evidence_event_ids"] == ["public-2"]
+
+
+def test_reply_without_causal_keyword_uses_verified_ballot_not_a_similar_sounding_claim():
+    question = _public(5, "b", "1号，明票显示3号投给了2号，你有证据反驳吗？")
+    ballot = {
+        "id": "vote",
+        "seq": 3,
+        "type": "VOTE_CAST",
+        "day": 1,
+        "phase": "DAY_VOTE",
+        "visibility": "public",
+        "payload": {"voter_id": "c", "target_id": "b"},
+    }
+    for event, expected in [
+        (ballot, True),
+        ({**ballot, "visibility": "private"}, False),
+        ({**ballot, "seq": 7}, False),
+    ]:
+        d = _decision("2号，3号投给了2号，没有其他证据支持他投给1号。", history=[event, question])
+        d["observation"]["players"].append({"id": "c", "seat": 3})
+        metadata = PerStepScorer().score_all([d], {}, [])[0].metadata
+        assert metadata["dialogue_quality"]["direct_answer"] is expected
+        assert not metadata["dialogue_quality_v2"]["direct_answer"]
+        assert (metadata["dialogue_learning_block"] is None) is expected
+        assert metadata["dialogue_quality"]["verified_ballot_ids"] == (["vote"] if expected else [])
+
+
+def test_new_rubric_does_not_reward_empty_causal_markers_or_repeated_questions():
+    question = _public(1, "b", "1号，你为何支持警长？")
+    for reply in ["因为我很认真，所以我坚持看法。", "1号，你为何支持警长？", "因为你说支持警长，为什么支持警长？"]:
+        metadata = PerStepScorer().score_all([_decision(reply, history=[question])], {}, [])[0].metadata
+        assert not metadata["dialogue_quality"]["direct_answer"]
+        assert metadata["dialogue_learning_block"]
+
+
+def test_attributed_phrase_can_anchor_a_question_without_a_template_prefix():
+    source = _public(1, "b", "我的投票是基于对3号的信任。")
+    d = _decision("2号，我不确定你对3号的信任依据是什么。能否分享具体理由？", history=[source])
+    d["observation"]["players"].append({"id": "c", "seat": 3})
+    score = PerStepScorer().score_all([d], {}, [])[0]
+    assert score.metadata["dialogue_quality"]["specific_anchor"]
+    assert score.metadata["dialogue_quality"]["evidence_event_ids"] == ["public-1"]
+    assert not score.metadata["dialogue_quality_v2"]["specific_anchor"]
+    assert not score.metadata["dialogue_learning_block"]
+
+
+def test_phase_reports_only_public_rejection_categories():
+    from backend.application.analysis.contracts import DiscussionPhaseView
+    from backend.eval.dialogue_summary import summarize_phase
+
+    def sample(reason):
+        return {"dialogue_quality": {"score": 0.3, "mode": "reply"}, "dialogue_learning_block": reason}
+
+    summary = DiscussionPhaseView.model_validate(
+        summarize_phase(
+            [
+                sample(None),
+                sample("unsubstantiated_reply"),
+                sample("secret value"),
+                {**sample("unsubstantiated_reply"), "learning_block_reason": "fallback"},
+                {"dialogue_learning_block": "indirect_mention"},
+            ]
+        )
+    )
+    assert summary.evidence_rejections == {"unsupported_reply": 1, "other": 1}
+    assert summary.bystander_turns == 1
+    assert summary.evidence_checked == 3 and summary.evidence_passed == 1
+    assert "secret value" not in str(summary)
+
+
+def test_ballot_response_needs_topic_not_merely_two_matching_seat_numbers():
+    q = _public(5, "b", "1号，你认为3号信任2号吗？")
+    ballot = {
+        "id": "vote",
+        "seq": 3,
+        "type": "VOTE_CAST",
+        "day": 1,
+        "phase": "DAY_VOTE",
+        "visibility": "public",
+        "payload": {"voter_id": "c", "target_id": "b"},
+    }
+    d = _decision("3号投给了2号。", history=[ballot, q])
+    d["observation"]["players"].append({"id": "c", "seat": 3})
+    m = PerStepScorer().score_all([d], {}, [])[0].metadata
+    assert not m["dialogue_quality"]["direct_answer"] and m["dialogue_learning_block"]
+
+
+def test_matching_seats_but_wrong_vote_direction_cannot_answer_by_ballot_alone():
+    q = _public(5, "b", "1号，明票显示3号投给了2号，你有证据吗？")
+    ballot = {
+        "id": "vote",
+        "seq": 3,
+        "type": "VOTE_CAST",
+        "day": 1,
+        "phase": "DAY_VOTE",
+        "visibility": "public",
+        "payload": {"voter_id": "b", "target_id": "c"},
+    }
+    d = _decision("2号投给了3号。", history=[ballot, q])
+    d["observation"]["players"].append({"id": "c", "seat": 3})
+    m = PerStepScorer().score_all([d], {}, [])[0].metadata
+    assert not m["dialogue_quality"]["direct_answer"] and m["dialogue_learning_block"]
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("1号，昨天你为什么没投3号？", True),
+        ("1号，你昨天为什么投给了2号？", True),
+        ("1号，昨天你为何没投给3号？", True),
+        ("1号，昨天你为什么没投给3号警徽票？", False),
+        ("1号，今天你为什么没投3号？", False),
+        ("1号，如果昨天你没投给3号，会怎么样？", False),
+        ("1号，你为什么信任3号？", False),
+        ("1号，你说2号昨天没投给3号，依据呢？", False),
+        ("1号，2号，你为什么没投给3号？", False),
+    ],
+)
+def test_reply_can_correct_a_direct_second_person_question_by_the_actual_ballot(question, expected):
+    ballot = {
+        "id": "mine",
+        "seq": 3,
+        "type": "VOTE_CAST",
+        "day": 1,
+        "phase": "DAY_VOTE",
+        "visibility": "public",
+        "payload": {"voter_id": "a", "target_id": "c"},
+    }
+    d = _decision("我的放逐票确实投给了3号。", history=[ballot, _public(5, "b", question)])
+    d["observation"]["players"].append({"id": "c", "seat": 3})
+    metadata = PerStepScorer().score_all([d], {}, [])[0].metadata
+    metric = metadata["dialogue_quality"]
+    assert metric["verified_ballot_ids"] == (["mine"] if expected else [])
+    assert metric["direct_answer"] is expected
+    assert (metadata["dialogue_learning_block"] is None) is expected
+
+
+@pytest.mark.parametrize("reply", ["我投了放逐票。", "我昨天没弃票。"])
+def test_participation_does_not_answer_a_question_about_the_actual_target(reply):
+    vote = {
+        "id": "mine",
+        "seq": 3,
+        "type": "VOTE_CAST",
+        "day": 1,
+        "phase": "DAY_VOTE",
+        "visibility": "public",
+        "payload": {"voter_id": "a", "target_id": "b"},
+    }
+    d = _decision(reply, history=[vote, _public(5, "b", "1号，昨天你为什么没投2号？")])
+    metadata = PerStepScorer().score_all([d], {}, [])[0].metadata
+    assert not metadata["dialogue_quality"]["verified_ballot_ids"]
+    assert not metadata["dialogue_quality"]["direct_answer"]
+    assert metadata["dialogue_learning_block"] == "unsubstantiated_reply"
+
+
+@pytest.mark.parametrize(
+    "question, reply, verified",
+    [
+        ("昨天放逐加赛你给3号投了票，有什么理由？", "昨天放逐加赛我没有给3号投票，我投给了2号。", True),
+        ("昨天加赛你投给了3号，为什么？", "我昨天加赛给二号投了票。", True),
+        ("昨天首轮你给3号投了票，有什么理由？", "我昨天加赛给2号投了票。", False),
+        ("昨天加赛你给3号投了票，有什么理由？", "我昨天加赛给3号投了票。", False),
+        ("昨天加赛你给3号投了票，有什么理由？", "我昨天加赛没给2号投票。", False),
+        ("如果昨天加赛你给3号投了票呢？", "我昨天加赛给2号投了票。", False),
+        ("昨天加赛你给3号投了票，为什么？", "我打算给2号投票。", False),
+    ],
+)
+def test_correcting_a_ballot_in_either_word_order_requires_the_same_round(question, reply, verified):
+    vote = {
+        "id": "first",
+        "seq": 1,
+        "type": "VOTE_CAST",
+        "day": 1,
+        "phase": "DAY_VOTE",
+        "visibility": "public",
+        "payload": {"voter_id": "a", "target_id": "c"},
+    }
+    pk = dict(vote, id="pk", seq=2, payload={"voter_id": "a", "target_id": "b", "is_pk_vote": True})
+    d = _decision(reply, history=[vote, pk, _public(5, "b", "1号，" + question)])
+    d["observation"]["players"].append({"id": "c", "seat": 3})
+    metric = PerStepScorer().score_all([d], {}, [])[0].metadata["dialogue_quality"]
+    assert metric["verified_ballot_ids"] == (["pk"] if verified else [])
+    assert metric["direct_answer"] is verified

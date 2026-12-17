@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 from backend.agent_harness.contracts import DecisionRequest
+from backend.domains.werewolf.discussion import EDITORIAL_SENTENCES
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,7 @@ _WOLF_PERSPECTIVE_PATTERNS = (
 )
 
 _WOLF_PRIVATE_HARD_PATTERNS = (
+    re.compile(r"(?:^|[。！!，,]|因为|所以)我(?:们)?(?:需要|必须|为了|要|得)(?:保护|维护|配合|帮助)狼队"),
     re.compile(r"(?:根据|基于|按照|依据)(?:我们|狼队|狼人团队)?(?:昨晚|昨夜|夜间|夜里)(?:的)?投票"),
     re.compile(
         r"我们(?:的)?狼人(?:团队|阵营|一方)|(?:根据|按照|遵照)(?:我们)?(?:狼队|狼人团队)(?:的)?(?:内部讨论|计划|部署|决定)"
@@ -136,6 +138,13 @@ def audit_public_speech(request: DecisionRequest, speech: str) -> SpeechAudit:
 
     if any(pattern.search(normalized) for pattern in _INTERNAL_SCORE_PATTERNS):
         violations.append("internal_score_disclosure")
+    if re.search(
+        r"去掉附和与复述|换(?:成)?一个能核实的问题或判断|"
+        r"speaker_seat|prior_reply|current_speech|speaking_turn|submit_action",
+        normalized,
+        re.IGNORECASE,
+    ) or any(sentence in normalized for sentence in EDITORIAL_SENTENCES):
+        violations.append("rewrite_instruction")
 
     role = str(request.domain_metadata.get("role") or "").lower()
     if role in {"werewolf", "whitewolfking"} and any(

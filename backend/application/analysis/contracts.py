@@ -19,6 +19,10 @@ class AnalysisJobView(BaseModel):
 class DiscussionPhaseView(BaseModel):
     speech_turns: int
     eligible_turns: int
+    evidence_checked: int = 0
+    evidence_passed: int = 0
+    evidence_rejections: dict[str, int] = Field(default_factory=dict)
+    bystander_turns: int = 0
     skill_loads: int
     fallback_turns: int
     scored_turns: int
@@ -34,7 +38,42 @@ class DiscussionPhaseView(BaseModel):
     mean_topic_overlap: float | None
 
 
+class VoteChangeView(BaseModel):
+    day: int
+    seat: int
+    original: int
+    executed: int
+    pk: bool
+
+
+class ReplyBallotView(BaseModel):
+    day: int
+    speaker: int
+    asker: int
+    before: int | None
+    after: int | None
+    executed: int
+    pk: bool
+
+
+class InteractionView(BaseModel):
+    reply_ballots: list[ReplyBallotView] = Field(default_factory=list)
+    model_actions: int = 0
+    policy_changes: int = 0
+    speech_rewrites: int = 0
+    reply_repairs: int = 0
+    night_choices: int = 0
+    proposals_seen: int = 0
+    proposal_matches: int = 0
+    replies: int = 0
+    replies_with_vote: int = 0
+    replies_with_stance: int = 0
+    votes_matching_stance: int = 0
+    vote_changes: list[VoteChangeView] = Field(default_factory=list)
+
+
 class MatchAnalysisResponse(BaseModel):
+    interactions: InteractionView | None = None
     match_id: str
     match_status: str
     job: AnalysisJobView

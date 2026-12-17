@@ -178,6 +178,7 @@ def create_client(provider: str | None = None, **kwargs) -> Any:
             **kwargs,
         )
         client.provider = "deepseek"
+        client.supports_speech_json_schema = os.getenv("DEEPSEEK_SPEECH_JSON_SCHEMA", "").strip().lower() == "true"
         return client
     elif provider == "dsv4flash":
         # DeepSeek V4 Flash via 火山引擎 Ark (dedicated endpoint)

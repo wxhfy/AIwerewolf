@@ -25,7 +25,11 @@ flowchart TD
     W --> Check{已分胜负吗}
     Check -->|是| End[终局]
     Check -->|否| D[天亮，首日可竞选警长]
-    D --> S[依次发言与警长归票]
+    D --> Speak[依次发言]
+    Speak --> Reply{新模型房有尚待回应的点名吗}
+    Reply -->|有| Brief[每天最多一位非警长玩家补答]
+    Reply -->|无| S[警长归票]
+    Brief --> S
     S --> Vote[放逐与结算]
     Vote --> Day{已分胜负吗}
     Day -->|否| N

@@ -2,6 +2,21 @@ html {
   font-size: 18px;
   background: #f1e8cf;
 }
+/* The inlined landscape and brush title are usable while the rules are in flight. */
+[data-engine="loading"] .moonApp:not(.atTable) {
+  --paper: #f1e8cf;
+  --village-ink: none;
+}
+[data-engine="loading"] .menu { --hand: var(--serif) }
+[data-engine="loading"] .heroActions .goldBtn { background: #a53523 }
+[data-engine="loading"] .heroActions .lineBtn { background: none; outline: 1px solid currentColor }
+.moonApp .villageLinks { gap: clamp(12px, 3vw, 24px) }
+@media (max-width: 420px) {
+  .moonApp .villageLinks button { font-size: 15px; gap: 4px }
+}
+@media (max-width: 350px) {
+  .moonApp .villageLinks svg { display: none }
+}
 .siteNote {
   margin: 18px auto 0;
   color: #485544;

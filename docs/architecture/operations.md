@@ -115,6 +115,7 @@ ORDER BY e.created_at LIMIT 50;
 | 对局 | `MATCH_WORKER_POLL_SECONDS=1`，`MATCH_MAX_ATTEMPTS=3` | 领取次数含首次。存在检查点、有剩余次数且错误可重试才重新排队。Worker 将 ValueError 视为不可重试 |
 | 租约 | `MATCH_LEASE_SECONDS=600`，`MATCH_LEASE_RECOVERY_SECONDS=30` | 进度和有界慢决策续租。过期或缺少租约时，旧 Worker 返回的失败也不能覆盖对局。由空闲 Worker 扫描接管。演练覆盖为 15 秒和 2 秒 |
 | 赛后 | 轮询 2 秒，每批最多 5 个，`ANALYSIS_JOB_STALE_SECONDS=900`，默认最多 3 次 | 定期刷新领取时间。令牌变更后旧执行者不能写入。状态重建失败直接失败 |
+| 公开发言格式 | `DEEPSEEK_SPEECH_JSON_SCHEMA=false` | 仅限使用 deepseek 适配器且支持严格 JSON Schema 的兼容端点。在对局 Worker 环境设置为 true 并重启，只影响新建的模型客户端。先用单局核对格式修复、失败和兜底次数。不支持时恢复 false 并重启 |
 | 模型 | `LLM_TIMEOUT_SECONDS=30`，`LLM_MAX_RETRIES=1`，`AGENT_DECISION_DEADLINE_MS=30000` | HTTP 等待和重试受单席剩余决策时间约束。模型端重试和整局重新领取分别计数 |
 | 数据库轮询 | 连接或连接池异常时退避上限 30 秒 | 恢复连接后继续轮询，轮询失败本身不消耗任务次数 |
 | 业务重试及 Relay | 指数退避并加随机抖动，上限 300 秒 | 对局和分析查看 `retry_at`，Kafka 查看 `available_at`。Relay 没有自动转死信的次数上限 |

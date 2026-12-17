@@ -34,6 +34,7 @@ class MatchExecutionSpec:
     players: list[dict[str, Any]]
     personas: list[dict[str, Any]]
     llm_config: dict[str, str]
+    day_reply_enabled: bool = False
 
     @classmethod
     def from_game(
@@ -79,6 +80,7 @@ class MatchExecutionSpec:
             players=players,
             personas=personas,
             llm_config=safe_llm,
+            day_reply_enabled=True,
         )
 
     @classmethod
@@ -96,6 +98,8 @@ class MatchExecutionSpec:
             players=list(payload.get("players") or []),
             personas=list(payload.get("personas") or []),
             llm_config=dict(payload.get("llm_config") or {}),
+            # Inserting a turn during replay would shift every later request ID.
+            day_reply_enabled=payload.get("day_reply_enabled") is True,
         )
 
     def to_dict(self) -> dict[str, Any]:

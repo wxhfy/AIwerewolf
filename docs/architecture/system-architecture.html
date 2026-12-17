@@ -1,610 +1,686 @@
 <!doctype html>
 <html lang="zh-CN">
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>月隐村 · 一局游戏的去向</title>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>月隐村 · 系统架构与实现</title>
   <style>
     :root {
-      --ink: #183330;
-      --red: #9f3623;
-      --muted: #52615a;
-      --line: #19383139;
-      --paper: #f8f5ea;
-      --serif: "Songti SC", "Noto Serif CJK SC", serif;
+      --paper:#f8f5ea;
+      --ink:#183330;
+      --muted:#435e56;
+      --red:#933621;
+      --line:#becbc2;
+      --serif:"Songti SC","Noto Serif CJK SC",serif;
     }
-    * {
-      box-sizing: border-box;
+    * { box-sizing:border-box }
+    body { margin:0; color:var(--ink); background:var(--paper); font:16px/1.7 system-ui,sans-serif }
+    main { max-width:1248px; padding:18px 44px; margin:auto }
+    footer,.row,figcaption,.refs { display:flex; align-items:center; justify-content:space-between; gap:16px }
+    footer,figcaption,small { color:var(--muted); font-size:14px }
+    .srOnly { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+    .sheet { overflow:auto }
+    #layered { display:block; width:100%; height:auto; max-height:calc(100svh - 70px) }
+    .subheading { margin:34px 0 15px; border-top:2px solid var(--ink); padding-top:18px }
+    h1,h2,h3 { margin:0; line-height:1.4; font-family:var(--serif) }
+    h2 { font-size:26px }
+    h3 { font-size:20px }
+    p { margin:.35em 0 }
+    a { color:var(--red); text-underline-offset:4px; text-decoration-thickness:1px }
+    a:hover { color:var(--ink) }
+    a:focus-visible { outline:2px dashed var(--red); outline-offset:3px }
+    figure { margin:0 }
+    #overview { display:block; width:100%; height:auto; border:1px solid var(--line) }
+    #compact { display:none }
+    figcaption { margin:8px 0 0 }
+    section,article { margin:40px 0; padding-top:18px; border-top:2px solid var(--ink); scroll-margin-top:12px }
+    article:target,section:target { border-color:var(--red) }
+    article:target h2 { color:var(--red) }
+    table { border-collapse:collapse; width:100%; margin-top:20px; font-size:15px }
+    th,td { border-bottom:1px solid var(--line); padding:12px 16px; text-align:left; vertical-align:top }
+    thead th { color:var(--paper); background:var(--ink); font-weight:500 }
+    th:first-child { width:22% }
+    td:nth-child(2) { width:43% }
+    td:last-child { color:var(--muted) }
+    small,li a { overflow-wrap:anywhere; font:14px/1.6 ui-monospace,monospace }
+    ol { list-style:none; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:24px; padding:0; counter-reset:step }
+    li { display:flex; flex-direction:column; align-items:start; position:relative; border-top:1px solid var(--line);
+         padding:14px 0; counter-increment:step }
+    li::before { content:counter(step, decimal-leading-zero); font:italic 24px Georgia; color:var(--red); margin-bottom:8px }
+    li:not(:last-child)::after { content:"→"; position:absolute; top:3px; right:0; color:var(--red); font-size:24px }
+    li a { margin-top:auto }
+    li p,.details p { font-size:15px; color:var(--muted); margin-bottom:10px }
+    .details { display:grid; gap:30px; grid-template-columns:1fr 1fr; padding-top:16px; border-top:1px solid var(--line) }
+    .details h3 { font-size:18px }
+    .proof { margin-top:12px; display:flex; gap:16px; align-items:baseline; background:#e4ece5; padding:16px 20px }
+    .proof b { white-space:nowrap }
+    .refs { margin-top:12px; font-size:15px; flex-wrap:wrap; justify-content:start }
+    .row { flex-wrap:wrap; gap:8px 18px }
+    footer { padding-block:16px; border-top:1px solid var(--line) }
+    @media(max-width:899px) {
+      main { padding:14px 20px }
+      #overview,.legend { display:none }
+      #layered { max-height:none }
+      .sheet { margin-inline:-10px }
+      #compact { display:block; border-block:1px solid var(--line) }
+      #compact div { padding:12px 15px; background:#e6eee6 }
+      #compact div:nth-child(even) { background:#fffdf6 }
+      #compact p { margin:4px 0 0; line-height:1.6; font-size:15px }
+      #compact b { color:var(--muted) }
+      .row,figcaption,footer { align-items:start; flex-direction:column; gap:6px }
+      ol { grid-template-columns:repeat(2,minmax(0,1fr)) }
+      table,tbody,tr,td,th { display:block }
+      th:first-child,td:nth-child(2) { width:100% }
+      thead { display:none }
+      tr { border-top:1px solid var(--line); padding:10px 0 }
+      th,td { border:0; padding:3px 0 }
+      td:last-child::before { content:"验证与限制　"; font-weight:600 }
+      .proof { display:block }
+      .proof b { display:block; margin-bottom:4px }
     }
-    body {
-      margin: 0;
-      color: var(--ink);
-      font:
-        16px/1.75 system-ui,
-        sans-serif;
-      background: var(--paper);
-    }
-    main {
-      max-width: 1210px;
-      margin: auto;
-      padding: 32px 48px;
-    }
-    header,
-    footer,
-    nav,
-    .row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-    }
-    header,
-    footer {
-      color: var(--muted);
-      font-size: 14px;
-    }
-    header {
-      padding-bottom: 12px;
-      border-bottom: 1px solid var(--line);
-      letter-spacing: 0.1em;
-    }
-    header strong {
-      font: 700 22px var(--serif);
-      color: var(--red);
-    }
-    .title {
-      position: relative;
-      padding: 38px 0 34px;
-    }
-    svg {
-      width: 47%;
-      height: 100%;
-      position: absolute;
-      right: 0;
-      top: 0;
-    }
-    h1,
-    h2,
-    h3 {
-      font-family: var(--serif);
-      margin: 0;
-      line-height: 1.45;
-    }
-    h1 {
-      font-size: clamp(32px, 4vw, 56px);
-      letter-spacing: 0.04em;
-    }
-    p {
-      margin: 0.5em 0;
-    }
-    .title p {
-      color: var(--muted);
-      max-width: 53%;
-    }
-    nav {
-      justify-content: start;
-      flex-wrap: wrap;
-      border-bottom: 1px solid var(--ink);
-      gap: 0 clamp(20px, 4vw, 80px);
-    }
-    button {
-      color: inherit;
-      cursor: pointer;
-      background: none;
-      border: 0;
-      font: 600 18px/2.7 var(--serif);
-      padding: 0 1px;
-      position: relative;
-    }
-    button[aria-pressed="true"] {
-      color: var(--red);
-    }
-    button[aria-pressed="true"]::after {
-      content: "";
-      position: absolute;
-      bottom: -2px;
-      left: 0;
-      right: 0;
-      height: 4px;
-      background: var(--red);
-    }
-    a {
-      color: var(--red);
-      text-underline-offset: 4px;
-      text-decoration-thickness: 1px;
-    }
-    a:hover {
-      color: var(--ink);
-    }
-    li a {
-      overflow-wrap: anywhere;
-      font: 14px/1.6 ui-monospace, monospace;
-    }
-    .refs {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px 25px;
-      font-size: 15px;
-      margin: 16px 0 26px;
-    }
-    a:focus-visible,
-    button:focus-visible {
-      outline: 2px dashed var(--red);
-      outline-offset: 4px;
-    }
-    button:hover {
-      color: var(--red);
-    }
-    .row {
-      margin: 28px 0;
-    }
-    h2 {
-      font-size: 25px;
-    }
-    small {
-      overflow-wrap: anywhere;
-      font:
-        14px/1.5 ui-monospace,
-        monospace;
-      color: var(--muted);
-    }
-    ol {
-      padding: 0;
-      list-style: none;
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 26px;
-      margin: 0;
-    }
-    li {
-      position: relative;
-      border-top: 1px solid var(--line);
-      padding: 14px 0 18px;
-    }
-    li::before {
-      content: counter(list-item, decimal-leading-zero);
-      font: italic 26px Georgia;
-      color: var(--red);
-    }
-    li:not(:last-child)::after {
-      content: "→";
-      position: absolute;
-      right: -8px;
-      top: 5px;
-      font-size: 26px;
-      color: var(--red);
-    }
-    li p,
-    .details p {
-      font-size: 15px;
-      color: var(--muted);
-    }
-    h3 {
-      font-size: 21px;
-      margin-top: 7px;
-    }
-    .details {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 40px;
-      padding: 18px 0 22px;
-      border-block: 1px solid var(--line);
-    }
-    .details h3 {
-      font-size: 18px;
-    }
-    .details div + div {
-      border-left: 1px solid var(--line);
-      padding-left: 35px;
-    }
-    .proof {
-      margin: 25px 0 0;
-      padding: 18px 24px;
-      background: var(--ink);
-      color: var(--paper);
-      display: flex;
-      gap: 25px;
-      align-items: baseline;
-    }
-    .proof b {
-      font-family: var(--serif);
-      white-space: nowrap;
-      color: #f2cb94;
-    }
-    footer {
-      align-items: start;
-      border-top: 1px solid var(--line);
-      padding-top: 14px;
-    }
-    footer span:last-child {
-      text-align: right;
-    }
-    article {
-      animation: show 0.28s ease-out;
-    }
-    @keyframes show {
-      from {
-        opacity: 0.55;
-        transform: translateY(5px);
-      }
-    }
-    @media (min-width: 561px) {
-      li {
-        display: flex;
-        flex-direction: column;
-        align-items: start;
-        counter-increment: step;
-      }
-      ol {
-        counter-reset: step;
-      }
-      li::before {
-        content: counter(step, decimal-leading-zero);
-      }
-      li a {
-        margin-top: auto;
-      }
-    }
-    @media (max-width: 830px) {
-      main {
-        padding: 24px;
-      }
-      ol {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-      .title p {
-        max-width: 65%;
-      }
-      svg {
-        width: 35%;
-      }
-      .row {
-        align-items: start;
-        flex-direction: column;
-        gap: 5px;
-      }
-      .proof b {
-        display: block;
-        margin-bottom: 6px;
-      }
-      .proof {
-        display: block;
-      }
-      footer {
-        display: block;
-      }
-      footer span {
-        display: block;
-      }
-      footer span:last-child {
-        text-align: left;
-      }
-    }
-    @media (max-width: 700px) {
-      nav {
-        gap: 0;
-      }
-      button {
-        flex: 0 0 33.33%;
-      }
-    }
-    @media (max-width: 560px) {
-      main {
-        padding: 18px;
-      }
-      header {
-        font-size: 12px;
-      }
-      .title {
-        padding: 24px 0 16px;
-      }
-      h1 {
-        font-size: 29px;
-      }
-      .title p {
-        max-width: none;
-        font-size: 14px;
-      }
-      svg {
-        display: none;
-      }
-      button {
-        font-size: 16px;
-      }
-      .row {
-        margin: 20px 0;
-      }
-      h2 {
-        font-size: 22px;
-      }
-      ol,
-      .details {
-        grid-template-columns: 1fr;
-        gap: 0;
-      }
-      li {
-        padding: 12px 0 12px 45px;
-      }
-      li h3 {
-        margin: 0;
-        font-size: 18px;
-      }
-      li::before {
-        position: absolute;
-        left: 0;
-        top: 11px;
-        font-size: 22px;
-      }
-      li:not(:last-child)::after {
-        content: "↓";
-        left: 6px;
-        top: 41px;
-        font-size: 17px;
-        width: 20px;
-      }
-      li p {
-        margin: 4px 0;
-      }
-      .details div + div {
-        border: 0;
-        padding: 0;
-      }
-      .proof {
-        margin: 18px 0;
-        padding: 14px;
-      }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      article {
-        animation: none;
-      }
+    @media(max-width:560px) {
+      main { padding:12px 15px }
+      footer { font-size:13px }
+      h2 { font-size:22px }
+      h3 { font-size:18px }
+      section,article { margin:26px 0 }
+      ol,.details { grid-template-columns:1fr; gap:6px }
+      li { padding:12px 0 10px 40px }
+      li::before { position:absolute; left:0; top:12px; font-size:21px }
+      li:not(:last-child)::after { content:"↓"; left:4px; top:36px; width:18px; font-size:18px }
     }
     @media print {
-      nav,
-      svg {
-        display: none;
-      }
-      .proof {
-        color: var(--ink);
-        background: none;
-        border: 1px solid;
-      }
-      .proof b {
-        color: var(--red);
-      }
-      article {
-        break-inside: avoid;
-      }
+      body { background:white; font-size:12px }
+      main { padding:0 }
+      #overview { display:block }
+      #layered { max-height:none }
+      #compact { display:none }
+      article,figure,tr { break-inside:avoid }
     }
   </style>
-  <main>
-    <header><strong>月隐村</strong><a href="https://github.com/wxhfy/AIwerewolf/tree/main/docs">文档目录 ↗</a></header>
-    <div class="title">
-      <svg viewBox="0 0 500 170" preserveAspectRatio="xMaxYMid meet" aria-hidden="true">
-        <defs>
-          <linearGradient id="valley" x2="0" y2="1">
-            <stop stop-color="#6d867a" />
-            <stop offset="1" stop-color="#f8f5ea" />
-          </linearGradient>
-          <path id="pine" d="M0 0l-5 19 3-2-6 12 4-1-7 16 9-3v8h4v-8l9 2-7-14 4 1-5-13 2 1Z" />
-        </defs>
-        <circle cx="342" cy="77" r="53" fill="#b43d25" />
-        <path
-          d="M0 150 64 125l29 1 44-26 17 2 62-48 16 20 9-3 32 37 34-23 46 36L437 44l22 24 41-36V165H0Z"
-          fill="url(#valley)"
-          opacity=".63"
-        />
-        <path d="M0 163q88-40 160-23t139-12Q373 112 424 92l76-23v97Z" fill="url(#valley)" />
-        <g fill="#1c403d">
-          <use href="#pine" transform="translate(386 61) scale(1.6)" />
-          <use href="#pine" transform="translate(405 48) scale(1.8)" />
-          <use href="#pine" transform="translate(439 23) scale(2.4)" />
-          <use href="#pine" transform="translate(463 41) scale(1.8)" />
-          <use href="#pine" transform="translate(484 6) scale(2.6)" />
-          <use href="#pine" transform="translate(367 95)" />
-          <use href="#pine" transform="translate(348 88) scale(1.3)" />
-          <path d="M170 164q97-7 154-34t176-32v66Z" />
-        </g>
-        <path
-          d="M105 69q7-1 13 4 3-8 11-10m18-19q7-1 13 4 3-8 11-10m-2 27q5-1 9 3 4-6 10-8"
-          stroke="#253f36"
-          fill="none"
-          stroke-width="2"
-        />
-      </svg>
-      <h1>一局游戏的去向</h1>
-      <p>选择一条流程，沿着一次操作查看源码、确认条件和验证方法。</p>
-    </div>
-    <nav aria-label="查看不同流程"></nav>
-    <div id="flow" aria-live="polite"></div>
-    <footer>
-      <span>架构说明　单机版与自托管服务</span
-      ><span>本页可保存后离线阅读，源码与文档链接需要联网。</span>
-    </footer>
+</head>
+<body>
+  <main id="top">
+    <h1 class="srOnly">月隐村系统分层架构</h1>
+    <figure aria-label="系统分层架构">
+      <div class="sheet">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1110" width="1600" height="1110" role="img" aria-labelledby="layered-title layered-desc" id="layered">
+  <title id="layered-title">月隐村 · AI 狼人杀系统架构图</title>
+  <desc id="layered-desc">自托管服务由表现、接入、应用、领域与智能体、存储与消息五层构成。PostgreSQL 持久化游戏，Redis 限流并唤醒订阅，可选 Kafka 投递事件。右侧为 Prometheus、Alloy、Loki 和 Grafana 可观测层。底部为独立运行的 GitHub Pages。</desc>
+  <defs>
+    <marker id="end-layer" markerWidth="8" markerHeight="8" refX="5" refY="3" orient="auto-start-reverse"><path d="M0 0 6 3 0 6Z" fill="#486662"/></marker>
+    <style>
+      #layered text{font-family:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif}
+      #layered .num{font-family:Georgia,serif;font-style:italic}
+      #layered .wire{stroke:#486662;stroke-width:2.2;fill:none;marker-end:url(#end-layer)}
+      #layered .both{marker-start:url(#end-layer)}
+    </style>
+  </defs>
+<rect x="0" y="0" width="1600" height="1110" rx="0" fill="#faf9f3" stroke="none" stroke-width="1.6"/>
+<g transform="translate(34 15)"><circle cx="45" cy="25" r="22" fill="#b6482e"/><path fill="#73908a" d="M0 58 24 29 40 47 56 36 80 58Z"/><path fill="#173e3a" d="M0 62 24 44 32 49 47 31 82 62Z"/><path fill="#faf9f3" d="M32 52 47 31 56 43 46 37Z"/></g>
+<text x="132" y="60" text-anchor="start" font-size="40" fill="#153b39" font-weight="720" class="">月隐村</text>
+<path d="M280 29V68" fill="none" stroke="#9dafac" stroke-width="1.5" stroke-dasharray="0"/>
+<text x="306" y="59" text-anchor="start" font-size="34" fill="#153b39" font-weight="630" class="">AI 狼人杀系统架构</text>
+<text x="1262" y="52" text-anchor="end" font-size="20" fill="#153b39" font-weight="620" class="">自托管服务</text>
+<rect x="1302" y="32" width="32" height="20" rx="3" fill="#fff" stroke="#9c7048" stroke-width="1.6" stroke-dasharray="8 5"/>
+<text x="1348" y="50" text-anchor="start" font-size="18" fill="#784a29" font-weight="500" class="">虚线框为可选组件</text>
+<path d="M32 87H1568" fill="none" stroke="#94afa9" stroke-width="1.5" stroke-dasharray="0"/>
+<rect x="32" y="108" width="1230" height="130" rx="8" fill="#e1eee9" stroke="none" stroke-width="1.6"/>
+<rect x="32" y="108" width="165" height="130" rx="8" fill="#235448" stroke="none" stroke-width="1.6"/>
+<text x="114" y="142" text-anchor="middle" font-size="24" fill="#d8e5dc" font-weight="400" class="num">01</text>
+<text x="114" y="180" text-anchor="middle" font-size="24" fill="#fff" font-weight="660" class="">表现层</text>
+<text x="114" y="211" text-anchor="middle" font-size="17" fill="#e7ebe3" font-weight="400" class="">玩家与观众</text>
+<rect x="32" y="276" width="1230" height="130" rx="8" fill="#e5eff4" stroke="none" stroke-width="1.6"/>
+<rect x="32" y="276" width="165" height="130" rx="8" fill="#234f67" stroke="none" stroke-width="1.6"/>
+<text x="114" y="310" text-anchor="middle" font-size="24" fill="#d8e5dc" font-weight="400" class="num">02</text>
+<text x="114" y="348" text-anchor="middle" font-size="24" fill="#fff" font-weight="660" class="">接入层</text>
+<text x="114" y="379" text-anchor="middle" font-size="17" fill="#e7ebe3" font-weight="400" class="">流量与权限</text>
+<rect x="32" y="444" width="1230" height="130" rx="8" fill="#deeae8" stroke="none" stroke-width="1.6"/>
+<rect x="32" y="444" width="165" height="130" rx="8" fill="#174d49" stroke="none" stroke-width="1.6"/>
+<text x="114" y="478" text-anchor="middle" font-size="24" fill="#d8e5dc" font-weight="400" class="num">03</text>
+<text x="114" y="516" text-anchor="middle" font-size="24" fill="#fff" font-weight="660" class="">应用层</text>
+<text x="114" y="547" text-anchor="middle" font-size="17" fill="#e7ebe3" font-weight="400" class="">任务与事务</text>
+<rect x="32" y="612" width="1230" height="130" rx="8" fill="#eee9f3" stroke="none" stroke-width="1.6"/>
+<rect x="32" y="612" width="165" height="130" rx="8" fill="#584574" stroke="none" stroke-width="1.6"/>
+<text x="114" y="646" text-anchor="middle" font-size="24" fill="#d8e5dc" font-weight="400" class="num">04</text>
+<text x="114" y="684" text-anchor="middle" font-size="19" fill="#fff" font-weight="660" class="">领域与智能体层</text>
+<text x="114" y="715" text-anchor="middle" font-size="17" fill="#e7ebe3" font-weight="400" class="">规则与决策</text>
+<rect x="32" y="780" width="1230" height="130" rx="8" fill="#f4eadd" stroke="none" stroke-width="1.6"/>
+<rect x="32" y="780" width="165" height="130" rx="8" fill="#825029" stroke="none" stroke-width="1.6"/>
+<text x="114" y="814" text-anchor="middle" font-size="24" fill="#d8e5dc" font-weight="400" class="num">05</text>
+<text x="114" y="852" text-anchor="middle" font-size="19" fill="#fff" font-weight="660" class="">存储与消息层</text>
+<text x="114" y="883" text-anchor="middle" font-size="17" fill="#e7ebe3" font-weight="400" class="">状态与通知</text>
+<rect x="218" y="128" width="321" height="90" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="378.5" y="169.0" text-anchor="middle" font-size="22" fill="#153b39" font-weight="650" class="">Next.js · React</text>
+<text x="378.5" y="197.0" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">大厅、入座与角色图鉴</text>
+<rect x="569" y="128" width="321" height="90" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="729.5" y="169.0" text-anchor="middle" font-size="22" fill="#153b39" font-weight="650" class="">实时牌桌</text>
+<text x="729.5" y="197.0" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">分席视角、操作与观战</text>
+<rect x="920" y="128" width="321" height="90" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="1080.5" y="169.0" text-anchor="middle" font-size="22" fill="#153b39" font-weight="650" class="">复盘与榜单</text>
+<text x="1080.5" y="197.0" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">事件回放、评分与版本对比</text>
+<path d="M378 240V273" class="wire both"/>
+<path d="M729 240V273" class="wire both"/>
+<path d="M1080 240V273" class="wire both"/>
+<text x="391" y="264" text-anchor="start" font-size="17" fill="#456363" font-weight="500" class="">页面</text>
+<text x="742" y="264" text-anchor="start" font-size="17" fill="#456363" font-weight="500" class="">REST 命令</text>
+<text x="1093" y="264" text-anchor="start" font-size="17" fill="#456363" font-weight="500" class="">SSE / 查询</text>
+<rect x="218" y="296" width="276" height="90" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="356.0" y="337.0" text-anchor="middle" font-size="22" fill="#153b39" font-weight="650" class="">Nginx</text>
+<text x="356.0" y="365.0" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">页面与 /api/ 分流</text>
+<path d="M495 341H561" class="wire"/>
+<rect x="565" y="296" width="310" height="90" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="720.0" y="337.0" text-anchor="middle" font-size="22" fill="#153b39" font-weight="650" class="">FastAPI</text>
+<text x="720.0" y="365.0" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">身份校验、归属与限流</text>
+<path d="M876 341H927" class="wire both"/>
+<rect x="931" y="296" width="310" height="90" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="1086.0" y="337.0" text-anchor="middle" font-size="22" fill="#153b39" font-weight="650" class="">HTTP / SSE</text>
+<text x="1086.0" y="365.0" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">操作接口与快照续读</text>
+<path d="M337 408V441" class="wire both"/>
+<text x="352" y="432" text-anchor="start" font-size="17" fill="#456363" font-weight="500" class="">提交动作</text>
+<path d="M599 408V441" class="wire both"/>
+<text x="614" y="432" text-anchor="start" font-size="17" fill="#456363" font-weight="500" class="">建房开局</text>
+<path d="M863 408V441" class="wire both"/>
+<text x="878" y="432" text-anchor="start" font-size="17" fill="#456363" font-weight="500" class="">开局调度</text>
+<path d="M1123 408V441" class="wire both"/>
+<text x="1138" y="432" text-anchor="start" font-size="17" fill="#456363" font-weight="500" class="">分析调度</text>
+<rect x="218" y="464" width="243" height="90" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="339.5" y="505.0" text-anchor="middle" font-size="22" fill="#153b39" font-weight="650" class="">快速桌服务</text>
+<text x="339.5" y="533.0" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">操作重演 · 版本校验</text>
+<rect x="478" y="464" width="243" height="90" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="599.5" y="505.0" text-anchor="middle" font-size="22" fill="#153b39" font-weight="650" class="">房间与任务</text>
+<text x="599.5" y="533.0" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">准备阵容 · 提交任务</text>
+<rect x="738" y="464" width="243" height="90" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="859.5" y="505.0" text-anchor="middle" font-size="22" fill="#153b39" font-weight="650" class="">Match Worker</text>
+<text x="859.5" y="533.0" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">领取租约 · 推进对局</text>
+<rect x="998" y="464" width="243" height="90" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="1119.5" y="505.0" text-anchor="middle" font-size="22" fill="#153b39" font-weight="650" class="">Analysis Worker</text>
+<text x="1119.5" y="533.0" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">异步复盘 · 经验审核</text>
+<path d="M337 576V609" class="wire both"/>
+<text x="351" y="600" text-anchor="start" font-size="17" fill="#456363" font-weight="500" class="">本地策略</text>
+<path d="M863 576V609" class="wire both"/>
+<text x="877" y="600" text-anchor="start" font-size="17" fill="#456363" font-weight="500" class="">逐席请求</text>
+<path d="M1123 576V609" class="wire both"/>
+<text x="1137" y="600" text-anchor="start" font-size="17" fill="#456363" font-weight="500" class="">赛后分析</text>
+<rect x="218" y="632" width="243" height="90" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="339.5" y="673.0" text-anchor="middle" font-size="22" fill="#50396c" font-weight="650" class="">规则引擎</text>
+<text x="339.5" y="701.0" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">技能、票权与胜负</text>
+<rect x="478" y="632" width="243" height="90" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="599.5" y="673.0" text-anchor="middle" font-size="22" fill="#50396c" font-weight="650" class="">角色决策</text>
+<text x="599.5" y="701.0" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">视角裁剪 · 人格策略</text>
+<rect x="738" y="632" width="243" height="90" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="859.5" y="673.0" text-anchor="middle" font-size="22" fill="#50396c" font-weight="650" class="">Agent Harness</text>
+<text x="859.5" y="701.0" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">记忆、工具与模型调用</text>
+<rect x="998" y="632" width="243" height="90" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="1119.5" y="673.0" text-anchor="middle" font-size="22" fill="#50396c" font-weight="650" class="">评测与学习</text>
+<text x="1119.5" y="701.0" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">Track B 评分 · Track C 召回</text>
+<path d="M197 509H207V760H1060" fill="none" stroke="#486662" stroke-width="2" stroke-dasharray="0"/>
+<path d="M380 760V777" class="wire"/>
+<path d="M744 760V777" class="wire"/>
+<path d="M1060 760V777" class="wire"/>
+<rect x="417" y="743" width="287" height="31" rx="2" fill="#faf9f3" stroke="none" stroke-width="1.6"/>
+<text x="560" y="765" text-anchor="middle" font-size="17" fill="#456363" font-weight="500" class="">应用层调用持久化与消息适配器</text>
+<rect x="218" y="793" width="384" height="104" rx="8" fill="#fff" stroke="#c6b89f" stroke-width="1.6"/>
+<text x="429.0" y="824" text-anchor="middle" font-size="23" fill="#205c7a" font-weight="700" class="">PostgreSQL</text>
+<text x="410.0" y="854" text-anchor="middle" font-size="18" fill="#153b39" font-weight="400" class="">对局、事件、检查点与决策</text>
+<text x="410.0" y="881" text-anchor="middle" font-size="17" fill="#456363" font-weight="400" class="">分析任务 · 报告 · 事务发件箱</text>
+<rect x="620" y="793" width="248" height="104" rx="8" fill="#fff" stroke="#c6b89f" stroke-width="1.6"/>
+<text x="763.0" y="824" text-anchor="middle" font-size="23" fill="#a53a29" font-weight="700" class="">Redis</text>
+<text x="744.0" y="854" text-anchor="middle" font-size="18" fill="#153b39" font-weight="400" class="">接口限流 · 直播唤醒</text>
+<text x="744.0" y="881" text-anchor="middle" font-size="17" fill="#456363" font-weight="400" class="">断连后直播回查数据库</text>
+<rect x="886" y="793" width="355" height="104" rx="8" fill="#fff" stroke="#ae7950" stroke-width="1.6" stroke-dasharray="8 5"/>
+<text x="1082.5" y="824" text-anchor="middle" font-size="23" fill="#6d4827" font-weight="700" class="">Kafka</text>
+<text x="1063.5" y="854" text-anchor="middle" font-size="18" fill="#153b39" font-weight="400" class="">发件箱 → Relay → 消息主题</text>
+<text x="1063.5" y="881" text-anchor="middle" font-size="17" fill="#456363" font-weight="400" class="">完局与分析完成 · 按事件 ID 去重</text>
+<g transform="translate(302 800)" fill="none" stroke="#205c7a" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="15" cy="6" rx="13" ry="5"/><path d="M2 6V25C2 32 28 32 28 25V6M2 15C2 22 28 22 28 15"/></g>
+<g transform="translate(688 800)" fill="none" stroke="#a53a29" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M0 8 15 1 30 8 15 15ZM0 15 15 22 30 15M0 22 15 29 30 22"/></g>
+<g transform="translate(1000 801)" fill="none" stroke="#6d4827" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="14" r="5"/><circle cx="24" cy="4" r="4"/><circle cx="24" cy="24" r="4"/><path d="M10 12 20 6M10 16 20 22"/></g>
+<rect x="1290" y="108" width="278" height="802" rx="10" fill="#f2f2ea" stroke="#9c7048" stroke-width="1.6" stroke-dasharray="8 5"/>
+<text x="1429" y="151" text-anchor="middle" font-size="25" fill="#153b39" font-weight="700" class="">可观测层</text>
+<text x="1429" y="184" text-anchor="middle" font-size="17" fill="#456363" font-weight="400" class="">独立监控栈</text>
+<path d="M1310 207H1548" fill="none" stroke="#b5c9c6" stroke-width="1.5" stroke-dasharray="0"/>
+<text x="1429" y="247" text-anchor="middle" font-size="20" fill="#153b39" font-weight="600" class="">FastAPI /metrics</text>
+<path d="M1429 262V296" class="wire"/>
+<rect x="1307" y="300" width="244" height="85" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="1429.0" y="338.5" text-anchor="middle" font-size="22" fill="#153b39" font-weight="650" class="">Prometheus</text>
+<text x="1429.0" y="366.5" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">采集请求与任务指标</text>
+<text x="1429" y="434" text-anchor="middle" font-size="19" fill="#153b39" font-weight="600" class="">API · Worker · Relay</text>
+<path d="M1429 448V479" class="wire"/>
+<rect x="1307" y="482" width="244" height="80" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="1429.0" y="518.0" text-anchor="middle" font-size="22" fill="#153b39" font-weight="650" class="">Alloy</text>
+<text x="1429.0" y="546.0" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">采集结构化事件日志</text>
+<path d="M1429 563V594" class="wire"/>
+<rect x="1307" y="598" width="244" height="80" rx="8" fill="#fff" stroke="#b5c9c6" stroke-width="1.6"/>
+<text x="1429.0" y="634.0" text-anchor="middle" font-size="22" fill="#153b39" font-weight="650" class="">Loki</text>
+<text x="1429.0" y="662.0" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">日志检索与关联</text>
+<path d="M1429 679V730" class="wire"/>
+<path d="M1306 343H1277V781H1305" class="wire"/>
+<text x="1329" y="722" text-anchor="middle" font-size="16" fill="#456363" font-weight="400" class="">指标</text>
+<text x="1467" y="712" text-anchor="middle" font-size="16" fill="#456363" font-weight="400" class="">日志</text>
+<rect x="1308" y="733" width="242" height="99" rx="8" fill="#153b39" stroke="none" stroke-width="1.6"/>
+<text x="1429" y="772" text-anchor="middle" font-size="26" fill="#f3cd89" font-weight="700" class="">Grafana</text>
+<text x="1429" y="807" text-anchor="middle" font-size="18" fill="#fff" font-weight="400" class="">指标、日志与告警</text>
+<text x="1429" y="870" text-anchor="middle" font-size="18" fill="#456363" font-weight="400" class="">按对局 ID 排查问题</text>
+<rect x="32" y="942" width="1536" height="128" rx="10" fill="#153b39" stroke="none" stroke-width="1.6"/>
+<text x="62" y="986" text-anchor="start" font-size="26" fill="#f3cd89" font-weight="680" class="">GitHub Pages</text>
+<text x="62" y="1030" text-anchor="start" font-size="21" fill="#fff" font-weight="500" class="">独立单机版</text>
+<path d="M302 962V1050" fill="none" stroke="#71948e" stroke-width="1.5" stroke-dasharray="0"/>
+<text x="474" y="993" text-anchor="middle" font-size="23" fill="#fff" font-weight="650" class="">静态页面</text>
+<text x="474" y="1031" text-anchor="middle" font-size="18" fill="#dae8e0" font-weight="400" class="">浏览器内运行</text>
+<text x="815" y="993" text-anchor="middle" font-size="23" fill="#fff" font-weight="650" class="">Web Worker</text>
+<text x="815" y="1031" text-anchor="middle" font-size="18" fill="#dae8e0" font-weight="400" class="">JavaScript 规则推演</text>
+<text x="1150" y="993" text-anchor="middle" font-size="23" fill="#fff" font-weight="650" class="">IndexedDB</text>
+<text x="1150" y="1031" text-anchor="middle" font-size="18" fill="#dae8e0" font-weight="400" class="">本机存档</text>
+<text x="641" y="1016" text-anchor="middle" font-size="33" fill="#f3cd89" font-weight="500" class="">→</text>
+<text x="987" y="1016" text-anchor="middle" font-size="33" fill="#f3cd89" font-weight="500" class="">→</text>
+<path d="M1294 962V1050" fill="none" stroke="#71948e" stroke-width="1.5" stroke-dasharray="0"/>
+<text x="1431" y="993" text-anchor="middle" font-size="21" fill="#f3cd89" font-weight="650" class="">Service Worker</text>
+<text x="1431" y="1030" text-anchor="middle" font-size="18" fill="#fff" font-weight="400" class="">静态资源离线缓存</text>
+<text x="37" y="1096" text-anchor="start" font-size="17" fill="#456363" font-weight="400" class="">单机版不连接后端。自托管默认使用 PostgreSQL，本机开发可选 SQLite。模型服务由部署者配置。</text>
+<text x="1562" y="1096" text-anchor="end" font-size="17" fill="#456363" font-weight="500" class="">wxhfy / AIwerewolf</text>
+</svg>
+      </div>
+      <figcaption><span>层间箭头表示职责。API 与后台进程通过数据库任务、快照交接，浏览器不直连 Worker。</span>
+        <a href="https://github.com/wxhfy/AIwerewolf/tree/main/docs">仓库文档 ↗</a></figcaption>
+    </figure>
+    <h2 class="subheading">对局数据怎样流转</h2>
+    <figure aria-label="系统总图">
+<svg xmlns="http://www.w3.org/2000/svg" id="overview" viewBox="0 0 1160 554" role="group" aria-labelledby="map-title map-desc">
+  <title id="map-title">月隐村系统架构</title>
+  <desc id="map-desc">单机桌完全在浏览器运行。自托管快速桌用 Python 重演操作。模型房由对局进程调用智能体，规则引擎裁决。服务器把状态写入 PostgreSQL，复盘通过审核后才能供后续对局参考。</desc>
+  <defs>
+    <marker id="point" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto-start-reverse">
+      <path d="M0 0 6 3 0 6Z" fill="#315953"/>
+    </marker>
+    <marker id="advice" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">
+      <path d="M0 0 6 3 0 6Z" fill="#9b402a"/>
+    </marker>
+    <style>
+      #overview text{font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;fill:#163936;text-anchor:middle;font-size:17px}
+      #overview .mode{font-size:18px;font-weight:700;letter-spacing:1px;text-anchor:start}
+      #overview .tag{fill:#913824;text-anchor:end;font-size:16px}
+      #overview .box{fill:#fffef8;stroke:#819990;stroke-width:1.3}
+      #overview .head{font-weight:650;font-size:20px}
+      #overview .sub{font-size:16px;fill:#435e56}
+      #overview .store{fill:#173f3a;stroke:#173f3a}
+      #overview .white{fill:#fffbee}
+      #overview .gold{fill:#f7daa0}
+      #overview .wire{stroke:#315953;stroke-width:1.8;fill:none;marker-end:url(#point)}
+      #overview .both{marker-start:url(#point)}
+      #overview .return{stroke:#9b402a;stroke-dasharray:6 5;marker-end:url(#advice)}
+      #overview .edge{font-size:15px}
+      #overview a{text-decoration:none;cursor:pointer}
+      #overview a:hover rect,#overview a:focus rect{stroke:#b74928;stroke-width:3}
+    </style>
+  </defs>
+  <rect width="1160" height="554" fill="#faf8f0"/>
+  <rect width="1160" height="128" fill="#e5ede6"/>
+  <text class="mode" x="22" y="29">01　浏览器单机桌 · GitHub Pages</text>
+  <text class="tag" x="1138" y="29">本机推演与存档，离线资源由 Service Worker 缓存</text>
+  <a href="#pages">
+    <rect class="box" x="22" y="45" width="214" height="66" rx="5"/>
+    <text class="head" x="129" y="72">静态牌桌</text><text class="sub" x="129" y="96">玩家入座或旁观</text>
+    <path class="wire" d="M236 78H309"/><text class="edge" x="273" y="69">操作</text>
+    <rect class="box" x="312" y="45" width="214" height="66" rx="5"/>
+    <text class="head" x="419" y="72">Web Worker</text><text class="sub" x="419" y="96">JavaScript 重演规则</text>
+    <path class="wire" d="M526 78H607"/><text class="edge" x="566" y="69">结果</text>
+    <rect class="box" x="610" y="45" width="224" height="66" rx="5"/>
+    <text class="head" x="722" y="72">存档校验</text><text class="sub" x="722" y="96">历史事件与版本比对</text>
+    <path class="wire" d="M834 78H921"/><text class="edge" x="878" y="69">事务</text>
+    <rect class="store" x="924" y="45" width="214" height="66" rx="5"/>
+    <text class="head white" x="1031" y="72">IndexedDB</text><text class="sub gold" x="1031" y="96">当前浏览器 · 最近 20 局</text>
+  </a>
+  <text class="mode" x="22" y="161">02　自托管 · 快速桌与模型房</text>
+  <path class="wire both" d="M419 185V157H1031V182"/>
+  <rect x="570" y="142" width="310" height="30" fill="#faf8f0"/>
+  <text class="sub" x="725" y="162">模型房写入任务，直播读取已提交快照</text>
+  <a href="#table">
+    <rect class="box" x="22" y="185" width="214" height="72" rx="5"/>
+    <text class="head" x="129" y="214">Next.js 客户端</text><text class="sub" x="129" y="239">操作与直播续读</text>
+    <path class="wire" d="M236 211H309M312 237H239"/>
+    <text class="edge" x="274" y="205">REST</text><text class="edge" x="274" y="231">SSE</text>
+    <rect class="box" x="312" y="185" width="214" height="72" rx="5"/>
+    <text class="head" x="419" y="214">FastAPI</text><text class="sub" x="419" y="239">身份、归属与命令校验</text>
+    <path class="wire" d="M526 221H607"/><text class="edge" x="568" y="212">快速桌</text>
+    <rect class="box" x="610" y="185" width="224" height="72" rx="5"/>
+    <text class="head" x="722" y="214">QuickTable</text><text class="sub" x="722" y="239">Python 重演到下一步</text>
+    <path class="wire both" d="M835 221H921"/><text class="edge" x="878" y="212">按版本写</text>
+  </a>
+  <a href="#recovery">
+    <rect class="store" x="924" y="185" width="214" height="296" rx="5"/>
+    <text class="head white" x="1031" y="216">PostgreSQL</text>
+    <text class="sub gold" x="1031" y="241">快速桌动作与当前视角</text>
+    <path d="M942 267H1120M942 386H1120" stroke="#73928b"/>
+    <text class="white" x="1031" y="300">对局任务与租约</text>
+    <text class="white" x="1031" y="329">决策、事件、快照</text>
+    <text class="white" x="1031" y="358">恢复检查点</text>
+    <text class="sub gold" x="1031" y="427">胜负与分析任务</text>
+    <text class="sub gold" x="1031" y="455">报告、建议与发件箱</text>
+  </a>
+  <a href="#model">
+    <rect class="box" x="22" y="292" width="214" height="74" rx="5"/>
+    <text class="head" x="129" y="322">模型服务</text><text class="sub" x="129" y="347">返回发言或动作提议</text>
+    <path class="wire both" d="M237 329H309"/><text class="edge" x="273" y="320">推理</text>
+    <rect class="box" x="312" y="292" width="214" height="74" rx="5"/>
+    <text class="head" x="419" y="322">Agent Harness</text><text class="sub" x="419" y="347">分席视角、记忆与技能</text>
+    <path class="wire both" d="M527 329H607"/><text class="edge" x="568" y="320">决策</text>
+    <rect class="box" x="610" y="292" width="224" height="74" rx="5"/>
+    <text class="head" x="722" y="322">Match Worker</text><text class="sub" x="722" y="347">规则引擎裁决与推进</text>
+    <path class="wire both" d="M835 329H921"/><text class="edge" x="878" y="320">领任务</text><text class="edge" x="878" y="351">写进度</text>
+  </a>
+  <a href="#debate">
+    <rect fill="#f7eee0" stroke="#9b402a" stroke-dasharray="5 3" x="22" y="407" width="214" height="74" rx="5"/>
+    <text class="head" x="129" y="437">实例 · 5 号改票 ↘</text><text class="sub" x="129" y="462">表态、改口、最终票型</text>
+  </a>
+  <a href="#analysis">
+    <path class="wire" d="M609 444H529"/><text class="edge" x="568" y="435">审核</text>
+    <rect class="box" x="312" y="407" width="214" height="74" rx="5"/>
+    <text class="head" x="419" y="437">Track C · 跨局经验</text><text class="sub" x="419" y="462">独立对局支持与筛选</text>
+    <path class="wire return" d="M419 407V386H722V368"/>
+    <rect x="470" y="373" width="192" height="26" fill="#faf8f0"/>
+    <text class="tag" x="653" y="392">下一局首次领取时冻结</text>
+    <rect class="box" x="610" y="407" width="224" height="74" rx="5"/>
+    <text class="head" x="722" y="437">Analysis Worker</text><text class="sub" x="722" y="462">Track B · 评分与复盘</text>
+    <path class="wire both" d="M835 444H921"/><text class="edge" x="878" y="435">终局后</text>
+  </a>
+  <path d="M22 504H1138" stroke="#b7c6bc"/>
+  <text class="sub" x="580" y="536">服务端辅助设施　　Redis · 限流与唤醒　　 /　　 可选 Kafka · 投递生命周期事件　　 /　　 可选 Grafana · 日志与指标</text>
+</svg>
+      <div id="compact">
+        <div><a href="#pages">01　单机桌 · GitHub Pages</a>
+          <p>玩家操作 → Web Worker 重演 → 校验版本 → <b>IndexedDB 本机存档</b></p></div>
+        <div><a href="#table">02　自托管快速桌</a>
+          <p>浏览器 → FastAPI 核对归属 → QuickTable 重演 → <b>PostgreSQL 按版本写入</b></p>
+          <p><a href="#debate">看 5 号从改口到落票的过程</a></p></div>
+        <div><a href="#model">03　自托管模型房</a>
+          <p>FastAPI 提交任务 → Match Worker 领取 → Agent Harness 按席请求模型 → 引擎裁决</p>
+          <p>↓ PostgreSQL 保存事件与检查点，SSE 按序推送</p>
+          <p><a href="#analysis">终局 → Track B 评分 → Track C 审核 → 下局冻结可用建议</a></p></div>
+        <div><a href="#recovery">故障接管与可选服务</a>
+          <p>数据库租约决定谁能写。Redis 限流与唤醒，Kafka 可投递事件，Grafana 可查看指标与日志。</p></div>
+      </div>
+      <figcaption><span>点图中模块可定位实现。<span class="legend">红色虚线表示经审核的跨局建议。</span>服务端本机开发也可用 SQLite。</span>
+        <a href="#problems">查看故障处理 ↓</a></figcaption>
+    </figure>
+    <section id="problems">
+      <h2>出了问题，谁来处理</h2>
+      <table>
+        <thead><tr><th scope="col">用户看到的情况</th><th scope="col">处理方式与实现</th><th scope="col">怎么核对，还有什么限制</th></tr></thead>
+        <tbody>
+          <tr>
+            <th scope="row">首屏还在等高清图</th>
+            <td>先用内嵌小图，规则和大厅就绪即可操作。离线安装另行核验资源。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/frontend/site/entry.jsx">看实现</a></td>
+            <td>阻塞 WebP 请求，仍能开局。首次未完成缓存时，断网重开可能失败。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/frontend/site/art-smoke.mjs">看用例</a></td>
+          </tr>
+          <tr>
+            <th scope="row">断网后不确定投没投上</th>
+            <td>快速桌暂存版本和动作，重试相同内容可读回原结果。相同版本的冲突操作返回 409。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/application/matches/table_service.py">看实现</a></td>
+            <td>版本 6 已写成 7，回执丢失再试仍为 7。仅在标签页暂存的动作可能随关页丢失。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/tests/test_quick_table.py">看用例</a></td>
+          </tr>
+          <tr>
+            <th scope="row">换个浏览器打开别人的房间</th>
+            <td>模型房在读写和直播前核对归属。快速桌另核对浏览器标记。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/interfaces/http/ownership.py">看实现</a></td>
+            <td>两个独立访客交叉访问私有房间应返回 404。共享榜单另有可见范围。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/docs/architecture/BACKEND_SKELETON.md">读文档</a></td>
+          </tr>
+          <tr>
+            <th scope="row">模型引用了别人没说过的话</th>
+            <td>新质问核对被点名者的公开原话。无法核实就请求纠正，记录改写来源。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/domains/werewolf/discussion.py">看实现</a></td>
+            <td>用错位引用、否定句和假设句做回归。有限的公开窗口无法判定所有转述真假。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/tests/test_reply_grounding.py">看用例</a></td>
+          </tr>
+          <tr>
+            <th scope="row">直播断线，画面少了几步</th>
+            <td>从客户端已应用的序号继续读取数据库快照。Redis 只负责唤醒，断开后改轮询。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/interfaces/http/match_stream.py">看实现</a></td>
+            <td>重连时先取完整画面，再接增量。暂停本地播放只影响画面，房间暂停命令单独生效。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/tests/test_stream_frames.py">看用例</a></td>
+          </tr>
+          <tr>
+            <th scope="row">进程中途退出</th>
+            <td>租约到期且有可恢复的检查点和剩余重试机会时，新进程可接管。旧持有者不能再写。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/infrastructure/persistence/match_lease.py">看实现</a></td>
+            <td>两进程同时接管，只有一方能提交。模型已返回但未落库时可能再次计费。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/tests/test_queue_recovery.py">看用例</a></td>
+          </tr>
+          <tr>
+            <th scope="row">多人同时开局，接口返回 429</th>
+            <td>API 按窗口限制请求。Redis 断连时各进程本地限流，模型调用另按地址限并发。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/core/middleware.py">看实现</a></td>
+            <td>按 Retry-After 退避。Redis 故障期间无法保证集群总量，模型并发也按进程计算。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/tests/test_rate_recovery.py">看用例</a></td>
+          </tr>
+          <tr>
+            <th scope="row">推送失败，担心整局丢失</th>
+            <td>先在终局事务记录胜负、分析任务和发件箱，再由可选 Relay 向 Kafka 投递。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/infrastructure/persistence/completion.py">看实现</a></td>
+            <td>模拟 ACK 丢失，重投沿用事件 ID。消费方仍需去重。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/docs/architecture/operations.md">读文档</a></td>
+          </tr>
+          <tr>
+            <th scope="row">已有评分，下局却没引用经验</th>
+            <td>先区分原始决策、策略改选与规则执行，再检查报告审核、学习资格和独立对局数量。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/infrastructure/persistence/knowledge.py">看实现</a></td>
+            <td>同一局多次重复只算一个来源。看下局冻结的建议与实际引用记录，不能只看报告数。 <a href="https://github.com/wxhfy/AIwerewolf/blob/main/tests/test_track_c_recall.py">看用例</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+    <section id="boundaries">
+      <h2>从模型提议到对局结果，哪一步算数</h2>
+      <p>以放逐投票为例。玩家说「我会投 4 号」只算表态。只有引擎确认的投票事件才计入票型。即使直播断开，也可以沿下列记录检查进度。</p>
+      <ol>
+        <li><h3>决策已确认</h3><p>模型只拿到本席视角和合法动作。选项通过校验后，同一事务写入决策、运行记录和该席记忆。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/application/matches/decisions.py">agent_decisions</a></li>
+        <li><h3>行动已执行</h3><p>引擎推进，另一次事务写入事件、快照与检查点。直播在提交后读库，通知丢失也能补读。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/infrastructure/persistence/match_state.py">game_events</a></li>
+        <li><h3>对局已结束</h3><p>终局事务写入胜负，结束任务和房间，登记分析任务与发件箱。玩家此时可能还看不到评分。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/infrastructure/persistence/completion.py">track_c_post_game_jobs</a></li>
+        <li><h3>报告已生成</h3><p>分析进程重建对局，用当时可见事实核对动作，分别给出逐步评分、整局复盘和学习审核结果。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/application/analysis/service.py">decision_evaluations</a></li>
+      </ol>
+      <div class="proof"><b>如何定位</b><span>按对局 ID 对照任务、检查点、事件序号和分析状态。可选监控栈由 Prometheus 采集 API 指标，Alloy 将服务日志送入 Loki，Grafana 查询两者。Kafka 只对外投递已启用的完局和分析完成消息，内部评分不等它确认。</span></div>
+    </section>
+    <article id="pages">
+      <div class="row"><h2>断了网，为什么还能开一局？</h2><small>Pages  →  Web Worker  →  IndexedDB</small></div>
+      <ol>
+        <li>
+          <h3>加载规则</h3>
+          <p>浏览器下载站点清单中的资源。离线安装逐项校验，演示视频另行按需加载。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/frontend/site/sw.js">sw.js</a>
+        </li>
+        <li>
+          <h3>本机推演</h3>
+          <p>JavaScript Worker 用种子、策略版本和已确认操作重演，发布前与 Python 逐步核对。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/frontend/site/worker.js">worker.js</a>
+        </li>
+        <li>
+          <h3>确认存档</h3>
+          <p>写入前比较旧事件前缀，再在 IndexedDB 事务中核对版本，避免标签页互相覆盖。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/frontend/site/store.js">store.js</a>
+        </li>
+        <li>
+          <h3>恢复进度</h3>
+          <p>沿用原浏览器配置和站点路径打开对局簿。保留最近创建的 20 局。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/frontend/site/entry.jsx">entry.jsx</a>
+        </li>
+      </ol>
+      <div class="details">
+        <div><h3>确认条件</h3><p>出现已可离线游玩的提示后，断网仍可开局。清除站点数据或退出隐私会话可能同时失去存档和离线资源。</p></div>
+        <div><h3>操作边界</h3><p>单机版不请求模型、不向服务器同步。七人选段是历史回放，不会写入新的赛后学习任务。</p></div>
+      </div>
+      <div class="proof"><b>如何验证</b><span>联网完成首次加载后断网重开，提交一次行动并刷新。切换到其他浏览器配置时不应看到原存档。</span></div>
+      <div class="refs">
+        <a href="https://github.com/wxhfy/AIwerewolf/blob/main/frontend/README.md">阅读详图与实现 ↗</a>
+        <a href="https://github.com/wxhfy/AIwerewolf/blob/main/frontend/site/cache-smoke.mjs">查看回归用例 ↗</a>
+      </div>
+    </article>
+    <a href="#top">回到系统总图 ↑</a>
+    <article id="table">
+      <div class="row"><h2>投下一票，断网重试会不会算两票？</h2><small>POST /api/v1/tables/{id}/moves</small></div>
+      <ol>
+        <li>
+          <h3>选择目标</h3>
+          <p>浏览器把版本、选项和发言保存在当前标签页，等待服务端确认。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/frontend/components/table/useTable.ts">useTable.ts</a>
+        </li>
+        <li>
+          <h3>核对归属</h3>
+          <p>API 核对访客与牌桌绑定，按服务端记录还原当前可选动作。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/interfaces/http/tables.py">tables.py</a>
+        </li>
+        <li>
+          <h3>规则判定</h3>
+          <p>引擎用种子与已确认动作重建牌局，校验历史前缀，推进到下一次选择。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/application/matches/quick.py">quick.py</a>
+        </li>
+        <li>
+          <h3>确认与回显</h3>
+          <p>按版本更新动作和当前视角。前端读取一帧 SSE，刷新票型与记事。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/application/matches/table_service.py">table_service.py</a>
+        </li>
+      </ol>
+      <div class="details">
+        <div><h3>确认条件</h3><p>同一版本、同一操作可重复提交。若另一页已提交不同选择，服务器返回 409，先刷新再决定。</p></div>
+        <div><h3>操作边界</h3><p>页面资源和头像可以缓存。私有投影、待确认动作和草稿只放在当前标签页，关闭后可能丢失。</p></div>
+      </div>
+      <div class="proof"><b>如何验证</b><span>让服务端接收发言后丢弃回执，再刷新重试。核对版本只增加一次，记录中只出现一次该发言。</span></div>
+      <div class="refs">
+        <a href="https://github.com/wxhfy/AIwerewolf/blob/main/docs/architecture/BACKEND_SKELETON.md">阅读详图与实现 ↗</a>
+        <a href="https://github.com/wxhfy/AIwerewolf/blob/main/tests/test_quick_table.py">查看回归用例 ↗</a>
+      </div>
+    </article>
+    <a href="#top">回到系统总图 ↑</a>
+    <article id="debate">
+      <div class="row"><h2>5 号说改投 4 号，最后真的投了吗？</h2><small>快速桌策略 v5　／　九人局　／　种子 1</small></div>
+      <ol>
+        <li>
+          <h3>夜间密议</h3>
+          <p>狼队可以提议目标、安排悍跳或掩护。私语只对当夜存活的狼队与全知旁观者可见。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/domains/werewolf/table_roleplay.py">table_roleplay.py</a>
+        </li>
+        <li>
+          <h3>问出原话</h3>
+          <p>1 号问 5 号打算投谁。第 16 条事件记下他最初想投 2 号。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/application/matches/quick.py">quick.py</a>
+        </li>
+        <li>
+          <h3>听他改口</h3>
+          <p>1 号劝他换票。第 18 条中，5 号改口投 4 号。第 20 条中，3 号反驳，仍怀疑 2 号。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/frontend/site/quick/roleplay.js">roleplay.js</a>
+        </li>
+        <li>
+          <h3>核对票型</h3>
+          <p>收齐放逐票后，查第 34 条事件。行动者是 5 号，目标是 4 号，票权为 1。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/application/matches/timeline.py">timeline.py</a>
+        </li>
+      </ol>
+      <div class="details">
+        <div><h3>确认条件</h3><p>第一次表态保留在 pledge，追问答复记为 retort。正式计票要核对投票轮次、行动者、目标和权重。</p></div>
+        <div><h3>操作边界</h3><p>这个村民视角只能看见白天的公开交锋。想亲自参与夜谈，可以换成种子 6 的狼人，先商量战术，再单独确认行动。</p></div>
+      </div>
+      <div class="proof"><b>如何验证</b><span>打开下方的详细走读，用九人村民局复现。只说「别投４号。」时，5 号仍指向 2 号。改说「别投二号，改投４号。」再查他的正式票。</span></div>
+      <div class="refs">
+        <a href="https://github.com/wxhfy/AIwerewolf/blob/main/docs/architecture/walkthrough.md">阅读详图与实现 ↗</a>
+        <a href="https://github.com/wxhfy/AIwerewolf/blob/main/tests/test_table_roleplay.py">查看回归用例 ↗</a>
+      </div>
+    </article>
+    <a href="#top">回到系统总图 ↑</a>
+    <article id="model">
+      <div class="row"><h2>分批投票时，后投的人能看到别人的选择吗？</h2><small>REST  →  Match Worker  →  SSE</small></div>
+      <ol>
+        <li>
+          <h3>建房与准备</h3>
+          <p>房间记录保存访问者身份。准备阶段确定座位和初始检查点，确认后再提交任务。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/application/matches/rooms.py">rooms.py</a>
+        </li>
+        <li>
+          <h3>按局领取</h3>
+          <p>对局进程领取租约，固定本局可用的策略。每席只拿到自己的记忆、线索和合法动作。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/application/matches/repository.py">repository.py</a>
+        </li>
+        <li>
+          <h3>核对行动</h3>
+          <p>先冻结同轮视角，再按模型地址限制并发。收齐结果后按原请求顺序记录决策、执行经过和记忆。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/application/agents/harness_runtime.py">harness_runtime.py</a>
+        </li>
+        <li>
+          <h3>按序直播</h3>
+          <p>提交事件、快照和检查点后唤醒订阅者。观众按序号读取，暂停播放不影响服务端。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/interfaces/http/match_stream.py">match_stream.py</a>
+        </li>
+      </ol>
+      <div class="details">
+        <div><h3>确认条件</h3><p>同轮选票在所有人返回前保持隐藏。模型只能提交提议，计票、胜负和回放都以引擎实际执行的事件为准。</p></div>
+        <div><h3>操作边界</h3><p>断开直播后用 after_seq 从最后应用的序号续接。Redis 不可用时改查 PostgreSQL。读完所有尾帧后才结束直播。</p></div>
+      </div>
+      <div class="proof"><b>如何验证</b><span>把模型并发设为 2，让第一席晚于第二席返回。核对同时执行不超过两席，期间没有提前公开票型，最终按原请求顺序确认。</span></div>
+      <div class="refs">
+        <a href="https://github.com/wxhfy/AIwerewolf/blob/main/docs/agents/AGENT_HARNESS_V2.md">阅读详图与实现 ↗</a>
+        <a href="https://github.com/wxhfy/AIwerewolf/blob/main/tests/test_vote_scheduling.py">查看回归用例 ↗</a>
+      </div>
+    </article>
+    <a href="#top">回到系统总图 ↑</a>
+    <article id="analysis">
+      <div class="row"><h2>一条经验什么时候能出现在下一局？</h2><small>Track B  →  审核  →  Track C</small></div>
+      <ol>
+        <li>
+          <h3>提交终局</h3>
+          <p>胜负、末尾事件、任务完成、分析调度与内部发件箱在同一数据库事务提交。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/infrastructure/persistence/completion.py">completion.py</a>
+        </li>
+        <li>
+          <h3>逐步评分</h3>
+          <p>核对当时可见的发言、目标、实际技能和警长的票权。报告与评分共用证据。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/eval/per_step_scorer.py">per_step_scorer.py</a>
+        </li>
+        <li>
+          <h3>核实来源</h3>
+          <p>排除干预与记录不全的动作。要求所有来源的报告、学习标记与任务都通过检查。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/infrastructure/persistence/knowledge.py">knowledge.py</a>
+        </li>
+        <li>
+          <h3>下局引用</h3>
+          <p>从最多 128 条候选中，按角色与阶段选取白名单建议，在首次领取时固定。只提供建议，模型权重不变。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/application/matches/recall.py">recall.py</a>
+        </li>
+      </ol>
+      <div class="details">
+        <div><h3>确认条件</h3><p>动作建议需至少两局独立支持、质量分至少 0.75，还要通过脱敏、白名单与冲突检查。同一局重复十次也只算一个来源。后续失效的来源不能进入新快照。</p></div>
+        <div><h3>操作边界</h3><p>审核拒绝、执行缺口或旧记录缺少学习标记，都不能作为学习通过。旧版评分保留原版本，历史记录不会被回写。</p></div>
+      </div>
+      <div class="proof"><b>如何验证</b><span>选择一局报告审核未通过的样本，确认评分仍能读取，再检查学习状态与阻止原因。新局不应引用该样本。</span></div>
+      <div class="refs">
+        <a href="https://github.com/wxhfy/AIwerewolf/blob/main/docs/architecture/track-b-c.md">阅读详图与实现 ↗</a>
+        <a href="https://github.com/wxhfy/AIwerewolf/blob/main/tests/test_track_c_recall.py">查看回归用例 ↗</a>
+      </div>
+    </article>
+    <a href="#top">回到系统总图 ↑</a>
+    <article id="recovery">
+      <div class="row"><h2>进程退出，谁来接下这局游戏？</h2><small>PostgreSQL  ·  Redis  ·  Kafka</small></div>
+      <ol>
+        <li>
+          <h3>发现失联</h3>
+          <p>心跳与数据库租约分开检查。持有者退出后等待有效期结束，避免多进程同时推进。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/application/matches/repository.py">repository.py</a>
+        </li>
+        <li>
+          <h3>重新领取</h3>
+          <p>新进程竞争同一行，领取轮次递增。过期进程不能再提交动作和终局。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/infrastructure/persistence/match_lease.py">match_lease.py</a>
+        </li>
+        <li>
+          <h3>恢复进度</h3>
+          <p>读取检查点、已确认决策与冻结建议，核对历史事件前缀。已有决策不再重复推理。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/application/matches/executor.py">executor.py</a>
+        </li>
+        <li>
+          <h3>对外投递</h3>
+          <p>可选 Relay 在 Kafka 确认后标记已发送。同一局先投递完局，再投递分析完成。</p>
+          <a href="https://github.com/wxhfy/AIwerewolf/blob/main/backend/workers/kafka_relay.py">kafka_relay.py</a>
+        </li>
+      </ol>
+      <div class="details">
+        <div><h3>确认条件</h3><p>通知与消息都允许失败。未收到 ACK 或确认后进程退出可能重投，消费端应把事件 ID 去重和业务更新一起提交。</p></div>
+        <div><h3>操作边界</h3><p>通过 Grafana 检查 API 采集、任务等待、失败重试、Redis 降级和消息积压。用对局 ID 关联日志。外部模型在落库前中断可能重复计费。</p></div>
+      </div>
+      <div class="proof"><b>如何验证</b><span>在隔离测试库让两个进程竞争接管，核对只有一方能写回。模拟消息已发布但 ACK 丢失，检查重投沿用原事件 ID。</span></div>
+      <div class="refs">
+        <a href="https://github.com/wxhfy/AIwerewolf/blob/main/docs/architecture/operations.md">阅读详图与实现 ↗</a>
+        <a href="https://github.com/wxhfy/AIwerewolf/blob/main/tests/test_queue_recovery.py">查看回归用例 ↗</a>
+      </div>
+    </article>
+    <a href="#top">回到系统总图 ↑</a>
+    <footer><span>月隐村 · 系统架构与实现</span><span>可保存本页离线阅读。仓库链接指向 main，需要联网。</span></footer>
   </main>
-  <script>
-    const flows = [
-      {
-        id: "pages",
-        label: "单机版",
-        question: "断了网，为什么还能开一局？",
-        route: "Pages  →  Web Worker  →  IndexedDB",
-        steps: [
-          ["加载规则", "浏览器下载站点清单中的资源。离线安装逐项校验，演示视频另行按需加载。",
-            "frontend/site/sw.js"],
-          ["本机推演", "JavaScript Worker 用种子、策略版本和已确认操作重演，发布前与 Python 逐步核对。",
-            "frontend/site/worker.js"],
-          ["确认存档", "写入前比较旧事件前缀，再在 IndexedDB 事务中核对版本，避免标签页互相覆盖。",
-            "frontend/site/store.js"],
-          ["恢复进度", "沿用原浏览器配置和站点路径打开对局簿。保留最近创建的 20 局。",
-            "frontend/site/entry.jsx"],
-        ],
-        confirmation: "出现已可离线游玩的提示后，断网仍可开局。清除站点数据或退出隐私会话可能同时失去存档和离线资源。",
-        boundary: "单机版不请求模型、不向服务器同步。七人选段是历史回放，不会写入新的赛后学习任务。",
-        check: "联网完成首次加载后断网重开，提交一次行动并刷新。切换到其他浏览器配置时不应看到原存档。",
-        guide: "frontend/README.md",
-        test: "frontend/site/cache-smoke.mjs",
-      },
-      {
-        id: "table",
-        label: "快速桌",
-        question: "投下一票，断网重试会不会算两票？",
-        route: "POST /api/v1/tables/{id}/moves",
-        steps: [
-          ["选择目标", "浏览器把版本、选项和发言保存在当前标签页，等待服务端确认。",
-            "frontend/components/table/useTable.ts"],
-          ["核对归属", "API 核对访客与牌桌绑定，按服务端记录还原当前可选动作。",
-            "backend/interfaces/http/tables.py"],
-          ["规则判定", "引擎用种子与已确认动作重建牌局，校验历史前缀，推进到下一次选择。",
-            "backend/application/matches/quick.py"],
-          ["确认与回显", "按版本更新动作和当前视角。前端读取一帧 SSE，刷新票型与记事。",
-            "backend/application/matches/table_service.py"],
-        ],
-        confirmation: "同一版本、同一操作可重复提交。若另一页已提交不同选择，服务器返回 409，先刷新再决定。",
-        boundary: "页面资源和头像可以缓存。私有投影、待确认动作和草稿只放在当前标签页，关闭后可能丢失。",
-        check: "让服务端接收发言后丢弃回执，再刷新重试。核对版本只增加一次，记录中只出现一次该发言。",
-        guide: "docs/architecture/BACKEND_SKELETON.md",
-        test: "tests/test_quick_table.py",
-      },
-      {
-        id: "debate",
-        label: "夜谈追问",
-        question: "5 号说改投 4 号，最后真的投了吗？",
-        route: "九人局　／　种子 1　／　村民视角",
-        steps: [
-          ["夜间密议", "狼队可以提议目标、安排悍跳或掩护。私语只对当夜存活的狼队与全知旁观者可见。",
-            "backend/domains/werewolf/table_roleplay.py"],
-          ["问出原话", "1 号问 5 号打算投谁。第 16 条事件记下他最初想投 2 号。",
-            "backend/application/matches/quick.py"],
-          ["听他改口", "1 号劝他换票。第 18 条中，5 号改口投 4 号。第 20 条中，3 号反驳，仍怀疑 2 号。",
-            "frontend/site/quick/roleplay.js"],
-          ["核对票型", "收齐放逐票后，查第 34 条事件。行动者是 5 号，目标是 4 号，票权为 1。",
-            "backend/application/matches/timeline.py"],
-        ],
-        confirmation: "第一次表态保留在 pledge，追问答复记为 retort。正式计票要核对投票轮次、行动者、目标和权重。",
-        boundary: "这个村民视角只能看见白天的公开交锋。想亲自参与夜谈，可以换成种子 6 的狼人，先商量战术，再单独确认行动。",
-        check: "打开下方的详细走读，用九人村民局复现。只说「别投４号。」时，5 号仍指向 2 号。改说「别投二号，改投４号。」再查他的正式票。",
-        guide: "docs/architecture/walkthrough.md",
-        test: "tests/test_table_roleplay.py",
-      },
-      {
-        id: "model",
-        label: "模型房",
-        question: "分批投票时，后投的人能看到别人的选择吗？",
-        route: "REST  →  Match Worker  →  SSE",
-        steps: [
-          ["建房与准备", "房间记录保存访问者身份。准备阶段确定座位和初始检查点，确认后再提交任务。",
-            "backend/application/matches/rooms.py"],
-          ["按局领取", "对局进程领取租约，固定本局可用的策略。每席只拿到自己的记忆、线索和合法动作。",
-            "backend/application/matches/repository.py"],
-          ["核对行动", "先冻结同轮视角，再按模型地址限制并发。收齐结果后按原请求顺序记录决策、执行经过和记忆。",
-            "backend/application/agents/harness_runtime.py"],
-          ["按序直播", "提交事件、快照和检查点后唤醒订阅者。观众按序号读取，暂停播放不影响服务端。",
-            "backend/interfaces/http/match_stream.py"],
-        ],
-        confirmation: "同轮选票在所有人返回前保持隐藏。模型只能提交提议，计票、胜负和回放都以引擎实际执行的事件为准。",
-        boundary: "断开直播后从最后确认的序号续接。Redis 不可用时改查 PostgreSQL。读完所有尾帧后才结束直播。",
-        check: "把模型并发设为 2，让第一席晚于第二席返回。核对同时执行不超过两席，期间没有提前公开票型，最终按原请求顺序确认。",
-        guide: "docs/agents/AGENT_HARNESS_V2.md",
-        test: "tests/test_vote_scheduling.py",
-      },
-      {
-        id: "analysis",
-        label: "复盘学习",
-        question: "一条经验什么时候能出现在下一局？",
-        route: "Track B  →  审核  →  Track C",
-        steps: [
-          ["提交终局", "胜负、末尾事件、任务完成、分析调度与内部发件箱在同一数据库事务提交。",
-            "backend/infrastructure/persistence/completion.py"],
-          ["逐步评分", "核对当时可见的发言、目标、实际技能和警长的票权。报告与评分共用证据。",
-            "backend/eval/per_step_scorer.py"],
-          ["核实来源", "排除干预与记录不全的动作。要求所有来源的报告、学习标记与任务都通过检查。",
-            "backend/infrastructure/persistence/knowledge.py"],
-          ["下局引用", "从最多 128 条候选中，按角色与阶段选取白名单建议，在首次领取时固定。",
-            "backend/application/matches/recall.py"],
-        ],
-        confirmation: "策略需要至少两局独立支持，质量分至少 0.75。同一局重复十次也只算一个来源。后续失效的来源不能进入新快照。",
-        boundary: "审核拒绝、执行缺口或旧记录缺少学习标记，都不能作为学习通过。旧版评分保留原版本，历史记录不会被回写。",
-        check: "选择一局报告审核未通过的样本，确认评分仍能读取，再检查学习状态与阻止原因。新局不应引用该样本。",
-        guide: "docs/architecture/track-b-c.md",
-        test: "tests/test_track_c_recall.py",
-      },
-      {
-        id: "recovery",
-        label: "故障接管",
-        question: "进程退出，谁来接下这局游戏？",
-        route: "PostgreSQL  ·  Redis  ·  Kafka",
-        steps: [
-          ["发现失联", "心跳与数据库租约分开检查。持有者退出后等待有效期结束，避免多进程同时推进。",
-            "backend/application/matches/repository.py"],
-          ["重新领取", "新进程竞争同一行，领取轮次递增。过期进程不能再提交动作和终局。",
-            "backend/infrastructure/persistence/match_lease.py"],
-          ["恢复进度", "读取检查点、已确认决策与冻结建议，核对历史事件前缀。已有决策不再重复推理。",
-            "backend/application/matches/executor.py"],
-          ["对外投递", "可选 Relay 在 Kafka 确认后标记已发送。同一局先投递完局，再投递分析完成。",
-            "backend/workers/kafka_relay.py"],
-        ],
-        confirmation: "通知与消息都允许失败。未收到 ACK 或确认后进程退出可能重投，消费端应把事件 ID 去重和业务更新一起提交。",
-        boundary: "通过 Grafana 检查 API 采集、任务等待、失败重试、Redis 降级和消息积压。用对局 ID 关联日志。外部模型在落库前中断可能重复计费。",
-        check: "在隔离测试库让两个进程竞争接管，核对只有一方能写回。模拟消息已发布但 ACK 丢失，检查重投沿用原事件 ID。",
-        guide: "docs/architecture/operations.md",
-        test: "tests/test_queue_recovery.py",
-      },
-    ];
-    const nav = document.querySelector("nav");
-    const flow = document.getElementById("flow");
-
-    function make(parent, tag, text, className) {
-      const el = document.createElement(tag);
-      if (className) el.className = className;
-      if (text) el.textContent = text;
-      parent.append(el);
-      return el;
-    }
-
-    function link(parent, label, file) {
-      const a = make(parent, "a", label);
-      a.href = "https://github.com/wxhfy/AIwerewolf/blob/main/" + file;
-      a.title = file;
-    }
-
-    function show() {
-      const group = flows.find(item => item.id === location.hash.slice(1)) || flows[0];
-      for (const b of nav.children) {
-        b.setAttribute("aria-pressed", String(b.dataset.flow === group.id));
-      }
-      document.title = group.label + " · 月隐村架构";
-      const article = document.createElement("article");
-      const row = make(article, "div", "", "row");
-      make(row, "h2", group.question);
-      make(row, "small", group.route);
-      const list = make(article, "ol");
-      for (const [title, desc, file] of group.steps) {
-        const li = make(list, "li");
-        make(li, "h3", title);
-        make(li, "p", desc);
-        link(li, file.split("/").pop(), file);
-      }
-      const details = make(article, "div", "", "details");
-      for (const [title, text] of [["确认条件", group.confirmation], ["操作边界", group.boundary]]) {
-        const block = make(details, "div");
-        make(block, "h3", title);
-        make(block, "p", text);
-      }
-      const proof = make(article, "div", "", "proof");
-      make(proof, "b", "如何验证");
-      make(proof, "span", group.check);
-      const refs = make(article, "div", "", "refs");
-      link(refs, "阅读详图与实现 ↗", group.guide);
-      link(refs, "查看回归用例 ↗", group.test);
-      flow.replaceChildren(article);
-    }
-
-    for (const group of flows) {
-      const button = make(nav, "button", group.label);
-      button.dataset.flow = group.id;
-      button.onclick = () => { location.hash = group.id; };
-    }
-    window.addEventListener("hashchange", show);
-    show();
-  </script>
+</body>
 </html>

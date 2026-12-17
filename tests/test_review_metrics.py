@@ -705,6 +705,9 @@ def test_counterfactual_analyzer_can_run_directly() -> None:
             make_seer_result(1, seer, wolf, is_wolf=True),
             make_vote(1, seer, villager),
             make_vote(1, wolf, villager),
+            # A real alternative wagon and a complete ballot, with no speech
+            # turn from which to infer that the seer withheld the result.
+            make_vote(1, villager, wolf),
             make_death(1, villager, "vote"),
         ],
         winner=Alignment.WOLF,
@@ -719,7 +722,8 @@ def test_counterfactual_analyzer_can_run_directly() -> None:
         turning_points=report.turning_points,
         review_bonuses=metrics.metadata["review_bonuses"],
     )
-    assert cases
+    assert any(c.counterfactual_type == "vote" and c.recomputed_outcome["new_exile"] == wolf.id for c in cases)
+    assert not any(c.counterfactual_type == "info_release" for c in cases)
 
 
 def test_leaderboard_aggregator_builds_persona_leaderboard_from_game_metrics() -> None:
@@ -1646,3 +1650,13 @@ def test_review_pipeline_exposes_wolf_team_internal_votes() -> None:
     report = ReviewReportBuilder().build(state, metrics)
     assert report.metadata["wolf_team_votes"]
     assert report.metadata["wolf_team_votes"][0]["target_name"] == "SeerA"
+
+
+def test_survival_highlight_excludes_last_day_deaths() -> None:
+    wolf = make_player("P1", "Wolf", Role.WEREWOLF, alive=False)
+    villager = make_player("P2", "Villager", Role.VILLAGER)
+    seer = make_player("P3", "Seer", Role.SEER)
+    state = make_state([wolf, villager, seer], [make_death(2, wolf, "vote")], winner=Alignment.VILLAGE)
+    metrics = MetricsCalculator().compute(state)
+    assert "存活至对局结束。" not in score_by_name(metrics, wolf.name).highlights
+    assert "存活至对局结束。" in score_by_name(metrics, seer.name).highlights

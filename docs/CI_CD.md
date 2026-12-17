@@ -60,7 +60,7 @@ node scripts/long-review.mjs
 
 ## 在线单机版
 
-[交互架构图](https://wxhfy.github.io/AIwerewolf/architecture/)由[单文件源码](architecture/system-architecture.html)复制到 `dist/architecture/index.html`。和演示视频一样，它在生成游戏资源摘要后加入发布目录。只更新图解不会改变游戏离线版本。运行 [Pages 浏览器测试](../frontend/site/architecture-smoke.mjs)时会核对深链接、步骤对应的仓库文件、手机布局和离线清单。
+[交互架构图](https://wxhfy.github.io/AIwerewolf/architecture/)由[单文件源码](architecture/system-architecture.html)复制到 `dist/architecture/index.html`。和演示视频一样，它在生成游戏资源摘要后加入发布目录。只更新图解不会改变游戏离线版本。运行 [Pages 浏览器测试](../frontend/site/architecture-smoke.mjs)时会核对禁用脚本后的首屏总图、深链接、故障表、源码文件、手机布局和离线清单。修改图时让单文件内的两张图分别与 [README 分层图](assets/system-layers.svg) 和 [数据流图](assets/system-overview.svg) 保持一致，测试会逐字核对。
 
 [在线游玩](https://wxhfy.github.io/AIwerewolf/) · [七人选段](https://wxhfy.github.io/AIwerewolf/#/demo/replay) · [流水线](../.github/workflows/ci.yml)
 
@@ -68,9 +68,9 @@ node scripts/long-review.mjs
 - 页面复用大厅和牌桌，构建时替换网络适配器。[Worker](../frontend/site/worker.js) 运行 [JavaScript 快速桌](../frontend/site/quick/game.js)。浏览器无需 Python 环境。构建限制压缩前的 Worker 体积不超过 48 KiB。无外部模型调用、跨设备同步、实时模型房、后台评分或服务器授权能力。
 - [实机演示](https://wxhfy.github.io/AIwerewolf/demo/)将[入座与历史回放](assets/moon-village.mp4)和[夜谈与追问](assets/council.mp4)单独复制到 `dist/demo/`。构建时先生成游戏离线清单，再复制视频和播放器。播放器按需加载，打开游戏不会下载视频。换片时同步检查 README 封面、章节时间、字幕和片尾分数。
 - 浏览器用 IndexedDB 保存访客编号、随机种子、策略版本、操作和牌桌快照，保留最近创建的 20 局。跨标签写入时再次比对版本，重复指令不重复推进。旧事件无法复现时保留已有记录。对局簿索引使用本地存储，笔记、播放位置、未确认动作和草稿按标签页保存。同一浏览器配置文件会共享存档，清站点数据或退出隐私会话可能丢失。单机数据由玩家控制，不用于可信排名或训练。
-- [进村画面](../frontend/site/index.html)内联点灯小游戏。进度条依次统计小游戏、样式、大厅和规则四项就绪信号，后三项的完成顺序取决于网络。大厅和规则都就绪即可开局。慢网等待与对局执行分别计时，加载中断可重试。
+- [进村画面](../frontend/site/index.html)内联追狼灯阵。进度条依次统计小游戏、样式、大厅和规则四项就绪信号，后三项的完成顺序取决于网络。大厅和规则都就绪即可开局。慢网等待与对局执行分别计时，加载中断可重试。
 - [差分测试](../frontend/site/quick/parity.py)将同一局的种子、阵容、策略版本、玩家选择和发言分别交给 [Python QuickTable](../backend/application/matches/quick.py) 和浏览器实现。每次选择前和终局都核对快照，额外比对存档事件字段顺序。默认覆盖四种人数、旁观、随机身份、指定身份、六版策略。第三版加入问票，第四版让好人警长与守卫核对发言和翻牌证据。第五版加入人物性格、狼队密议和多轮追问。新开桌使用第六版，增加票前对质与查杀迟报回应，旧局保留原版本。[票前实玩用例](../frontend/site/hearing-smoke.mjs)固定同一发牌，对照引用与跳过后的放逐票，并验证断网恢复与开票前保密。[实玩用例](../frontend/site/roleplay-smoke.mjs)验证密议刷新、白天兑现战术、追问改口和开票对照。[首日对照](../frontend/site/quick/debate-check.mjs)固定九人村民局种子 0 到 99，分别检查问票回应，以及只改变质疑或力保时其余席位的投票和首日放逐结果。[离线实玩](../frontend/site/debate-smoke.mjs)检查断网刷新、草稿和回听。改规则可用 `python site/quick/parity.py --seeds 0:32` 扩大样本。失败时根据首个差异和输入修正，避免覆盖已有存档。
-- 静态包只带快速桌 12 张座位头像和历史选段 7 张人物小像。[图片构建](../frontend/site/art.mjs)生成 64 像素预览和 288 像素头像，标题与场景也附带预览。离线缓存请求使用低优先级，减少与当前牌桌争用带宽。离线缓存按 SHA-256 校验，更新时复用校验通过的文件。大厅出现「已可离线游玩」后支持断网重开。升级时先关闭旧标签页再打开，避免进行中的对局更换规则。若浏览器收回存储，请联网重载。
+- 静态包只带快速桌 12 张座位头像和历史选段 7 张人物小像。[图片构建](../frontend/site/art.mjs)生成 40 像素预览和 288 像素头像，标题与场景也附带预览。大厅先加载主脚本、样式和规则，首屏书法使用专用字形子集。首次进入大厅时等到首屏画面就绪或最多 5 秒后开始离线安装。离线缓存请求使用低优先级，减少与当前牌桌争用带宽。离线缓存按 SHA-256 校验，更新时复用校验通过的文件。大厅出现「已可离线游玩」后支持断网重开。升级时先关闭旧标签页再打开，避免进行中的对局更换规则。若浏览器收回存储，请联网重载。
 - 自行部署到子目录时保留末尾斜杠，启用 HTTPS 或本机回环地址。生产后端仍按下节单独配置。
 
 在根目录准备 Python 3.12、Node.js 22，再运行下列命令。静态产物只有 `frontend/site/dist/`。本地验证使用和 GitHub Pages 一样的子路径。

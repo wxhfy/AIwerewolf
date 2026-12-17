@@ -33,13 +33,14 @@ export default function GameReportPage() {
           </div>
           <nav>
             {room && /^[0-9a-f-]{36}$/i.test(room) && <Link href={"/room/" + room + "/play?mode=ai"}>{t("回到本局", "Back to match")}</Link>}
+            {reviewStatus.analysis && <Link href="/eval/dashboard" prefetch={false}>{t("跨局评测", "Compare matches")}</Link>}
             {meta.hasMarkdown && <a href={mdHref} download>{t("下载复盘", "Download review")}</a>}
             {meta.status === "ready" && <a href={replayJsonHref} download>{t("导出对局记录", "Export match")}</a>}
           </nav>
         </header>
-        {meta.status === "ready" && meta.grade === "reject" && (
+        {meta.status === "ready" && (meta.grade === "reject" || meta.publishAllowed === false) && (
           <p className="text-sm text-danger" role="status">
-            {t("本局未通过质量检查，复盘仅供参考。", "This match failed quality checks. Use the review for reference only.")}
+            {t("本局复盘未通过发布审核。评分和记录仍可查看，仅供参考。", "This review was not approved for publication. Scores and records remain available for reference.")}
           </p>
         )}
 

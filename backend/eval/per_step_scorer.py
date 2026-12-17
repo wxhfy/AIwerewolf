@@ -178,6 +178,8 @@ class PerStepScorer:
         metadata = {k: act[k] for k in ("grounded_event_ids", "conflicting_event_ids") if act.get(k)}
         if act.get("conflicting_event_ids"):
             metadata["learning_block_reason"] = "vote_record_conflict"
+        elif act.get("unverified_ballot_claim"):
+            metadata["learning_block_reason"] = "unverified_ballot_claim"
         elif "private_info_leak_risk" in act.get("risk_flags", []):
             metadata["learning_block_reason"] = "private_info_leak_risk"
         stance = act.get("stance", "neutral")
@@ -387,6 +389,17 @@ class PerStepScorer:
             else:
                 s = self.score_other(d)
             if d.get("action_type") in {"talk", "speech"}:
+                from backend.eval.dialogue_quality import dialogue_learning_block
+                from backend.eval.dialogue_quality import score_public_dialogue
+
+                dialogue = s.metadata.get("dialogue_quality")
+                prior_metric = score_public_dialogue(d, legacy=True)
+                if prior_metric:
+                    s.metadata["dialogue_quality_v2"] = prior_metric
+                    if not dialogue and prior_metric.get("mode") == "reply":
+                        s.metadata["dialogue_learning_block"] = "indirect_mention"
+                if dialogue:
+                    s.metadata["dialogue_learning_block"] = dialogue_learning_block(d, dialogue) or None
                 metadata = d.get("metadata") or {}
                 s.metadata["loaded_skills"] = list(metadata.get("harness_loaded_skills") or [])
                 s.metadata["fallback_used"] = bool(

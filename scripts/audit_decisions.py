@@ -20,6 +20,7 @@ from types import SimpleNamespace
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from backend.domains.werewolf.lessons import AUDIT_ONLY
 from backend.engine.models import EventType
 from backend.engine.models import GameState
 from backend.eval.per_step_scorer import PerStepScorer
@@ -149,13 +150,22 @@ def _replay(state: GameState, counts: Counter, pre: Counter) -> None:
     if len(events) != len(state.events):
         raise ValueError("Duplicate event IDs")
     used = set()
+    by_seq = {e.seq: e for e in state.events}
     for event in state.events:
+        if (
+            event.type == EventType.CHAT_MESSAGE
+            and "reply_to_seq" in event.payload
+            and not event.payload.get("segment_index")
+        ):
+            counts["additional_replies"] += 1
         if event.type == EventType.VOTE_CAST and event.visibility == "public":
             counts["public_ballots"] += 1
             counts["weighted_ballots"] += event.payload.get("vote_weight") == 1.5
 
     reviews = build_learning_reviews(state.id, scores, inputs)
-    admitted = {step.step_id for review in reviews for step in review.scored_steps}
+    steps = [step for review in reviews for step in review.scored_steps]
+    admitted = {step.step_id for step in steps if AUDIT_ONLY not in step.lesson_tags}
+    pre["audit_only_steps"] += sum(AUDIT_ONLY in step.lesson_tags for step in steps)
     pre["eligible_steps"] += len(admitted)
     for record, decision, score in zip(state.decision_records, inputs, scores, strict=True):
         counts["report_agreement"] += record.id == score.decision_id and reported.get(record.id) == score.overall_score
@@ -179,6 +189,7 @@ def _replay(state: GameState, counts: Counter, pre: Counter) -> None:
                     "speech_rewritten",
                     "safe_degradation_used",
                     "speech_repetition_repaired",
+                    "speech_repetition_detected",
                 )
             )
             or metadata.get("source") == "fallback"
@@ -204,6 +215,20 @@ def _replay(state: GameState, counts: Counter, pre: Counter) -> None:
                     counts["weighted_matches"] += group[0].payload.get("vote_weight") == 1.5
                     counts["ballot_highlights"] += score.overall_score >= 0.75
                 if kind == "speeches":
+                    if "reply_to_seq" in group[0].payload:
+                        question = by_seq.get(decision.get("reply_to_seq"))
+                        dialogue = score.metadata.get("dialogue_quality") or {}
+                        if (
+                            question
+                            and question.type == EventType.CHAT_MESSAGE
+                            and question.visibility == "public"
+                            and question.day == group[0].day
+                            and question.seq < group[0].seq
+                            and question.payload.get("actor_id") != decision["player_id"]
+                            and dialogue.get("mode") == "reply"
+                            and dialogue.get("evidence_event_ids") == [question.id]
+                        ):
+                            counts["verified_reply_links"] += 1
                     counts["segmented_speeches"] += len(group) > 1
                     counts["grounded_speeches"] += bool(score.metadata.get("grounded_event_ids"))
                     counts["contradicted_speeches"] += bool(score.metadata.get("conflicting_event_ids"))
@@ -218,6 +243,8 @@ def audit(path: Path, match_ids: list[str]) -> dict:
         weighted_ballots=0,
         public_ballots=0,
         ballot_highlights=0,
+        additional_replies=0,
+        verified_reply_links=0,
         segmented_speeches=0,
         grounded_speeches=0,
         contradicted_speeches=0,
@@ -247,6 +274,7 @@ def audit(path: Path, match_ids: list[str]) -> dict:
     passed = (
         counts["report_agreement"] == counts["decisions"] == counts["report_rows"]
         and counts["unverified_views"] == 0
+        and counts["additional_replies"] == counts["verified_reply_links"]
         and counts["weighted_ballots"] == counts["weighted_matches"]
         and counts["public_ballots"] == coverage["ballots"]["matched"]
         and all(c["decisions"] == c["matched"] for c in coverage.values())

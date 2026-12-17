@@ -19,7 +19,7 @@ from backend.infrastructure.persistence.knowledge import promote_advice
 from backend.infrastructure.persistence.knowledge import provider_block_reason
 from backend.infrastructure.persistence.reviews import trace_gaps
 
-CURRENT_VERSION = "per-step-v6-dialogue-quality"
+CURRENT_VERSION = "per-step-v9-evidenced-replies"
 
 
 def _latest_scores(db, game_id: str):
@@ -185,6 +185,13 @@ class AnalysisRepository:
                 "learning_block_reason": learning_block_reason,
                 "fallback_count": fallback_count,
                 "strategy_counts": {str(status): int(count) for status, count in strategy_rows},
+                "interactions": ((review.report_json or {}).get("metadata") or {}).get("interactions")
+                if game.status == "finished"
+                and review
+                and review.publish_allowed
+                and review.status == "approved"
+                and not gaps
+                else None,
                 **summarize_discussion(dialogue_rows),
             }
 

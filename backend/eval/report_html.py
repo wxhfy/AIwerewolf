@@ -70,7 +70,9 @@ class HTMLReviewRenderer:
         mvp_html = self._build_mvp(mvp_results)
         player_reviews_html = self._build_player_reviews(player_reviews, score_max)
         turning_html = self._build_turning_points(turning_points)
-        counterfactual_html = self._build_counterfactuals(counterfactuals)
+        counterfactual_html = self._build_counterfactuals(
+            counterfactuals, report.get("metadata", {}).get("counterfactual_audit")
+        )
         bad_cases_html = self._build_bad_cases(bad_cases)
         strategy_html = self._build_strategies(strategy_suggestions)
         camp_html = self._build_camp(village_count, wolf_count)
@@ -198,7 +200,7 @@ class HTMLReviewRenderer:
   <p class="pc-overall">{overall}</p>
   <div class="pc-score-grid">
     <div class="pc-score-item"><span class="pc-sl">过程分</span><strong>{_display_score(process)}</strong></div>
-    <div class="pc-score-item"><span class="pc-sl">胜负加成</span><strong>{_display_score(outcome)}</strong></div>
+    <div class="pc-score-item"><span class="pc-sl">胜负标记（100 表示获胜）</span><strong>{_display_score(outcome)}</strong></div>
     <div class="pc-score-item"><span class="pc-sl">最终得分</span><strong>{_display_score(score)}</strong></div>
   </div>
   <p class="pc-speech">{speech}</p>
@@ -242,31 +244,56 @@ class HTMLReviewRenderer:
 <div class="tp-grid">{"".join(items)}</div>
 </section>"""
 
-    def _build_counterfactuals(self, counterfactuals):
+    def _build_counterfactuals(self, counterfactuals, audit=None):
+        status = (audit or {}).get("status")
         if not counterfactuals:
-            return (
-                '<section class="section"><h2 class="section-title">反事实推演</h2><p class="empty">暂无</p></section>'
-            )
+            reason = {
+                "missing_source": "缺少可核验的模型决策，未对玩家作推断。",
+                "no_opportunity": "本局未找到满足条件的替代行动。",
+                "failed": "部分推演计算失败，暂无可核验的结果。",
+                "incomplete": "票据不完整或无法重现原放逐结果，已跳过对应推演。",
+            }.get(status, "历史报告没有记录可用的推演依据。")
+            return f'<section class="section"><h2 class="section-title">反事实推演</h2><p class="empty">{reason}</p></section>'
+        warning = "<p>部分推演未完成，仅展示可核验的结果。</p>" if status == "partial" else ""
+        if (audit or {}).get("incomplete_vote_days"):
+            warning += "<p>有些轮次的票据不完整或无法重现原放逐结果，已跳过对应推演。</p>"
+        labels = {
+            "vote": "放逐投票",
+            "skill": "技能使用",
+            "seer_target": "查验目标",
+            "guard_target": "守卫目标",
+            "coordination": "团队配合",
+            "speech_strategy": "发言策略",
+            "info_release": "信息披露",
+            "badge_election": "警长选举",
+            "claim_timing": "身份声明时机",
+            "stance_flip": "立场转变",
+        }
         items = []
-        for cf in counterfactuals[:6]:
-            ctype = escape(str(cf.get("counterfactual_type", cf.get("phase", ""))))
+        for cf in sorted(counterfactuals, key=lambda c: c.get("counterfactual_type") != "vote")[:6]:
+            kind = str(cf.get("counterfactual_type", cf.get("phase", "")))
+            ctype = escape(labels.get(kind, kind))
             desc = escape(str(cf.get("expected_effect", cf.get("description", ""))))
-            conf = float(cf.get("confidence", 0.5)) * 100
-            assumptions = cf.get("assumptions", "")
-            if isinstance(assumptions, dict):
-                orig = escape(str(assumptions.get("original_decision", "")))
-                alt = escape(str(assumptions.get("alternative", "")))
-            else:
-                orig = escape(str(assumptions))
-                alt = ""
+            assumptions = cf.get("assumptions")
+            legacy = assumptions if isinstance(assumptions, dict) else {}
+            orig = escape(str(cf.get("original_decision") or legacy.get("original_decision") or ""))
+            alt = escape(str(cf.get("alternative_decision") or legacy.get("alternative") or ""))
+            method = {"exact_recalculation": "规则重算", "local_recalculation": "局部重算"}.get(
+                cf.get("effect_type"), "策略推测"
+            )
+            facts = ""
+            if cf.get("counterfactual_type") == "vote":
+                facts = "".join(f"<li>{escape(str(x))}</li>" for x in cf.get("evidence", [])[:2])
+                method += " · 按实际执行票推演"
             items.append(f"""<div class="cf-card">
   <div class="cf-type">{ctype}</div>
   <p class="cf-desc">{desc}</p>
-  <div class="cf-confidence"><span class="cf-bar" style="width:{conf:.0f}%"></span><span class="cf-pct">{conf:.0f}% 置信</span></div>
+  {f'<ul class="tp-evidence">{facts}</ul>' if facts else ""}
+  <div class="cf-confidence">{method} · 仅讨论当时的局面，不预测整局胜负</div>
   {f'<div class="cf-compare"><span class="cf-orig">{orig}</span><span class="cf-arrow">→</span><span class="cf-alt">{alt}</span></div>' if orig and alt else ""}
 </div>""")
         return f"""<section class="section" id="counterfactuals">
-<h2 class="section-title">反事实推演</h2>
+<h2 class="section-title">反事实推演</h2>{warning}
 <div class="cf-grid">{"".join(items)}</div>
 </section>"""
 
@@ -381,6 +408,7 @@ class HTMLReviewRenderer:
         speech_html,
         validation_html,
     ):
+        version = (document.review_report.get("calibration_info") or {}).get("score_version")
         gid = escape(document.game_id)
         created = escape(str(document.created_at))
         published = escape(str(document.published_at or "-"))
@@ -397,6 +425,7 @@ class HTMLReviewRenderer:
 <header class="report-header">
   <h1 class="header-title">{winner_label}</h1>
   <p class="header-summary">{game_summary}</p>
+  <p class="header-summary">玩家评分版本：{escape(str(version or "未标注"))}</p>
   <div class="meta-grid">{meta_html}</div>
 </header>
 

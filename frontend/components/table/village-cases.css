@@ -26,3 +26,50 @@
 @media (max-width: 400px) {
   .testimony button { font-size: 14px; grid-template-columns: 2.5em 1fr 1.6em }
 }
+
+.caseModes, .voteMoves {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 14px 0;
+}
+.caseModes button, .voteMoves button {
+  padding: 6px 2px;
+  font: 15px/1.4 var(--serif);
+  min-height: 42px;
+  border: 1px solid var(--line);
+}
+.caseModes button { border-width: 0 0 2px }
+.caseModes button[aria-pressed="true"], .voteMoves button[aria-pressed="true"] {
+  border-color: var(--red);
+  color: var(--red);
+  background: #aa33200d;
+  opacity: 1;
+}
+.ballotCase { font-variant-numeric: tabular-nums }
+.voteSlips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 3px 17px;
+  padding-block: 10px;
+  margin-block: 12px;
+  border-block: 1px solid var(--line);
+  font-size: 15px;
+}
+.voteSlips span { white-space: nowrap }
+.voteBars > div {
+  display: grid;
+  grid-template-columns: 3em minmax(0, 1fr) 3em;
+  align-items: center;
+  font-size: 15px;
+}
+.voteBars i { height: 7px; background: currentColor }
+.voteBars span:last-child { text-align: right }
+.inkChange { color: var(--red); font-weight: 600 }
+@media (prefers-reduced-motion: no-preference) {
+  .voteBars i { transition: width .28s ease-out }
+}
+@media (max-width: 375px) {
+  .voteMoves button { font-size: 14px }
+}

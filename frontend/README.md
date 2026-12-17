@@ -11,7 +11,7 @@
 | 首页入座、旁观 | [大厅](app/page.tsx)选择人数和身份，快速桌推进到下一个选择点。牌桌根据已收到的事件播放 | [快速桌状态](components/table/useTable.ts) · [操作面板](components/table/TurnActions.tsx) · [播放控制](components/table/usePlayback.ts) |
 | 自托管模型房 | [建房](app/arena/page.tsx)后，由服务端推进。[观战页](app/room/%5Bid%5D/play/page.tsx)接收已提交快照 | [直播](hooks/useRoomStream.ts) · [共用牌桌](components/table/MatchBoard.tsx) |
 | 模型局终局与复盘 | [终局面板](components/review/MatchScores.tsx)按座位显示分数。[完整报告](app/games/%5Bid%5D/report/page.tsx)可按得分排名 | [报告状态](hooks/useReviewStatus.ts) · [评分口径](../docs/architecture/track-b-c.md) |
-| 七人历史选段 | [固定回放](app/demo/replay/page.tsx)只播放[收录的历史记录](lib/demoReplayData.ts)。不可用选段推算整局票数 | [静态路由](site/entry.jsx) · [视频章节](site/demo/) |
+| 七人历史选段 | [播放器](app/demo/replay/page.tsx)读取[警徽迷局](lib/demoReplayData.ts)公开事件与终局重算分。第三夜暂停猜枪，回退或跳过均不改写原局 | [静态路由](site/entry.jsx) · [章节测试](site/phase-smoke.mjs) |
 
 ## 从数据源到画面
 
@@ -50,7 +50,7 @@ flowchart TB
 
 ```mermaid
 flowchart TD
-    HTML[首次打开 Pages] --> Game[内联点灯小游戏]
+    HTML[首次打开 Pages] --> Game[内联追狼灯阵]
     Game --> Style[样式就绪]
     Game --> JS[主脚本就绪]
     Style --> App[挂载大厅]
@@ -61,17 +61,25 @@ flowchart TD
     JS --> Engine
     Engine --> Start
     Start --> Play[可以开局]
-    Engine -->|moon-ready| SW[后台校验离线清单]
+    Start --> Art[大厅高清标题、背景与菜单字形]
+    Art -->|首屏就绪或等待满 5 秒| SW[首次后台校验离线清单]
     SW -->|完成安装并接管页面| Ready[可以离线重开]
 ```
 
 图示首次正常进村。进度条按点灯、样式、大厅、规则四个信号计数，每项四分之一。主脚本就绪是挂载大厅的前提，不额外占一格。用户提前进入大厅时仍可能在等规则。排查慢网可分别看[入口测试](site/entry-smoke.mjs)、[规则延迟](site/slow-start.mjs)和[离线升级](site/cache-smoke.mjs)。
 
-[规则加载器](site/store.js)收到 Worker 就绪信号后派发 `moon-ready`，[静态入口脚本](site/entry.jsx)随即注册 Service Worker。[缓存脚本](site/sw.js)按文件摘要校验可复用资源，等待旧页面关闭后才让新版本接管。加载进度到 100% 时，离线安装可能仍未完成。
+[规则加载器](site/store.js)收到 Worker 就绪信号后派发 `moon-ready`。大厅挂载前先显示灯阵，规则仍在加载时使用内联预览。高清图和字体不阻塞开局。[静态入口](site/entry.jsx)在首次大厅启动时给画面最多 5 秒的优先加载时间，再注册 Service Worker。已受控的标签页和直达牌桌的访问跳过这段等待。[缓存脚本](site/sw.js)按摘要复用旧资源，等旧页面关闭后才切换版本。进度条到 100% 时离线安装可能仍未完成。
+
+大厅按钮与印章用 [menu.woff2](public/moon/menu.woff2)，牌桌保留完整的 [hand.woff2](public/moon/hand.woff2)。菜单书法文字变化时，从 `frontend/public/moon` 用 FontTools 和 Brotli 重新生成，遵循 [OFL](public/moon/OFL.txt)。
+
+```bash
+python -m fontTools.subset hand.woff2 --text="月隐村八人九十二入座旁观开局中" --flavor=woff2 --output-file=menu.woff2
+```
 
 - [图片构建](site/art.mjs)用 Sharp 从原图生成预览，标题、场景和头像随页面样式即可显示。原图按既有布局覆盖小图。新增人物或场景时同步核对[慢网测试](site/art-smoke.mjs)，避免用角色身份选择头像。
-- [静态入口](site/index.html)由构建脚本内联[点灯与进度](site/arrival.js)和[首屏样式](site/arrival.css)。首个 Worker 交给 [store](site/store.js) 接管，用户取消等待只撤销本次排队。静态资源离线缓存另行计数。服务版继续由 API 开局。
-- [角色图鉴](components/table/RoleBook.tsx)和[村口推理](components/table/VillageCases.tsx)都可独立使用。图鉴从现有身份和人数配置选择，谜题答案由浏览器测试独立穷举核验。
+- [静态入口](site/index.html)由构建脚本内联[追狼灯阵与进度](site/arrival.js)和[首屏样式](site/arrival.css)。首个 Worker 交给 [store](site/store.js) 接管，用户取消等待只撤销本次排队。静态资源离线缓存另行计数。服务版继续由 API 开局。
+- [角色图鉴](components/table/RoleBook.tsx)和[村口推理](components/table/VillageCases.tsx)都可独立使用。图鉴从现有身份和人数配置选择。浏览器测试独立穷举三道辨狼谜题的答案。
+- [一票翻案](components/table/BallotCases.tsx)提供四道匿名首轮票型题，只在本页上试改一张票。两种题型之间可来回切换，关闭弹窗后重置。题型切换、错解、加赛和警长票见[快速桌验收](scripts/quick-smoke.mjs)。
 - [逐字发言](components/table/Speech.tsx)使用高亮范围隐藏未读部分，音效由 [Web Audio](components/table/sound.ts) 合成。发言、等待和转场的视觉变化不写入对局状态。测试包含慢网、断开重试、键盘、减少动态效果和静音。
 
 ## 核对一次界面改动

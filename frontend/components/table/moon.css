@@ -3,6 +3,11 @@
   src: url("/moon/hand.woff2") format("woff2");
   font-display: swap;
 }
+@font-face {
+  font-family: VillageMenu;
+  src: url("/moon/menu.woff2") format("woff2");
+  font-display: swap;
+}
 .moonApp {
   --red: #a93221;
   --ink: #192f2a;
@@ -105,6 +110,7 @@
   padding-bottom: clamp(120px, 20vh, 265px);
 }
 .menu {
+  --hand: VillageMenu, var(--serif);
   width: clamp(410px, 37vw, 580px);
   margin-left: 5%;
   text-align: center;
@@ -252,6 +258,16 @@
   line-height: 1.85;
   margin: 14px 0 20px;
 }
+.modalPane:has(> .pickContent) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(86svh - 12px);
+  row-gap: 4px;
+}
+.pickContent {
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
 .pickRoles {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -263,6 +279,9 @@
   gap: 8px;
   font: 21px var(--hand);
   padding: 12px 3px;
+}
+.moonApp .pickRoles button:focus-visible {
+  outline-offset: -2px;
 }
 .pickRoles button[aria-pressed="true"],
 .pickRoles button:hover {

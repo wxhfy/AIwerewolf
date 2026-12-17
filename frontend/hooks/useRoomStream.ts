@@ -184,6 +184,8 @@ export function useRoomStream(roomId: string) {
       };
     }
     async function connect() {
+      if (signal.aborted) return;
+      let starting = false;
       try {
         setError("");
         setNotice("");
@@ -195,10 +197,15 @@ export function useRoomStream(roomId: string) {
         const started = ["running", "queued", "paused", "completed", "finished", "failed"].includes(
           state.status,
         );
+        starting = !started;
         const frame = started
           ? await read<Frame>(path + "/snapshot" + projection, signal)
           : (await read<{ snapshot: Frame }>(path + "/start" + projection, signal, "POST")).snapshot;
         if (signal.aborted) return;
+        // A completed room can reconnect at exactly the cached sequence.
+        // Confirm connectivity even when there is no new frame or SSE stream.
+        setOffline(false);
+        retries = 0;
         show(frame);
         if (state.status === "failed") return failed();
         if (!frame.winner) subscribe(frame.id);
@@ -213,6 +220,11 @@ export function useRoomStream(roomId: string) {
         const saved = readSession<Frame>(key);
         if (saved) show(saved, true);
         setOffline(true);
+        // The browser may report online before the room API is reachable.
+        // Retry reads only. Never replay a start command in this loop.
+        if (saved && !starting && navigator.onLine && retries < 3) {
+          timer = setTimeout(() => void connect(), 1000 * 2 ** retries++);
+        }
         if (!saved) setError("暂时无法连接房间，请稍后再试。");
       }
     }

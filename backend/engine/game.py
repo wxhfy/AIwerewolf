@@ -28,6 +28,7 @@ _SPEECH_META_MARKERS = (
 )
 
 from backend.domains.werewolf.decision_adapter import WerewolfDecisionAdapter
+from backend.domains.werewolf.discussion import pending_day_reply
 from backend.domains.werewolf.personas import PERSONA_POOL
 from backend.domains.werewolf.personas import build_character_roster
 from backend.engine.actions import ActionValidator
@@ -48,6 +49,8 @@ from backend.engine.rules import build_players
 from backend.engine.rules import get_role_configuration
 from backend.engine.summary import build_day_summary
 from backend.engine.visibility import Visibility
+from backend.engine.voting import top_targets
+from backend.engine.voting import weighted_tally
 
 
 def _shuffle_personas_pool(count: int, seed: int | None) -> list[dict] | None:
@@ -199,6 +202,7 @@ class WerewolfGame:
         self.validator = ActionValidator()
         self.decision_adapter = WerewolfDecisionAdapter()
         self.decision_runtime: Any | None = None
+        self.day_reply_enabled = False
         self.observer = observer
         self.phase_manager = PhaseManager()
         self.pending_hunter_id: str | None = None
@@ -1056,7 +1060,39 @@ class WerewolfGame:
             self._emit_speech(player, decision, {})
             if self._maybe_white_wolf_king_boom(player):
                 return
+        if self.day_reply_enabled:
+            self._day_reply(speakers)
         self._mark_phase_done(Phase.DAY_SPEECH)
+
+    def _day_reply(self, speakers: list[Player]) -> None:
+        # The sheriff already has a closing turn. One additional response at
+        # most, with no new interruption or chain of counter-questions.
+        messages = [
+            e
+            for e in self.state.events
+            if e.day == self.state.day
+            and e.phase == Phase.DAY_SPEECH
+            and e.visibility == "public"
+            and e.type == EventType.CHAT_MESSAGE
+        ]
+        if any(e.payload.get("reply_to_seq") for e in messages):
+            return
+        pending = pending_day_reply(
+            [(e.seq, e.payload["actor_id"], e.payload["speech"][:120]) for e in messages],
+            {p.id: (p.seat, p.name) for p in speakers if p.alive},
+            self.state.badge.holder_id,
+        )
+        if not pending:
+            return
+        actor, seq = pending
+        player = self.state.player(actor)
+        decision = self._sequential_public_speech(player, "TALK")
+        if not isinstance(decision, Decision):
+            return
+        if self._valid_talk_decision(decision):
+            self._emit_speech(player, decision, {"kind": "hearing_reply", "reply_to_seq": seq})
+        elif self._requires_strict_llm_decision(player, decision):
+            self._raise_invalid_llm_decision(player, "TALK", decision, "reply must contain non-empty speech")
 
     def _sheriff_closing_phase(self) -> None:
         """警长归票：警长总结发言并推荐投票目标."""
@@ -1944,10 +1980,7 @@ class WerewolfGame:
         return 1.5 if self.state.badge.holder_id == voter_id else 1.0
 
     def _weighted_tally(self, votes: dict[str, str]) -> dict[str, float]:
-        counts: dict[str, float] = {}
-        for voter_id, target_id in votes.items():
-            counts[target_id] = counts.get(target_id, 0.0) + self._vote_weight(voter_id)
-        return counts
+        return weighted_tally(votes, self._vote_weight)
 
     def _top_targets(self, votes: dict[str, str], *, weighted: bool = False) -> list[str]:
         counts = (
@@ -1955,8 +1988,7 @@ class WerewolfGame:
             if weighted
             else {key: float(value) for key, value in Counter(votes.values()).items()}
         )
-        max_votes = max(counts.values())
-        return sorted(target_id for target_id, count in counts.items() if count == max_votes)
+        return top_targets(counts)
 
     def _eligible_day_voters(self) -> list[Player]:
         alive = [
