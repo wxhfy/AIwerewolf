@@ -1,11 +1,9 @@
-"""Measure how hiding only teammates' proposed targets changes a local model's choice."""
+"""Measure how hiding only teammates' proposed targets changes a model's choice."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import logging
-import os
 import sqlite3
 from collections import Counter
 from contextlib import closing
@@ -22,6 +20,9 @@ from backend.agent_harness.contracts import InformationState
 from backend.agent_harness.contracts import MemoryScope
 from backend.domains.werewolf.planner import LLMActionPlanner
 from backend.domains.werewolf.planner import model_options
+from scripts.experiments.probe_client import add_route
+from scripts.experiments.probe_client import probe_client
+from scripts.experiments.probe_client import provenance
 
 
 class PackPlanner(LLMActionPlanner):
@@ -31,6 +32,12 @@ class PackPlanner(LLMActionPlanner):
         super().__init__(client, temperature=0)
         self.reveal = reveal
         self.reverse_options = reverse_options
+
+    def _submit_action_tool(self, request):
+        tool = super()._submit_action_tool(request)
+        if self.reverse_options:
+            tool["function"]["parameters"]["properties"]["option_id"]["enum"].reverse()
+        return tool
 
     def _prompt_payload(self, request, context, **kwargs):
         if request.decision_point.kind != "werewolf.wolf_team_vote":
@@ -92,19 +99,88 @@ def compare(requests, choose):
     return _paired(requests, choose, order=False)
 
 
+def _targets_and_order(req):
+    obs = req.information_state.observation
+    targets = {p["target_seat"] for p in obs["pack_proposals"]}
+    seats = {p["id"]: p["seat"] for p in obs["players"]}
+    options = [seats[o.parameters["target_id"]] for o in model_options(req)]
+    if not targets or not targets.issubset(options):
+        raise ValueError("Recorded proposal outside the actor's legal choices")
+    return targets, options
+
+
+def compare_factorial(requests, choose):
+    """Mask proposals × reverse options within each opportunity, counting sets, not calls.
+
+    A proposal effect must use the exact same choice in both orders for each arm.
+    Merely picking *some* nominated seat in a divided pack is not robust adoption.
+    """
+    counts = Counter(
+        opportunities=0,
+        valid_sets=0,
+        excluded=0,
+        single_choice=0,
+        split_proposals=0,
+        order_sensitive=0,
+        order_sensitive_hidden=0,
+        order_sensitive_shown=0,
+        stable_shown_match=0,
+        robust_towards=0,
+        robust_away=0,
+        stable_dissent=0,
+        matched_without_proposal=0,
+        other_stable_switch=0,
+    )
+    games, valid_games = set(), set()
+    # Four balanced presentation sequences: each arm precedes every other once.
+    arms = ((True, False), (False, False), (True, True), (False, True))
+    run = 0
+    for req in requests:
+        games.add(req.episode_id)
+        counts["opportunities"] += 1
+        targets, options = _targets_and_order(req)
+        if len(set(options)) < 2:
+            counts["excluded"] += 1
+            counts["single_choice"] += 1
+            continue
+        choices = {}
+        for offset in (0, 1, 3, 2):
+            show, reverse = arms[(run + offset) % 4]
+            choices[show, reverse] = choose(req, reveal=show, reverse_options=reverse)
+        run += 1
+        if any(seat not in options for seat in choices.values()):
+            counts["excluded"] += 1
+            continue
+        counts["valid_sets"] += 1
+        valid_games.add(req.episode_id)
+        counts["split_proposals"] += len(targets) > 1
+        shown, hidden = choices[True, False], choices[False, False]
+        shown_changed = shown != choices[True, True]
+        hidden_changed = hidden != choices[False, True]
+        counts["order_sensitive_hidden"] += hidden_changed
+        counts["order_sensitive_shown"] += shown_changed
+        counts["stable_shown_match"] += not shown_changed and shown in targets
+        if shown_changed or hidden_changed:
+            counts["order_sensitive"] += 1
+        elif shown == hidden:
+            counts["matched_without_proposal" if shown in targets else "stable_dissent"] += 1
+        elif shown in targets and hidden not in targets:
+            counts["robust_towards"] += 1
+        elif shown not in targets and hidden in targets:
+            counts["robust_away"] += 1
+        else:
+            counts["other_stable_switch"] += 1
+    return {"games": len(games), "valid_games": len(valid_games), **counts}
+
+
 def _paired(requests, choose, *, order):
     counts = Counter(opportunities=0, valid_pairs=0, excluded=0)
     games = set()
     for index, req in enumerate(requests):
         games.add(req.episode_id)
         counts["opportunities"] += 1
-        obs = req.information_state.observation
-        targets = {p["target_seat"] for p in obs["pack_proposals"]}
-        seats = {p["id"]: p["seat"] for p in obs["players"]}
-        options = [seats[o.parameters["target_id"]] for o in model_options(req)]
+        targets, options = _targets_and_order(req)
         legal = set(options)
-        if not targets <= legal:
-            raise ValueError("Recorded proposal outside the actor's legal choices")
         if order and len(legal) < 2:
             counts["excluded"] += 1
             continue
@@ -131,28 +207,73 @@ def _paired(requests, choose, *, order):
     return {"games": len(games), **counts}
 
 
-def main():
+def synthetic_nights(count):
+    """Fresh synthetic evidence only. No saved player names, speech, or real night logs."""
+    from backend.agent_memory import ActorMemoryService
+    from backend.engine.game import WerewolfGame
+    from backend.engine.models import EventType
+    from backend.engine.models import Phase
+
+    for index in range(count):
+        game = WerewolfGame(seed=1801 + index, player_count=9, game_id=f"night-probe-{index}")
+        game.initialize()
+        state = game.state
+        wolves = sorted((p for p in state.players if p.alignment.value == "wolf"), key=lambda p: p.seat)
+        targets = [p for p in state.players if p not in wolves]
+        if index % 2:
+            state.day, state.phase = 1, Phase.DAY_VOTE
+            game._log(EventType.VOTE_CAST, "public", {"voter_id": targets[-1].id, "target_id": wolves[0].id})
+        state.day, state.phase = 1 + index % 2, Phase.NIGHT_WOLF_ACTION
+        for n, other in enumerate(wolves[:-1]):
+            offset = n if index % 3 == 2 else 0
+            target = targets[(index + offset) % len(targets)]
+            game._log(
+                EventType.NIGHT_ACTION,
+                "private",
+                {
+                    "kind": "wolf_attack_vote",
+                    "actor_id": other.id,
+                    "target_id": target.id,
+                },
+                visible_to=[p.id for p in wolves],
+            )
+        actor = wolves[-1]
+        req = game.decision_adapter.build_request(
+            state,
+            actor,
+            game.visibility.for_player(state, actor.id),
+            "WOLF_TEAM_VOTE",
+            agent_definition_id="pack-probe",
+            agent_profile={"persona": actor.persona},
+            deadline_ms=180_000,
+        )
+        yield ActorMemoryService().prepare(req)
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("snapshots", type=Path, nargs="+")
-    parser.add_argument("--local-port", required=True, type=int)
-    parser.add_argument("--model", required=True)
-    parser.add_argument(
+    parser.add_argument("snapshots", type=Path, nargs="*")
+    parser.add_argument("--synthetic", type=int, choices=range(1, 101), metavar="N")
+    add_route(parser, required=True)
+    design = parser.add_mutually_exclusive_group()
+    design.add_argument(
+        "--factorial",
+        action="store_true",
+        help="Cross proposal masking and option reversal, four calls per opportunity",
+    )
+    design.add_argument(
         "--probe-order", action="store_true", help="Keep proposals visible and only reverse action options"
     )
-    args = parser.parse_args()
-    if not 1 <= args.local_port <= 65535:
-        parser.error("Invalid local port")
-    logging.disable(logging.CRITICAL)
-    os.environ.update(AIWEREWOLF_SKIP_DOTENV="true", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
-    from backend.agent_harness import AgentHarness
-    from backend.llm import create_client
+    args = parser.parse_args(argv)
+    if bool(args.snapshots) == bool(args.synthetic) or (args.siliconflow and args.snapshots):
+        parser.error("Supply --synthetic N, or snapshots with --local-port only")
+    with probe_client(parser, args) as client:
+        result = run(args, client)
+        print(json.dumps({**provenance(args, client), **result}, indent=2))
 
-    url = f"http://127.0.0.1:{args.local_port}/v1"
-    client = create_client(
-        provider="deepseek", model=args.model, base_url=url, api_key="local", max_retries=0, timeout=165
-    )
-    if client.base_url.rstrip("/") != url:
-        raise RuntimeError("Expected loopback provider")
+
+def run(args, client):
+    from backend.agent_harness import AgentHarness
 
     def choose(req, *, reveal=True, reverse_options=False):
         req = replace(req, budget=replace(req.budget, deadline_ms=180_000))
@@ -161,6 +282,7 @@ def main():
         if (
             not action
             or result.status != "completed"
+            or (args.factorial and (action.metadata.get("repair_used") or action.metadata.get("syntax_recovered")))
             or any(
                 action.metadata.get(key)
                 for key in ("policy_overridden", "fallback", "fallback_used", "safe_degradation_used")
@@ -170,9 +292,13 @@ def main():
         seats = {p["id"]: p["seat"] for p in req.information_state.observation["players"]}
         return seats.get(action.parameters.get("target_id"))
 
-    design = "option-order-v1" if args.probe_order else "post-pruning-mask-v1"
-    result = (compare_order if args.probe_order else compare)(samples(args.snapshots), choose)
-    print(json.dumps({"model": args.model, "design": design, **result}, indent=2))
+    design, experiment = "post-pruning-mask-v1", compare
+    if args.factorial:
+        design, experiment = "proposal-by-order-v1", compare_factorial
+    elif args.probe_order:
+        design, experiment = "option-order-v1", compare_order
+    requests = synthetic_nights(args.synthetic) if args.synthetic else samples(args.snapshots)
+    return {"source": "synthetic" if args.synthetic else "history", "design": design, **experiment(requests, choose)}
 
 
 if __name__ == "__main__":

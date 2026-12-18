@@ -107,7 +107,7 @@ export function useTable(id: string) {
           if (
             command.option.startsWith("ask:") &&
             next.revision === command.revision + 1 &&
-            next.events.at(-1)?.pledge &&
+            next.events.at(-1)?.kind === "speech" &&
             command.option === "ask:" + next.events.at(-1)?.actor
           ) {
             const original = readSession<string>(draft + command.revision);

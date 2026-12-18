@@ -1,4 +1,5 @@
 import secrets
+import time
 
 from sqlalchemy import update
 
@@ -8,6 +9,11 @@ from backend.application.matches.quick import QuickTable
 from backend.core.errors import ServiceError
 from backend.db.database import SessionLocal
 from backend.db.models import TableSession
+from backend.infrastructure.table_model import endpoint
+
+
+def model_enabled() -> bool:
+    return endpoint() is not None
 
 
 def _run(setup: dict, moves: list) -> dict:
@@ -19,6 +25,12 @@ def _run(setup: dict, moves: list) -> dict:
 
 def create(owner: str, setup: dict) -> str:
     setup = {**setup, "bot_version": CURRENT_BOT_VERSION, "seed": secrets.randbits(60)}
+    if setup.pop("model_opponent", False):
+        if setup["mode"] != "play":
+            raise ServiceError(422, "invalid_mode", "仅入座模式可使用模型对手")
+        if not model_enabled():
+            raise ServiceError(503, "model_disabled", "当前服务未开启模型对手")
+        setup["model_log"] = []
     projection = _run(setup, [])
     with SessionLocal.begin() as db:
         table = TableSession(owner=owner, setup=setup, moves=[], projection=projection)
@@ -46,21 +58,48 @@ def submit(table_id: str, owner: str, revision: int, move: dict) -> int:
         return table.revision
     if revision != table.revision or table.projection["winner"]:
         raise conflict
-    moves = [*table.moves, move]
-    projection = _run(table.setup, moves)
-    # 不允许版本变化改写已经展示过的事件。
-    history = table.projection["events"]
-    if projection["events"][: len(history)] != history:
-        raise ServiceError(409, "table_version", "规则已更新，请返回大厅重新开局")
-    with SessionLocal.begin() as db:
-        result = db.execute(
-            update(TableSession)
-            .where(TableSession.id == table_id, TableSession.revision == revision)
-            .values(revision=revision + 1, moves=moves, projection=projection)
-        )
-        if result.rowcount:
-            return revision + 1
+    pending = update(TableSession).where(
+        TableSession.id == table_id, TableSession.owner == owner, TableSession.revision == revision
+    )
+    setup = dict(table.setup)
+    mixed = "model_log" in setup
+    if mixed:
+        # A short fenced lease prevents simultaneous inference across workers.
+        # Never hold a database connection during a model call. Expiry handles worker loss.
+        setup.pop("lease", None)
+        setup.pop("lease_until", None)
+        token = secrets.token_hex(16)
+        now = int(time.time())
+        expiry = TableSession.setup["lease_until"].as_integer()
+        with SessionLocal.begin() as db:
+            claimed = db.execute(
+                pending.where(expiry.is_(None) | (expiry <= now)).values(
+                    setup={**setup, "lease": token, "lease_until": now + 30}
+                )
+            )
+            if not claimed.rowcount:
+                raise conflict
+        pending = pending.where(TableSession.setup["lease"].as_string() == token)
+        setup["model_log"] = list(setup["model_log"])
+    try:
+        moves = [*table.moves, move]
+        projection = _run(setup, moves)
+        # 不允许版本变化改写已经展示过的事件。
+        history = table.projection["events"]
+        if projection["events"][: len(history)] != history:
+            raise ServiceError(409, "table_version", "规则已更新，请返回大厅重新开局")
+        with SessionLocal.begin() as db:
+            result = db.execute(pending.values(revision=revision + 1, moves=moves, projection=projection, setup=setup))
+            if result.rowcount:
+                return revision + 1
+    except Exception:
+        if mixed:
+            with SessionLocal.begin() as db:
+                db.execute(
+                    pending.values(setup={k: v for k, v in table.setup.items() if k not in {"lease", "lease_until"}})
+                )
+        raise
     current = _read(table_id, owner)
-    if current.moves[revision] == move:
+    if current.revision > revision and current.moves[revision] == move:
         return current.revision
     raise conflict

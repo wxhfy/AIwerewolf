@@ -383,6 +383,11 @@
   margin-bottom: 10px;
   font-size: 14px;
 }
+.mixedStatus {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-family: var(--serif);
+}
 .modelStatus button,
 .chapters a {
   color: var(--red);

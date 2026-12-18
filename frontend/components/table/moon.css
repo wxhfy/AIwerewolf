@@ -306,6 +306,63 @@
   min-height: 54px;
   margin: 14px 0;
 }
+.inviteModel {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 2px;
+  border-top: 1px solid var(--line);
+  color: #425145;
+  font-size: 14px;
+  cursor: pointer;
+}
+.inviteModel input {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin-top: 4px;
+  accent-color: var(--red);
+}
+.inviteModel strong {
+  color: var(--ink);
+  font: 600 16px var(--serif);
+}
+.inviteModel small {
+  display: block;
+  font-size: 13px;
+}
+@media (max-width: 420px) {
+  .moonDialog:has(.inviteModel) {
+    max-height: 94svh;
+  }
+  .modalPane:has(.inviteModel) {
+    max-height: calc(94svh - 12px);
+    padding: 12px;
+  }
+  .modalPane:has(.inviteModel) h2 {
+    font-size: clamp(18px, 5.8vw, 23px);
+  }
+  .modalPane:has(.inviteModel) .pickRoles button {
+    font-size: clamp(16px, 5vw, 19px);
+    padding-block: 4px;
+    gap: 3px;
+  }
+  .modalPane:has(.inviteModel) :is(.hint, .roleHint) {
+    min-height: 0;
+    margin: 8px 0;
+    line-height: 1.6;
+  }
+  .inviteModel ~ .fill {
+    width: 90%;
+    padding-inline: 10px;
+  }
+}
+@media (max-height: 480px) {
+  .modalPane:has(.inviteModel) {
+    display: block;
+    max-height: none;
+  }
+}
 .fill {
   width: 72%;
   margin: auto;

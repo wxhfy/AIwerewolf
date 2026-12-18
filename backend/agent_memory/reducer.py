@@ -309,6 +309,13 @@ class CognitiveMemoryReducer:
         day = int(event.get("day") or 0)
         phase = str(event.get("phase") or "")
         source = "private" if event.get("visibility") == "private" else "public"
+        if payload.get("kind") == "seer_result" and (
+            source != "private"
+            or event_type != "PRIVATE_INFO"
+            or not payload.get("target_id")
+            or type(payload.get("is_wolf")) is not bool
+        ):
+            return
         content, importance, valence, actor_ids, tags = self._event_memory(event_type, payload, state.actor_id)
         if content:
             state.episodic.append(

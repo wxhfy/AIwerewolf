@@ -131,8 +131,8 @@ try {
     const statusPath = "/api/games/" + match + "/reviews/status";
     const saved = await (await ctx.request.get(statusPath)).json();
     assert.equal(saved.playerScores.length, 7);
-    assert.equal(saved.scoreVersion, "v4-guard-survival");
-    assert.match(await page.locator(".matchScores [role=status]").innerText(), /评分版本 v4-guard-survival/);
+    assert.equal(saved.scoreVersion, "v5-action-evidence");
+    assert.match(await page.locator(".matchScores [role=status]").innerText(), /评分版本 v5-action-evidence/);
     for (const row of saved.playerScores) {
         const label = page.getByTestId("seat-score-" + row.seat).locator("b");
         assert.equal(await label.innerText(), "玩家 " + row.seat);

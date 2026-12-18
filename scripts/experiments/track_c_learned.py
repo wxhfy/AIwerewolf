@@ -1,0 +1,237 @@
+"""Freeze eligible advice from read-only histories, then play both camps against the unchanged planner.
+
+No action is forced by this experiment. Prompt delivery cannot establish adoption.
+The direct test never deploys a candidate, even if its observed win rate is high.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
+
+from scripts.experiments import track_b_model_pair as paired
+from scripts.experiments import track_c_duel as duel
+
+VERSION = "advice-v2"
+
+
+def _game(args, seed, camp, tips):
+    from backend.agent_memory import ActorMemoryService
+    from backend.application.agents.harness_runtime import build_harness_runtime
+    from backend.engine.game import WerewolfGame
+    from backend.engine.models import EventType
+    from backend.engine.rules import build_players
+    from backend.engine.rules import get_role_configuration
+    from backend.eval.duel import BASELINE
+    from backend.eval.provenance import model_decision
+    from backend.eval.speech_signals import speech_signals
+
+    players = build_players(get_role_configuration(args.players), seed=seed)
+    for p in players:
+        p.id = str(p.seat)
+    game = WerewolfGame(seed=seed, players=players, game_id=f"learned-{seed}-{camp}")
+    game.pace_phases = False
+    game.day_reply_enabled = True
+    lineup = duel._digest([(p.seat, p.role.value, p.name, p.persona) for p in players])
+    config = paired.model_config(args)
+    runtime = build_harness_runtime(players, config, stage_result=lambda *_: None)
+    runtime.memory = ActorMemoryService()
+    candidates = {p.id: p.role.value for p in players if p.alignment.value == camp}
+    for p in players:
+        profile = runtime.profiles[p.id]
+        profile["strategy_version"] = VERSION if p.id in candidates else BASELINE
+        profile["strategy_bias"] = tips.get(p.role.value, {}) if p.id in candidates else {}
+        if config["provider"] == "fake":
+            runtime.harnesses[p.id].planner = duel.TablePlanner(seed * 100 + p.seat)
+    observers = paired.observe_cloud(runtime, config, (p.id for p in players))
+    game.attach_decision_runtime(runtime)
+    state = game.play()
+    end = next((e for e in reversed(state.events) if e.type == EventType.GAME_END), None)
+    if not state.winner or not end or end.payload.get("reason") == "max_days_reached":
+        raise RuntimeError("Missing natural end")
+    rows = state.decision_records
+    by_phase = Counter()
+    counts = Counter()
+    for row in rows:
+        meta = row.metadata
+        role = candidates.get(row.player_id)
+        expected = len(tips.get(role, {}).get(row.phase, []))
+        offered = meta.get("cross_episode_tips", 0)
+        delivered = (meta.get("context_budget") or {}).get("cross_episode_tips_in_prompt", 0)
+        if (
+            meta.get("strategy_version") != (VERSION if role else BASELINE)
+            or offered != expected
+            or not 0 <= delivered <= offered
+        ):
+            raise RuntimeError("Advice scope or version mismatch")
+        real = model_decision(row.provider, meta) and row.model_name == config["model"] and not row.fallback_used
+        counts["model_decisions"] += real
+        counts["candidate_decisions"] += bool(role)
+        counts["tips_requested"] += offered
+        counts["baseline_tips"] += 0 if role else delivered
+        if real and delivered:
+            by_phase[row.phase] += 1
+            counts["tips_in_prompt"] += delivered
+    if not 0 < counts["candidate_decisions"] < len(rows):
+        raise RuntimeError("Missing decisions for one side")
+    if config["provider"] != "fake" and not counts["model_decisions"]:
+        raise RuntimeError("Missing model decisions")
+    return {
+        "seed": seed,
+        "camp": camp,
+        "candidate_camp": camp,
+        "winner": state.winner.value,
+        "lineup": lineup,
+        "cloud_calls": paired.cloud_totals(c.report() for c in observers),
+        "decisions": len(rows),
+        "model_decisions": counts["model_decisions"],
+        "candidate_decisions": counts["candidate_decisions"],
+        "tips_requested": counts["tips_requested"],
+        "tips_in_prompt": counts["tips_in_prompt"],
+        "baseline_tips": counts["baseline_tips"],
+        "prompted_decisions_by_phase": dict(by_phase),
+        "invalid_action_count": sum(not r.is_valid for r in rows),
+        "fallback_count": sum(r.fallback_used for r in rows),
+        "policy_changes": sum(bool(r.metadata.get("policy_overridden")) for r in rows),
+        "speech_rewrites": sum(
+            bool(r.metadata.get("speech_rewritten") or r.metadata.get("speech_repetition_repaired")) for r in rows
+        ),
+        "info_leak_count": sum(
+            "private_info_leak_risk"
+            in speech_signals(e.payload["speech"], e.payload["actor_id"], [], [], day=e.day)["risk_flags"]
+            for e in state.events
+            if e.type == EventType.CHAT_MESSAGE and e.visibility == "public"
+        ),
+    }
+
+
+def run(args, tips, stats):
+    from backend.domains.werewolf.lessons import allowed_advice
+    from backend.eval.duel import BASELINE
+    from backend.eval.duel import direct_summary
+    from backend.eval.duel import verdict
+
+    lessons = [(role, phase, values) for role, phases in tips.items() for phase, values in phases.items()]
+    if (
+        not lessons
+        or stats["source_games"] < 2
+        or any(
+            not 1 <= len(values) <= 2 or not all(allowed_advice(phase, role, tip) for tip in values)
+            for role, phase, values in lessons
+        )
+    ):
+        raise ValueError("Missing eligible independent sources or invalid candidate")
+    config = paired.model_config(args)
+    simulated = config["provider"] == "fake"
+    conditions = {
+        "players": args.players,
+        "seed": args.seed,
+        "pairs": args.pairs,
+        "context_tokens": args.context_tokens,
+        "model": config["model"],
+        "provider": config["provider"],
+        "revision": args.model_revision,
+        "fingerprint": duel._digest(
+            [
+                duel._fingerprint(SimpleNamespace(local_port=None)),
+                *[
+                    hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in (Path(__file__), Path(paired.__file__), Path(__file__).with_name("learned_snapshot.py"))
+                ],
+            ]
+        ),
+    }
+    header = {
+        "conditions": conditions,
+        "sources": stats,
+        "simulated": simulated,
+        "baseline": BASELINE,
+        "candidate": f"{VERSION}-{duel._digest(tips)}",
+        "lessons": sum(len(values) for _, _, values in lessons),
+    }
+    args.output.mkdir(parents=True, exist_ok=True)
+    manifest = args.output / "manifest.json"
+    if manifest.exists():
+        if paired._read(manifest) != header:
+            raise ValueError("Output belongs to a different candidate or experiment")
+    else:
+        paired._write(manifest, header)
+    games = []
+    run_id = duel._digest(header)
+    for seed, camp in paired._schedule(conditions):
+        path = args.output / f"{seed}-{camp}.json"
+        if path.exists():
+            game = paired._resume(path, run_id, seed, camp)
+        else:
+            game = _game(args, seed, camp, tips)
+            paired._write(path, {"run": run_id, "game": game})
+            print(
+                f"seed={seed} camp={camp} model={game['model_decisions']} tips={game['tips_in_prompt']}",
+                file=sys.stderr,
+                flush=True,
+            )
+        games.append(game)
+    totals = {
+        key: sum(g[key] for g in games)
+        for key in (
+            "decisions",
+            "model_decisions",
+            "candidate_decisions",
+            "tips_requested",
+            "tips_in_prompt",
+            "baseline_tips",
+            "invalid_action_count",
+            "fallback_count",
+            "info_leak_count",
+            "speech_rewrites",
+            "policy_changes",
+        )
+    }
+    calls = paired.cloud_totals(g["cloud_calls"] for g in games if g.get("cloud_calls"))
+    unsafe = bool(
+        totals["invalid_action_count"]
+        or totals["fallback_count"]
+        or totals["info_leak_count"]
+        or (calls and (calls["unconfirmed"] or calls["completed"] < totals["decisions"]))
+        or not simulated
+        and totals["model_decisions"] != totals["decisions"]
+    )
+    summary = direct_summary(games)
+    return {
+        **header,
+        "totals": totals,
+        "cloud_calls": calls,
+        "summary": summary,
+        "status": verdict(summary, None, simulated=simulated, adopted=0, unsafe=unsafe),
+        "retained_version": BASELINE,
+        "adoption_verified": False,
+        "regression_completed": False,
+        "games": games,
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("histories", type=Path, nargs="+")
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--players", type=int, choices=range(7, 13), default=9)
+    parser.add_argument("--seed", type=int, default=1301)
+    parser.add_argument("--pairs", type=int, choices=range(1, 11), default=10)
+    paired.add_model_arguments(parser)
+    args = parser.parse_args(argv)
+    with paired.isolated_experiment(parser, args):
+        from scripts.experiments.learned_snapshot import build_snapshot
+
+        seeds = range(args.seed, args.seed + args.pairs)
+        tips, stats = build_snapshot(args.histories, args.players, evaluation_seeds=seeds)
+        report = run(args, tips, stats)
+    print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()

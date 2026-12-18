@@ -30,7 +30,7 @@ _DEFAULT_DEEPSEEK_ANTHROPIC_MODEL = "deepseek-v4-flash"
 _DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com"
 _DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-6"
 _DEFAULT_SILICONFLOW_BASE_URL = "https://api.siliconflow.cn/v1"
-_DEFAULT_SILICONFLOW_MODEL = "THUDM/GLM-4-9B-0414"
+_DEFAULT_SILICONFLOW_MODEL = "Qwen/Qwen2.5-7B-Instruct"
 _DEFAULT_BIGMODEL_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
 _DEFAULT_BIGMODEL_MODEL = "glm-4-flash-250414"
 

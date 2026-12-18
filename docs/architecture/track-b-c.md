@@ -111,7 +111,7 @@ Track B 的 `challenge-reply-v4` 在当时可见的公开对局记录上逐条�
 
 #### 终局分怎样处理当时看不到的信息
 
-新生成的复盘在 `calibration_info.score_version` 写入 `v4-guard-survival`。这个版本标识整局复盘的算法，逐步评分另有版本。旧报告和七人选段保留原口径。比较前先查版本，需要同口径时从相同事件离线重算。
+新生成的复盘在 `calibration_info.score_version` 写入 `v5-action-evidence`。相对 `v4-guard-survival`，连续守护要求相邻两夜有执行记录，按第二夜归因。公开讨论狼队、队友或刀口不会仅凭关键词记为泄露，第一人称自述另作风险核查。这个版本标识整局复盘的算法，逐步评分另有版本。旧报告和七人选段保留原口径。比较前先查版本，需要同口径时从相同事件离线重算。
 
 | 检查项 | [复盘评分](../../backend/eval/review.py)使用的依据 |
 |---|---|
@@ -293,7 +293,65 @@ python -m scripts.experiments.track_c_duel --local-port 8080 --model local --con
 
 再加 `--probe-order` 单独检查位置偏好。两侧都展示同一提议，仅反转首次请求的候选列表，排除只有一个合法选项的机会。`proposal_includes_first` 是提议覆盖模型实际看到的原列表第一项的次数，`followed_first_both` 是翻转前后都选当前第一项的次数。若后者很高，提议同票很可能混入位置偏好。应同时看隐藏提议时的同票数、翻转后的同票数，以及实际执行记录。
 
+同一命令改用 `--factorial` 可交叉测试「提议可见或隐藏」和「选项原序或逆序」。四次原答都有效才统计。分别查看 `order_sensitive_shown` 和 `order_sensitive_hidden`。只有两种顺序下选择都稳定，且从提议外的目标改选到提议内的同一目标，才计入 `robust_towards`。同票、隐藏组不稳定、仅因反转选项而换票都不能证明协作。
+
+用 `python -m scripts.experiments.persona_probe --cases 6` 可在六种角色发言机会下交换四种性格，检查相同证据是否得到不同的追问目标。默认只检查输入。加 `--local-port 8080 --model local` 请求本地模型，云端见[硅基流动复测](#用硅基流动复测发言和夜投)。统计点名对象、询问投票、核实和寻找反例的次数，单列改写和兜底。提示不同不代表实际行为不同。
+
 [双人盲评](../../scripts/experiments/reply_calibration.py)输入 JSON 数组，每项包含 `question`、`public_evidence` 字符串数组、`reply` 和布尔预测 `predicted`。分别向两位评审提供不同顺序的材料。只填写是否答题 `answers`、事实是否有依据 `facts` 两个布尔值。收到独立评分后再计算分项一致率、Cohen κ 和双方一致样本上的直答混淆矩阵。导出空表不能替代人工评分。
+
+### 用硅基流动复测发言和夜投
+
+7B 指约 70 亿个模型参数。选择 `--siliconflow` 后，推理请求发往硅基流动，电脑只运行游戏和评分。只在服务端进程注入 `SILICONFLOW_API_KEY`，先核对[模型价格和可用额度](https://www.siliconflow.cn/pricing)。下面三条命令都只发送新生成的局面。第二条使用首夜、次夜、分票和同票情形，每个场景交叉调用四次。云端模式拒绝读取历史库。
+
+```bash
+python -m scripts.experiments.persona_probe --cases 6 --siliconflow --model Qwen/Qwen2.5-7B-Instruct
+python -m scripts.experiments.pack_ab --synthetic 6 --factorial --siliconflow --model Qwen/Qwen2.5-7B-Instruct
+python -m scripts.experiments.vote_probe --cases 6 --siliconflow --model Qwen/Qwen2.5-7B-Instruct
+```
+
+第三条让预言家拿到真实查杀，再让被查到的狼人公开指认一名村民。每次用原顺序和反序分别投票。仅两次都无需修复、接管或规则改选才计入 `valid_pairs`。`both_correct` 统计两次都投查杀，`both_decoy` 统计两次都受误导，`order_sensitive` 统计两次票向不同。单次重复也可能受推理波动影响。此项只检验一个明确的查验场景。
+
+给第三条命令加上 `--advice-from /path/to/frozen.sqlite`，可测试复盘建议的影响。工具在本地读取合规来源，只把白名单中的预言家投票建议放入合成场景，不发送历史记录。每题交叉测试有无建议和两种候选顺序，四次都有效才计入 `valid_sets`。只在两种顺序下选择都稳定时，才记录从投错变为投对的 `towards_check`、相反方向的 `away_from_check` 和原本就投对的 `already_correct`。这项检测不推断模型内心动机，不替代终局胜率。
+
+无工具的白天投票和狼队夜投在上下文裁剪后把候选映射成座号，保留查验、公开证据、个人倾向与跨局建议，省去重复的记忆摘要。服务端仅能把本次给出的选项映射回原动作，加赛不得投给候选以外的玩家。预言家投票时，模型在候选列表后还能看到本人的查验结果。只有来自角色视角、结构化真假值明确、目标仍在合法候选内的记录能生成这个提醒。它不指定必须投谁。其他玩家声称的查杀、旧的自然语言复盘和缺结果的记录均不能生成提醒。狼人看到放逐票和警徽支持票的区别。若已有确认队友且存在非队友选项，放逐提示只推荐非同伴目标，完整合法动作仍保留。实际改选单独标记，不能算模型自主判断。工具调用模式仍使用原始动作编号。
+
+实验报告中的 `cloud_calls` 单独计算请求次数。一次决策可能伴随修复请求。仅当服务返回的模型名与请求一致时计入 `completed`，无法核对则记为 `unconfirmed`。看 `errors` 排查超时和限流，用 `truncated` 区分生成达到长度限制的情况。`reported_retries` 只包含成功响应附带的重试数，`tokens` 只汇总 `usage_records` 覆盖的请求。缺少记录时不能据此估算账单。旧版结果或非云端运行可能没有这一组统计。
+
+### 固定对手的双模型比较
+
+[Track B 配对工具](../../scripts/experiments/track_b_model_pair.py)让两个模型各自对阵同一版规则玩家。每个种子共四局，每个模型分别打一次狼队、一次好人。比较时要求人数、角色、人格、座次、上下文预算、代码和评分版本一致。以下命令需要服务端环境变量 `SILICONFLOW_API_KEY`，会向供应商发送实际请求。先核对[当前价格和账号权限](https://www.siliconflow.cn/pricing)。云端别名可能更新，运行标记只记录本次观察到的名称与日期，无法锁定底层权重。
+
+```bash
+run=$(mktemp -d)
+python -m scripts.experiments.track_b_model_pair play --output "$run/qwen" \
+  --siliconflow --model Qwen/Qwen2.5-7B-Instruct --model-revision "qwen-alias-$(date +%F)" \
+  --seed 951 --pairs 3 --players 8 --context-tokens 12000
+python -m scripts.experiments.track_b_model_pair play --output "$run/r1" \
+  --siliconflow --model deepseek-ai/DeepSeek-R1-0528-Qwen3-8B --model-revision "r1-alias-$(date +%F)" \
+  --seed 951 --pairs 3 --players 8 --context-tokens 12000
+python -m scripts.experiments.track_b_model_pair compare --a "$run/qwen" --b "$run/r1"
+```
+
+如果推理模型持续超时，可以在新目录中另起一组 `THUDM/GLM-4-9B-0414` 和 Qwen 的对照。保留原组诊断，各组独立汇报。
+
+任一场缺失、非自然终局、有兜底、非法动作、疑似私密信息泄露或来源未证实，整个种子不计入配对结果。诊断仍保留排除原因。按种子先求均值，缺少技能机会的席位不按零分处理。差值是 B 减 A，结果包含原有系统的修复与角色保护。少于十个有效种子只作探索，不能据此排名。去掉两侧的 `--siliconflow`、`--model` 和 `--model-revision` 可以离线演练。
+
+### 用复盘建议对战
+
+[历史抽取器](../../scripts/experiments/learned_snapshot.py)只读打开已冻结的 SQLite 快照，在临时内存库重放准入和召回。每条候选至少有两个不同阵容的合格来源，同局副本不增加样本量。仅使用已审核、学习完成、来源可核实且符合角色和阶段白名单的通用建议。保留原库和快照，实验目录只保存匿名来源摘要、版本指纹与统计。
+
+```bash
+trial=$(mktemp -d)
+python -m scripts.experiments.track_c_learned /path/to/finished.sqlite \
+  --output "$trial" --seed 1301 --pairs 10 --players 9 --context-tokens 12000 \
+  --siliconflow --model Qwen/Qwen2.5-7B-Instruct --model-revision "qwen-alias-$(date +%F)"
+```
+
+启动前按座次和身份核对牌组。与学习来源重复或不同评测种子发出相同牌组时，命令会在请求模型前退出。通过检查的牌组数记在 `sources.held_out_lineups`。同一模型使用两种策略，每个种子交换阵营，十组共二十局。基线不带建议。候选只在匹配角色和阶段时收到建议，不能代替模型改选。报告中的 `tips_requested` 记录请求附带条数，`tips_in_prompt` 记录通过上下文裁剪并随模型决策返回的条数，`baseline_tips` 应为零。看到建议不能证明采纳。胜率区间和配对符号检验以种子为单位。没有独立回归和采纳证据时保留基线，有兜底、非法动作、风险标记或模型来源缺失时拒绝候选。工具不写回线上策略。它与下文有显式改选的手写策略对战分开统计。
+
+两种工具每局完成后原子写入校验文件，按原参数和原目录重跑可以续测。修改模型、代码、来源或预算后请新建目录。离线规则演练只验证流程。可运行 `python -m pytest -q tests/test_track_b_model_pair.py tests/test_learned_snapshot.py tests/test_track_c_learned.py` 检查版本隔离和恢复。
+
+### 手写策略对战
 
 [对战工具](../../scripts/experiments/track_c_duel.py)默认只用规则玩家。指定本机端口及模型才进行模型调用。基线为 `actor-v1`，候选 `actor-v2-pack-consensus-seer-check` 尝试跟随唯一领先的可见狼队提议，或投给预言家已经查验的合法狼目标。固定人格、角色和座次，记录原选、建议、是否干预及执行事件。原本同意和被修改后执行分开计数。
 

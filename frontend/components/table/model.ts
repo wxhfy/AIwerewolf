@@ -60,6 +60,7 @@ export type Prompt = { kind: string; phase: string; options: Option[] };
 export type Table = {
   players: Player[];
   human: number | null;
+  model_opponent?: { seat: number; decisions: number; fallbacks: number } | null;
   revision: number;
   winner: "wolf" | "village" | null;
   prompt: Prompt | null;
@@ -85,9 +86,14 @@ export function remember(entry: Entry) {
     /* 隐私浏览不阻止本次对局 */
   }
 }
-export async function createTable(board: Board, mode: Mode, role?: Role) {
+export async function createTable(board: Board, mode: Mode, role?: Role, modelOpponent = false) {
   await getViewer();
-  const { id } = await post("", { mode, count: board.count, role });
+  const { id } = await post("", {
+    mode,
+    count: board.count,
+    role,
+    ...(mode === "play" && modelOpponent ? { model_opponent: true } : {}),
+  });
   remember({ id, mode, count: board.count, date: Date.now() });
   return "/table/" + id;
 }

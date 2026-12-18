@@ -265,7 +265,7 @@ def build_badcase_001_fixture() -> GameState:
 
     # Witch learns P7 was attacked, saves P7
     n1_witch_info = _make_witch_info(1, p4, p7)
-    n1_witch_save = _make_night_action(1, p4, "save", p7, phase=Phase.NIGHT_WITCH_ACTION)
+    n1_witch_save = _make_night_action(1, p4, "witch_save", p7, phase=Phase.NIGHT_WITCH_ACTION)
 
     # Seer checks P1 → wolf
     n1_seer_result = _make_seer_result(1, p3, p1, is_wolf=True)
@@ -339,7 +339,7 @@ def build_badcase_001_fixture() -> GameState:
 
     # --- N2 resolve ---
     n2_death_p4 = _make_death(2, p4, "wolf")
-    n2_death_p5 = _make_death(2, p5, "witch_poison")
+    n2_death_p5 = _make_death(2, p5, "poison")
 
     # --- Assemble events ---
     events = [

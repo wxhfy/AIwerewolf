@@ -44,6 +44,9 @@ python -m scripts.real_llm_probe --help
 | 路径 | 用途与当前入口 |
 | --- | --- |
 | [evaluation](evaluation/) | `python scripts/evaluation/run_pipeline.py --list` 列出九个阶段。省略参数默认执行整条离线流水线，可能改写 `data/health` 中的产物 |
+| [人格](experiments/persona_probe.py)、[狼队夜投](experiments/pack_ab.py)与[预言家投票](experiments/vote_probe.py) | [使用硅基流动复测合成场景](../docs/architecture/track-b-c.md#用硅基流动复测发言和夜投)，分开统计发言修复、队友提议和选项顺序的影响 |
+| [同条件双模型](experiments/track_b_model_pair.py) | 每个种子四局，按相同角色机会比较，保留被排除的种子与原因。见[运行示例](../docs/architecture/track-b-c.md#固定对手的双模型比较) |
+| [跨局建议对战](experiments/track_c_learned.py) | 冻结合规来源，交换双方阵营，分别统计附带建议和实际进入上下文的条数。见[验收说明](../docs/architecture/track-b-c.md#用复盘建议对战) |
 | [公开质问技能对照](experiments/challenge_skill_ab.py) | `python -m scripts.experiments.challenge_skill_ab --seeds 7 29` 默认离线跑两对模拟局。可加 `--harness-mode agentic`。使用临时库并输出[分阶段统计](../docs/architecture/track-b-c.md#固定种子对照实验)，显式指定真实供应商和模型可能产生费用 |
 | [experiments](experiments/) | `python scripts/experiments/run_game_experiment.py --help` 查看对局实验参数，核对模型和数据源再运行 |
 | [reports](reports/) | [排行榜公共逻辑](reports/leaderboard_common.py)、离线汇总和静态报告。在线复盘由 Analysis Worker 生成 |

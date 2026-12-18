@@ -7,6 +7,7 @@ from typing import Any
 from unicodedata import normalize
 
 from backend.agent_harness.contracts import DecisionRequest
+from backend.domains.werewolf import premises
 from backend.domains.werewolf.ballots import ballot_days
 from backend.domains.werewolf.ballots import public_ballots
 from backend.domains.werewolf.capabilities import CHALLENGE_SKILL
@@ -212,11 +213,16 @@ def public_discussion(request: DecisionRequest, *, include_source: bool = False)
                     alias = ""
                 if addressed_to(line["text"], seat, alias):
                     mentioned.add(other)
-            for seq in sorted(speeches, reverse=True):
-                other, source = speeches[seq]
-                if seq < question and other in mentioned and source["day"] == day:
-                    chosen.append((other, source))
-                    break
+            origin = premises.find_source(line["text"], speeches, actor, question)
+            if origin and origin[0] != pid:
+                chosen.append(origin)
+                reply["quote_source"] = origin[1]["seq"]
+            else:
+                for seq in sorted(speeches, reverse=True):
+                    other, source = speeches[seq]
+                    if seq < question and other in mentioned and source["day"] == day:
+                        chosen.append((other, source))
+                        break
             text = normalize("NFKC", line["text"])
             if re.search(r"警徽|竞选|选举|上警", text) and "放逐" in text:
                 # A comparison requires two separately attributable votes. Do not
@@ -466,8 +472,9 @@ _PAST_ATTRIBUTION = re.compile(
 )
 
 QUOTE_CORRECTION = "对方没有这句可核实的原话。去掉转述，直接问一个能检验判断的问题，别预设对方的立场。"
-BALLOT_CORRECTION = "无法核实你自述的投票。若有本人的明票，请指明轮次和票向，否则只说公开发言，不要断言投过或没投。"
+BALLOT_CORRECTION = "无法核实提到的投票。请按明票指明谁在何轮投给谁，缺少记录时只谈发言，不要断言投过或没投。"
 REPLY_CORRECTIONS = {
+    "unresolved_premise": "先核对问题的前提，按明确可见的记录回答，不承认没有依据的说法。",
     "unanswered_plan": "对方在问今后的做法。给一个触发条件和对应的行动，别把提议说成已发生的事情。",
     "echoed_accusation": "这是提问者的指控，不能照抄成自己的理由。说清你同意哪一点、还缺哪条公开证据。",
     "unsupported_self_quote": "不要认领这句没有出处的发言。只说自己现在的判断，或指出对方缺少哪条原话。",
@@ -601,6 +608,8 @@ def reply_issue(prompt: dict[str, Any], speech: str) -> str:
         match = attribution.search(clause)
         if match and _misattributed(match[1], question, prior):
             return "unsupported_self_quote"
+    if premises.incomplete(question, discussion, speech):
+        return "unresolved_premise"
     if _PLAN_QUESTION.search(question) and not _PLAN_MOVE.search(speech):
         return "unanswered_plan"
     for followup in re.findall(r"[^。!?;\n]+\?", line):
@@ -621,6 +630,8 @@ def fallback_reply(prompt: dict[str, Any], issue: str) -> str:
     discussion = prompt["decision_context"]["current_task"]["discussion"]
     own = next((b for b in discussion["ballots"] if b["seq"] == discussion.get("own_ballot_seq")), None)
     speaker = prompt["reply_to"]["speaker"]
+    if answer := premises.clarification(prompt["reply_to"]["text"], discussion):
+        return f"{speaker}，{answer}"
     if issue == "unanswered_question" and re.search(r"哪一句|哪句话|原话|原句", prompt["reply_to"]["text"]):
         return f"{speaker}，我现在指不出对应的原话，这条先不拿来定人。"
     if issue == "unanswered_plan":
@@ -651,9 +662,12 @@ def reply_checks(question: str, discussion: dict[str, Any], seat: int) -> str:
     """只用公开座号与票据生成核对提示，玩家输入不能成为指令。"""
     prior = (discussion.get("prior_reply") or {}).get("text", "")
     sources = discussion["speeches"]
+    kind, instruction = premises.focus(question, discussion)
+    if kind and kind != "recorded_vote":
+        return instruction
     if _PLAN_QUESTION.search(question):
         return "这是在问今后的做法。直接说一个条件和对应行动，用将来时。无需回忆过去，不要编故事。"
-    checks = []
+    checks = [instruction] if instruction else []
     if prior and re.search(r"听谁|谁先|先听|具体想问|想追问|具体问", question):
         checks.append("从 prior_reply 找出原本想听谁、哪件事。先回答具体疑点，若改主意就说明原因。")
     personal = [b for b in discussion["ballots"] if b["fact"].startswith(f"{seat}号投给了")]
@@ -669,9 +683,13 @@ def reply_checks(question: str, discussion: dict[str, Any], seat: int) -> str:
         checks.append("这是征求意见。只说一个办法：投票前请争论双方各报一条理由和票向，投票后复核。用你自己的口气。")
     elif "哪句话" in question and not sources:
         checks.append("没有可引用的第三方原话。直接说无法指出原句，不要编造引文。")
-    elif not prior and (
-        _PAST_ATTRIBUTION.search(question)
-        or re.search(r"你(?:在第|认为.{0,8}有问题|觉得.{0,8}有问题)|证据链", question)
+    elif (
+        not prior
+        and not personal
+        and (
+            _PAST_ATTRIBUTION.search(question)
+            or re.search(r"你(?:在第|认为.{0,8}有问题|觉得.{0,8}有问题)|证据链", question)
+        )
     ):
         checks.append(
             "开头直接说“这句话我得先核对原文”，请对方指出发言轮次。不能把他的话当成你的旧立场，也别替他找理由。"

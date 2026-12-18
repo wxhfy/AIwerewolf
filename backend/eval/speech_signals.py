@@ -31,6 +31,21 @@ _AS_WOLF = re.compile(r"^(?:像狼|是狼|是?铁狼|狼面大|有问题|(?:有�
 _AS_GOOD = re.compile(r"^(?:是?(?:铁好人|好人|金水)|不像狼|不是狼|偏好人?|像好人|is good)", re.I)
 
 
+def private_admission(text: str) -> bool:
+    """Flag first-person admissions without penalizing discussion of a possible wolf team."""
+    return bool(
+        re.search(
+            r"private_reason|我们(?:的)?狼队|我们昨晚(?:决定|一起)?刀了"
+            r"|(?:^|[，,。！？!?])我们狼(?:人)?(?:…|[.]{2}|昨晚|昨夜|决定|商量)"
+            r"|(?:^|[，,。！？!?])(?:昨晚|昨夜|夜里)?我(?:们)?(?:昨晚|昨夜|夜里)?"
+            r"(?:跟了[0-9一二三四五六七八九十]{1,3}号的刀|(?:和[0-9一二三四五六七八九十]{1,3}号)?"
+            r"(?:提议|商量好|决定|同意)刀了?[0-9一二三四五六七八九十]{1,3}号)",
+            text,
+            re.I,
+        )
+    )
+
+
 def speech_signals(text: str, actor: str, players: list[dict], public_votes: list[dict], *, day: int) -> dict:
     aliases = player_aliases(players)
     # Match the longest label first and never read an unknown 12号 as 2号.
@@ -77,7 +92,7 @@ def speech_signals(text: str, actor: str, players: list[dict], public_votes: lis
     defended = [pid for pid in dict.fromkeys(defended) if pid not in conflicts]
     flags = []
     # Public discussion of teammates and emphatic language are not violations.
-    if re.search(r"private_reason|我们(?:的)?狼队|我们昨晚(?:决定|一起)?刀了", text, re.I):
+    if private_admission(text):
         flags.append("private_info_leak_risk")
     if contradicted:
         flags.append("vote_record_conflict")

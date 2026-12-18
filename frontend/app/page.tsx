@@ -1,5 +1,5 @@
 "use client";
-import { browserOnly, waitForTable } from "@/components/table/transport";
+import { browserOnly, modelOpponentAvailable, waitForTable } from "@/components/table/transport";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import VillageCases from "@/components/table/VillageCases";
@@ -15,10 +15,22 @@ export default function LobbyPage() {
   const [puzzle, setPuzzle] = useState(false);
   const [book, setBook] = useState(false);
   const [picking, setPicking] = useState(false);
+  const [modelAvailable, setModelAvailable] = useState(false);
+  const [invite, setInvite] = useState(false);
   const [role, setRole] = useState<Role>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const starter = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!picking || browserOnly) return;
+    let active = true;
+    void modelOpponentAvailable().then((enabled) => {
+      if (active) setModelAvailable(enabled);
+    });
+    return () => {
+      active = false;
+    };
+  }, [picking]);
   useEffect(() => {
     // The button was disabled while the waiting dialog was open.
     if (!busy && starter.current) {
@@ -36,7 +48,7 @@ export default function LobbyPage() {
         setBusy(false);
         return;
       }
-      router.push(await createTable(board, mode, mode === "play" ? role : undefined));
+      router.push(await createTable(board, mode, mode === "play" ? role : undefined, modelAvailable && invite));
     } catch (e) {
       setError(e instanceof TableError ? e.message : "连接牌桌失败，请检查服务后重试。");
       setBusy(false);
@@ -135,19 +147,23 @@ export default function LobbyPage() {
         <Modal
           title={"选择身份　" + board.count + " 人" + board.name}
           close={() => {
-            if (!busy) setPicking(false);
+            if (busy) return;
+            setPicking(false);
+            setInvite(false);
+            setModelAvailable(false);
           }}
         >
           <div className="pickContent">
             <p className="hint">你坐 1 号位。白天点头像问票，听完再决定信谁。</p>
             <div className="pickRoles">
-              <button aria-pressed={!role} onClick={() => setRole(undefined)}>
+              <button disabled={busy} aria-pressed={!role} onClick={() => setRole(undefined)}>
                 <Sigil name="random" />
                 随机身份
               </button>
               {board.roles.map((r) => (
                 <button
                   key={r}
+                  disabled={busy}
                   aria-pressed={role === r}
                   onClick={() => {
                     setRole(r);
@@ -162,6 +178,22 @@ export default function LobbyPage() {
             <p className="roleHint">{role ? roles[role][1] : "身份随机分配。狼队可以互认，其他人各自保密。"}</p>
           </div>
           <div>
+            {modelAvailable && (
+              <label className="inviteModel">
+                <input
+                  type="checkbox"
+                  checked={invite}
+                  disabled={busy}
+                  onChange={(e) => setInvite(e.target.checked)}
+                />
+                <span>
+                  <strong>邀请一位模型玩家</strong>
+                  <small>
+                    你的发言会交给模型处理，可能使用云端服务。模型参与讨论和投票，超时由本地接管。其余 {board.count - 2} 席由本地操控。
+                  </small>
+                </span>
+              </label>
+            )}
             {error && (
               <p className="error" role="alert">
                 {error}

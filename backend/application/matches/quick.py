@@ -7,6 +7,7 @@ from random import Random
 from backend.agent_harness.contracts import ActionOption
 from backend.agent_harness.contracts import HarnessResult
 from backend.agent_harness.contracts import ResolvedAction
+from backend.application.matches.table_opponent import TableOpponent
 from backend.application.matches.timeline import project_timeline
 from backend.domains.werewolf.decision_adapter import WerewolfDecisionAdapter
 from backend.domains.werewolf.table_bot import choose_move
@@ -85,8 +86,10 @@ class QuickTable(WerewolfGame):
         role: str | None,
         moves: list[dict],
         bot_version: int = CURRENT_BOT_VERSION,
+        model_log: list[dict] | None = None,
     ):
         self.bot_version = bot_version
+        self.opponent = TableOpponent(model_log, len(moves)) if model_log is not None else None
         roles = list(get_role_configuration(count))
         self.human = 1 if mode == "play" else None
         if role and (not self.human or role not in roles):
@@ -192,6 +195,7 @@ class QuickTable(WerewolfGame):
 
     def _exchange(self, player, target, speech, kind, free):
         respondent = self.state.player(target)
+        addressed = free or (self.opponent and self.opponent.seat == respondent.seat)
         self._log(
             EventType.CHAT_MESSAGE,
             "public",
@@ -199,7 +203,7 @@ class QuickTable(WerewolfGame):
                 "actor_id": player.id,
                 "actor_name": player.name,
                 "speech": speech or f"{target}号，你今天打算投谁？",
-                **({"kind": "question", "target_id": target} if free else {}),
+                **({"kind": "question", "target_id": target} if addressed else {}),
             },
         )
         # Use the respondent's view, never the questioner's private checks.
@@ -213,15 +217,16 @@ class QuickTable(WerewolfGame):
             if p["alive"] and p["id"] != target
         ]
         pledge, reply = choose_move(self._strategy(request, view), candidates, self.entropy)
+        # A free model reply makes no structured promise about the local bot's target.
+        model_reply = self.opponent and self.opponent.choose(request, self.cursor)
         self._log(
             EventType.CHAT_MESSAGE,
             "public",
             {
                 "actor_id": target,
                 "actor_name": respondent.name,
-                "speech": reply,
-                "kind": kind,
-                "target_id": pledge.parameters["target_id"],
+                "speech": model_reply[1] if model_reply else reply,
+                **({} if model_reply else {"kind": kind, "target_id": pledge.parameters["target_id"]}),
             },
         )
 
@@ -361,12 +366,19 @@ class QuickTable(WerewolfGame):
             self.state, player, view, request, agent_definition_id=player.agent_type
         )
         options = [o for o in decision.action_space.options if o.action_type != "witch_save_and_poison"]
+        origin = {"source": player.agent_type}
         if player.is_ai:
             chosen, speech = choose_move(self._strategy(decision, view), options, self.entropy)
             if request == "VOTE" and self.citation and not self.state.pk_targets:
                 chosen = self._consider_citation(view, player, chosen, options)
             if self.bot_version >= 5 and request == "WOLF_TEAM_VOTE":
                 self._council(view, options, (chosen, speech))
+            # Consume local RNG on replay and on failure identically.
+            if self.opponent and (choice := self.opponent.choose(decision, self.cursor)):
+                chosen, speech = choice
+                origin = {"source": "agent_harness", "provider": self.opponent.provider}
+            elif self.opponent and self.opponent.supports(decision):
+                origin["fallback_used"] = True
         elif self.bot_version >= 5 and request == "WOLF_TEAM_VOTE":
             chosen, speech = self._council(view, options)
         elif self.bot_version >= 3 and request == "TALK" and self.state.phase == Phase.DAY_SPEECH:
@@ -378,7 +390,7 @@ class QuickTable(WerewolfGame):
             chosen.action_type,
             chosen.parameters,
             {"speech": speech},
-            metadata={"source": player.agent_type},
+            metadata=origin,
         )
         result = HarnessResult("completed", action, (), (), 0)
         decisions = self.decision_adapter.to_engine_decisions(player, decision, result)
@@ -403,6 +415,7 @@ class QuickTable(WerewolfGame):
             players.append(item)
         return {
             "players": players,
+            "model_opponent": self.opponent.project() if self.opponent else None,
             "human": self.human,
             "prompt": self.prompt,
             "revision": self.cursor,

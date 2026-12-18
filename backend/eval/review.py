@@ -42,6 +42,7 @@ from backend.eval.game_replay import resolve_night
 from backend.eval.game_replay import resolve_vote
 from backend.eval.provenance import NON_MODEL
 from backend.eval.provenance import model_player_ids
+from backend.eval.speech_signals import private_admission
 from backend.eval.types import ALIGNMENT_LABELS
 from backend.eval.types import COUNTERFACTUAL_TYPE_LABELS
 from backend.eval.types import MVP_TYPE_LABELS
@@ -1114,7 +1115,7 @@ class MetricsCalculator:
                 "bad_case_reports": bad_case_reports,
                 "review_bonuses": review_bonuses,
                 "mvp_results": mvp_results,
-                "score_version": "v4-guard-survival",
+                "score_version": "v5-action-evidence",
                 "wolf_team_votes": self._wolf_team_votes(state),
                 "role_score_formula": (
                     "0.10*camp + 0.40*role_task + 0.20*vote + "
@@ -1253,18 +1254,18 @@ class MetricsCalculator:
                         )
 
             if player.role == Role.GUARD:
-                repeated_target, repeat_event_ids = self._repeated_guard_target_with_evidence(state, ctx)
+                repeated_target, repeat_events = self._repeated_guard_target_with_evidence(state, ctx)
                 if repeated_target is not None:
                     reports.append(
                         self._report(
                             state,
-                            state.day,
+                            repeat_events[-1].day,
                             player,
                             "ability",
                             f"{player.name} repeated the same guard target {repeated_target.name} on consecutive nights.",
-                            "Rotate the guard target or justify the repeat with a strong wolf-read spike instead of auto-piloting the same protection.",
+                            "Exclude last night’s target and choose a legal alternative.",
                             "major",
-                            evidence_event_ids=repeat_event_ids,
+                            evidence_event_ids=[e.id for e in repeat_events],
                         )
                     )
 
@@ -1302,7 +1303,7 @@ class MetricsCalculator:
                     (
                         event
                         for event in ctx.speech_events
-                        if any(token in str(event.payload.get("speech", "")) for token in ["队友", "昨晚刀", "狼队"])
+                        if event.visibility == "public" and private_admission(str(event.payload.get("speech", "")))
                     ),
                     None,
                 )
@@ -1966,41 +1967,32 @@ class MetricsCalculator:
                 protected += 1
         return self._clamp(protected / len(guard_events))
 
-    def _guard_validity_score(self, ctx: _PlayerContext) -> float:
-        guard_events = [event for event in ctx.night_action_events if event.payload.get("action_type") == "guard"]
-        if not guard_events:
-            return 0.0
-        repeated = 0
-        last_target: str | None = None
-        for event in guard_events:
-            target_id = event.payload.get("target_id")
-            if target_id and target_id == last_target:
-                repeated += 1
-            last_target = target_id
-        return self._clamp(1.0 - repeated / len(guard_events))
+    @staticmethod
+    def _guard_history(ctx: _PlayerContext) -> tuple[int, list[tuple[GameEvent, GameEvent]]]:
+        by_night = {}
+        for event in ctx.night_action_events:
+            if event.payload.get("action_type") in {"guard", "guard_protect"} and not event.payload.get("ignored"):
+                by_night[event.day] = event
+        repeated = []
+        for day, event in sorted(by_night.items()):
+            previous = by_night.get(day - 1)
+            target = event.payload.get("target_id")
+            if target and previous and target == previous.payload.get("target_id"):
+                repeated.append((previous, event))
+        return len(by_night), repeated
 
-    def _repeated_guard_target(self, state: GameState, ctx: _PlayerContext) -> Player | None:
-        target, _ = self._repeated_guard_target_with_evidence(state, ctx)
-        return target
+    def _guard_validity_score(self, ctx: _PlayerContext) -> float:
+        nights, repeats = self._guard_history(ctx)
+        return self._clamp(1.0 - len(repeats) / nights) if nights else 0.0
 
     def _repeated_guard_target_with_evidence(
         self, state: GameState, ctx: _PlayerContext
-    ) -> tuple[Player | None, list[str]]:
-        guard_events = [
-            event
-            for event in sorted(ctx.night_action_events, key=lambda item: (item.day, item.ts))
-            if event.payload.get("action_type") == "guard"
-        ]
-        last_target_id: str | None = None
-        last_event_id: str | None = None
-        for event in guard_events:
-            target_id = event.payload.get("target_id")
-            if target_id and target_id == last_target_id:
-                ids = [last_event_id, event.id]
-                return state.player(str(target_id)), [eid for eid in ids if eid]
-            last_target_id = str(target_id) if target_id else None
-            last_event_id = event.id
-        return None, []
+    ) -> tuple[Player | None, list[GameEvent]]:
+        _, repeats = self._guard_history(ctx)
+        if not repeats:
+            return None, []
+        previous, event = repeats[0]
+        return state.player(event.payload["target_id"]), [previous, event]
 
     def _villager_logic_consistency(self, state: GameState, ctx: _PlayerContext) -> float:
         if not ctx.vote_events:
@@ -2876,7 +2868,7 @@ class ReviewReportBuilder:
             "Replay penalizes repeatedly driving pressure onto a key villager-side target.": "复盘层惩罚反复将压力推向好人阵营关键角色。",
             "Public speech should avoid directly exposing private night information, especially teammate or knife details.": "公开发言应避免直接泄露夜间私密信息，尤其是队友与刀口细节。",
             "Reduce parser failures and fallback overuse so the agent can keep its intended reasoning path online.": "应减少解析失败和 fallback 过度使用，尽量保持原始决策链稳定在线。",
-            "Rotate the guard target or justify the repeat with a strong wolf-read spike instead of auto-piloting the same protection.": "不要机械地连续守同一目标，除非你有足够强的狼刀判断依据。",
+            "Exclude last night’s target and choose a legal alternative.": "排除上一夜守护的目标，再从合法人选中选择。",
         }
         result = replacements.get(text, text)
         # Regex replacements run FIRST on the original English text,
@@ -4032,6 +4024,44 @@ class CounterfactualAnalyzer:
             if ctx is None:
                 continue
             speeches = ctx.speech_events
+            if player.alignment == Alignment.WOLF:
+                for speech in speeches:
+                    if speech.visibility != "public" or not private_admission(str(speech.payload.get("speech", ""))):
+                        continue
+                    linked = [
+                        b
+                        for b in bad_cases
+                        if b.actor_id == player.id
+                        and b.mistake_type == "speech"
+                        and b.day == speech.day
+                        and speech.id in b.evidence_event_ids
+                    ]
+                    if len(linked) != 1 or not linked[0].id:
+                        continue
+                    cases.append(
+                        CounterfactualCase(
+                            case_id=f"{state.id}-speech-disclosure-{speech.id}",
+                            game_id=state.id,
+                            day=speech.day,
+                            phase=speech.phase.value,
+                            actor_id=player.id,
+                            role=player.role.value,
+                            counterfactual_type="speech_strategy",
+                            original_decision="在公开发言中带出了阵营内部信息。",
+                            alternative_decision="删去夜间行动细节，只回应对方在桌上提出的理由，并请对方说明判断依据。",
+                            expected_effect="减少这次主动泄露的信息，无法据此推断后续票向或胜负。",
+                            affected_players=[player.name],
+                            evidence=["公开发言中出现第一人称阵营或夜间行动陈述。"],
+                            evidence_event_ids=[speech.id],
+                            severity="major",
+                            confidence=0.5,
+                            source_bad_case_id=linked[0].id,
+                            effect_type="estimated",
+                            visibility_scope="postgame_only",
+                            safe_for_track_c_learning=False,
+                        )
+                    )
+                    break
             if len(speeches) < 2:
                 continue
 

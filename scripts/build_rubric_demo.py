@@ -7,7 +7,7 @@ Fixes vs v1:
   3. CleanCase wolf-vote-wolf downgraded from critical→ambiguous.
   4. Score column naming: Fixture Final Score / Fixture Process Score.
   5. Game uses: explicit per-fixture-type recommendations.
-  6. Missing CFs: synthetic counterfactuals with explicit justification.
+  6. Controlled replays and estimates separated from unavailable evidence.
 
 Runs the full Track B pipeline on controlled fixture replays and produces:
   data/health/track_b_rubric_demo_summary.json
@@ -120,6 +120,72 @@ def _is_wolf_vote_wolf_in_cleancase(bc: dict, game_id_short: str) -> bool:
     return False
 
 
+def _fixture_replays(state, document):
+    """Exercise the analyzer on deliberate fixture mistakes without changing the published model report."""
+    from backend.eval.game_replay import extract_vote_snapshot
+    from backend.eval.game_replay import recompute_vote_flip
+    from backend.eval.game_replay import resolve_vote
+    from backend.eval.review import CounterfactualAnalyzer
+    from backend.eval.review import MetricsCalculator
+    from backend.eval.track_b import reconstruct_review_report
+
+    report = reconstruct_review_report(document.review_report)
+    metrics = MetricsCalculator().compute(state)
+    examples = CounterfactualAnalyzer().analyze(
+        state,
+        metrics,
+        bad_cases=report.bad_cases,
+        turning_points=report.turning_points,
+        review_bonuses=metrics.metadata.get("review_bonuses", []),
+        llm_only=False,
+    )
+    if metrics.metadata["counterfactual_audit"]["failed_methods"]:
+        raise RuntimeError("Incomplete fixture counterfactual analysis")
+    result = [asdict(c) for c in examples if c.source_bad_case_id]
+    # The main analyzer prioritizes outcome-changing flips. A known wolf can
+    # still be the right target even if switching this ballot alone changes nothing.
+    for error in report.bad_cases:
+        if error.role != "Seer" or error.mistake_type != "vote" or not error.id:
+            continue
+        if any(c["source_bad_case_id"] == error.id for c in result):
+            continue
+        vote = extract_vote_snapshot(state.events, error.day, roles={p.id: p.role.value for p in state.players})
+        actor = error.actor_id
+        if not vote or not vote.actual_exile or resolve_vote(vote) != vote.actual_exile or actor not in vote.event_ids:
+            continue
+        checks = [
+            e
+            for e in state.events
+            if e.id in error.evidence_event_ids
+            and e.day <= error.day
+            and e.payload.get("kind") == "seer_result"
+            and e.payload.get("is_wolf") is True
+            and actor in (e.visible_to or [])
+        ]
+        if len(checks) != 1 or vote.event_ids[actor] not in error.evidence_event_ids:
+            continue
+        target = checks[0].payload["target_id"]
+        if target not in dict(vote.votes) or target == dict(vote.votes)[actor]:
+            continue
+        change = recompute_vote_flip(vote, actor, target)
+        if change["outcome_changed"]:
+            continue
+        result.append(
+            {
+                "counterfactual_type": "vote",
+                "day": error.day,
+                "source_bad_case_id": error.id,
+                "effect_type": "exact_recalculation",
+                "original_decision": error.description,
+                "alternative_decision": f"只将{error.player_name}的放逐票改投已查验的{state.player(target).name}。",
+                "expected_effect": f"其余票不变，{state.player(vote.actual_exile).name}仍被放逐。单独改票不足以改变结果。",
+                "recomputed_outcome": change,
+                "evidence_event_ids": [checks[0].id, *vote.evidence_for(actor)],
+            }
+        )
+    return result
+
+
 def _build_demo_data(states: list[tuple[str, str, Any]]) -> list[DemoGameData]:
     results: list[DemoGameData] = []
     all_opportunities: list[dict] = []
@@ -140,7 +206,9 @@ def _build_demo_data(states: list[tuple[str, str, Any]]) -> list[DemoGameData]:
         # Build linked critical decisions + display counterfactuals
         linked, display_cfs = _build_linked_critical_decisions(
             doc.review_report.get("bad_cases", []),
-            doc.review_report.get("counterfactuals", []),
+            _fixture_replays(state, doc)
+            if source == "controlled_fixture_replay"
+            else doc.review_report.get("counterfactuals", []),
             short_id,
         )
 
@@ -211,12 +279,12 @@ def _build_linked_critical_decisions(
     """Build critical decisions with counterfactual links.
 
     Returns (decisions, display_counterfactuals).
-    Display counterfactuals include both pipeline-generated CFs and
-    synthetic CFs for decisions that have none.
+    A missing reference cannot be inferred from a display name.
     """
 
     decisions: list[dict] = []
     display_cfs: list[dict] = []
+    ids = [b.get("id") for b in bad_cases]
 
     for _i, bc in enumerate(bad_cases):
         bc_role = bc.get("role", "")
@@ -248,77 +316,13 @@ def _build_linked_critical_decisions(
             )
             continue
 
-        # ---- Match counterfactuals ----
-        matched_cfs = []
-        for cf in counterfactuals:
-            src = cf.get("source_bad_case_id", "") or ""
-            cf_orig = cf.get("original_decision", "")
-            # Primary: source_bad_case_id match
-            if bc_player in src and f"-{bc_day}-" in src:
-                matched_cfs.append(cf)
-            # Secondary: original_decision text
-            elif bc_player in cf_orig and bc_type in cf_orig.lower():
-                matched_cfs.append(cf)
-
-        if not matched_cfs:
-            for cf in counterfactuals:
-                if cf in matched_cfs:
-                    continue
-                cf_orig = cf.get("original_decision", "")
-                cf_type = cf.get("counterfactual_type", "")
-                type_ok = (
-                    (bc_type == "speech" and cf_type in ("info_release", "speech"))
-                    or (bc_type == "vote" and cf_type == "vote")
-                    or (bc_type == "ability" and cf_type == "skill")
-                )
-                if not type_ok or bc_player not in cf_orig:
-                    continue
-                pos = cf_orig.find(bc_player)
-                before = cf_orig[:pos].lower()
-                victim_kw = [
-                    "poisoned",
-                    "shot",
-                    "killed",
-                    "died",
-                    "victim",
-                    "误伤",
-                    "毒杀",
-                    "枪杀",
-                    "杀死",
-                    "刀了",
-                    "毒了",
-                    "target",
-                    "targeted",
-                ]
-                if any(kw in before for kw in victim_kw):
-                    continue
-                role_action_map = {
-                    "Seer": ["查验", "预言家", "查杀", "release", "check"],
-                    "Witch": ["毒", "解药", "女巫", "poison", "save"],
-                    "Guard": ["守", "guard", "protect"],
-                    "Hunter": ["开枪", "猎人", "shot", "hunter"],
-                    "Werewolf": ["狼", "刀", "kill", "wolf"],
-                }
-                expected = role_action_map.get(bc_role, [])
-                if not any(kw in cf_orig.lower() for kw in expected):
-                    continue
-                matched_cfs.append(cf)
-
-        # ---- If still no match, synthesize a counterfactual ----
-        missing = len(matched_cfs) == 0
-        missing_reason = ""
-        if missing:
-            synth_cf = _synthesize_counterfactual(bc, game_id_short)
-            if synth_cf:
-                display_cfs.append(synth_cf)
-                # We'll set CF IDs later, use a placeholder marker
-                matched_cfs.append(
-                    {"_synthetic": True, "_synth_key": synth_cf["counterfactual_type"] + "_" + bc_player}
-                )
-                missing = False
-                missing_reason = ""
-            else:
-                missing_reason = f"无法为 {bc_type} 类型生成反事实：系统不支持该类型的反事实重算"
+        source = bc.get("id")
+        matched_cfs = [
+            cf for cf in counterfactuals if source and ids.count(source) == 1 and cf.get("source_bad_case_id") == source
+        ]
+        display_cfs.extend(matched_cfs)
+        missing = not matched_cfs
+        missing_reason = "缺少能唯一关联该决策的推演证据，无法判断替代行动的结果。" if missing else ""
 
         severity_map = {"critical": "high", "major": "medium", "minor": "low"}
 
@@ -343,60 +347,7 @@ def _build_linked_critical_decisions(
             }
         )
 
-    # ---- Also include pipeline CFs that are UNLINKED as display CFs ----
-    linked_src_ids = set()
-    for bc_item in bad_cases:
-        for cf in counterfactuals:
-            src = cf.get("source_bad_case_id", "") or ""
-            if bc_item.get("player_name", "") in src:
-                linked_src_ids.add(id(cf))
-
     return decisions, display_cfs
-
-
-def _synthesize_counterfactual(bc: dict, game_id_short: str) -> dict | None:
-    """Generate a report-level synthetic counterfactual for a missing CF."""
-    bc_role = bc.get("role", "")
-    bc_type = bc.get("mistake_type", "")
-    bc_player = bc.get("player_name", "")
-    bc_day = bc.get("day", 0)
-    bc_desc = bc.get("description", "")
-
-    # Guard consecutive self-guard
-    if bc_role == "Guard" and bc_type == "ability" and ("连续" in bc_desc or "consecutive" in bc_desc.lower()):
-        return {
-            "counterfactual_type": "skill",
-            "effect_type": "estimated",
-            "day": bc_day,
-            "original_decision": bc_desc,
-            "alternative_decision": "轮换守护目标：保护当前公共压力最高的好人角色，或根据狼刀逻辑预判最可能被刀的目标。",
-            "why_better": "守卫连续守同一目标在标准规则下无效，轮换守护可以覆盖更多好人角色，提高守护收益。",
-            "expected_effect": "增加至少一名好人角色被成功守护的概率，延长关键信息角色的存活时间。",
-            "confidence": 0.75,
-            "source": "synthetic_report_level",
-            "visibility_safe": True,
-            "affected_players": [bc_player],
-            "recomputed_outcome": {},
-        }
-
-    # Wolf voted teammate
-    if bc_role == "Werewolf" and bc_type == "vote" and "队友" in bc_desc:
-        return {
-            "counterfactual_type": "vote",
-            "effect_type": "estimated",
-            "day": bc_day,
-            "original_decision": bc_desc,
-            "alternative_decision": "协调狼队投票集中在一个高价值好人目标上，或将投队友行为包装为公开的倒钩策略以降低自身嫌疑。",
-            "why_better": "集中火力投票好人可以增加放逐成功率；若有预言家查杀压力，公开倒钩可以是合理策略，但需要确保收益大于票数损失。",
-            "expected_effect": "若改为投好人目标：增加当日放逐好人的概率。若保持投队友：需确保能有效降低自身被查验风险。",
-            "confidence": 0.65,
-            "source": "synthetic_report_level",
-            "visibility_safe": True,
-            "affected_players": [bc_player],
-            "recomputed_outcome": {},
-        }
-
-    return None
 
 
 def _map_mistake_type(mistake_type: str) -> str:
@@ -505,7 +456,7 @@ def _build_summary_json(games: list[DemoGameData]) -> dict:
     total_missing_cf = sum(1 for cd in all_cds if cd["counterfactual_missing"])
 
     return {
-        "demo_version": "v0.2",
+        "demo_version": "v0.3",
         "generated_at": __import__("datetime").datetime.now().isoformat(),
         "source": [g.source for g in games],
         "games": [
@@ -519,7 +470,7 @@ def _build_summary_json(games: list[DemoGameData]) -> dict:
                 "role_setup": g.role_setup,
                 "total_opportunities": len(g.opportunities),
                 "total_bad_cases": len(g.published_doc.review_report.get("bad_cases", [])),
-                "total_counterfactuals": len(g.published_doc.review_report.get("counterfactuals", [])),
+                "total_counterfactuals": len(g.counterfactuals_for_display),
                 "total_critical_decisions": len(g.linked_critical_decisions),
                 "game_uses": _game_uses(g.game_id_short),
                 "game_value": asdict(g.game_value) if g.game_value else {},
@@ -532,6 +483,8 @@ def _build_summary_json(games: list[DemoGameData]) -> dict:
             "ambiguous_downgraded": total_ambiguous,
             "with_counterfactual": total_with_cf,
             "missing_counterfactual": total_missing_cf,
+            "recalculated": sum(cd["coverage"] == "recalculated" for cd in all_cds),
+            "estimated_only": sum(cd["coverage"] == "estimated" for cd in all_cds),
             "items": all_cds,
         },
         "improvement_suggestions": all_suggestions,
@@ -548,7 +501,7 @@ def _build_summary_json(games: list[DemoGameData]) -> dict:
             "PairwiseRanker is auxiliary signal only",
             "human pairwise labels pending (pipeline ready, data absent)",
             "single game cannot prove leaderboard capability",
-            "synthetic counterfactuals are report-level estimates, not pipeline-generated recomputations",
+            "controlled fixture replays only. Estimated effects are reported separately.",
             "ProcessScoreV3 uses default 0.5 calibrated_q for fixtures without trained sklearn models",
         ],
     }
@@ -564,48 +517,26 @@ def _assign_global_ids(games: list[DemoGameData]) -> None:
     cd_idx = 0
     cf_idx = 0
 
-    # First pass: collect all pipeline CFs → global CF IDs
-    pipeline_cf_to_global: dict[int, str] = {}
     for g in games:
-        for cf in g.published_doc.review_report.get("counterfactuals", []):
+        for cf in g.counterfactuals_for_display:
             cf_idx += 1
-            pipeline_cf_to_global[id(cf)] = f"CF-{cf_idx:03d}"
-
-    # Second pass: assign CD IDs and map CF IDs
-    for g in games:
+            cf["_global_id"] = f"CF-{cf_idx:03d}"
         for cd in g.linked_critical_decisions:
             cd_idx += 1
             cd["critical_decision_id"] = f"CD-{cd_idx:03d}"
-
-            # Map matched CFs to global IDs
-            matched = cd.pop("_matched_cfs", [])
-            cf_global_ids = []
-            for cf in matched:
-                if isinstance(cf, dict) and cf.get("_synthetic"):
-                    # Synthetic CF — create a new global ID
-                    cf_idx += 1
-                    gid = f"CF-{cf_idx:03d}"
-                    cf_global_ids.append(gid)
-                    # Store the mapping for display
-                    cf["_global_id"] = gid
-                    # Add to counterfactuals_for_display
-                    synth_key = cf.get("_synth_key", "")
-                    for scf in g.counterfactuals_for_display:
-                        if scf["counterfactual_type"] + "_" + cd["player"] == synth_key:
-                            scf["_global_id"] = gid
-                            scf["_linked_cd_id"] = cd["critical_decision_id"]
-                            break
-                else:
-                    gid = pipeline_cf_to_global.get(id(cf), "CF-???")
-                    cf_global_ids.append(gid)
-            cd["counterfactual_ids"] = cf_global_ids
-
-    # Also number the missing CF entries
-    for g in games:
-        for cd in g.linked_critical_decisions:
-            if cd["counterfactual_missing"]:
-                cf_idx += 1
-                cd["counterfactual_ids"] = [f"MCF-{cf_idx:03d}"]
+            linked = cd.pop("_matched_cfs", [])
+            cd["counterfactual_ids"] = [cf["_global_id"] for cf in linked]
+            if cd.get("_ambiguous"):
+                cd["coverage"] = "ambiguous"
+            elif not linked:
+                cd["coverage"] = "missing"
+            elif any(
+                cf.get("effect_type") in {"local_recalculation", "exact_recalculation"} and cf.get("recomputed_outcome")
+                for cf in linked
+            ):
+                cd["coverage"] = "recalculated"
+            else:
+                cd["coverage"] = "estimated"
 
 
 # ===========================================================================
@@ -640,7 +571,7 @@ def _build_markdown_report(games: list[DemoGameData], summary: dict) -> str:
         best = scoreboard[0] if scoreboard else {}
         worst = scoreboard[-1] if scoreboard else {}
         bad_cases = doc.review_report.get("bad_cases", [])
-        worst_bc = bad_cases[0] if bad_cases else None
+        worst_bc = next((bc for bc in bad_cases if not _is_wolf_vote_wolf_in_cleancase(bc, g.game_id_short)), None)
         uses = _game_uses(g.game_id_short)
 
         # Count downgraded decisions for this game
@@ -674,7 +605,7 @@ def _build_markdown_report(games: list[DemoGameData], summary: dict) -> str:
             "",
             "### 总体",
             f"- **关键决策总数**: {total_cd}（其中 {total_ambiguous} 个因数据不足标记为 ambiguous）",
-            f"- **有反事实**: {total_with_cf}",
+            f"- **已关联推演 {total_with_cf} 项**，其中规则重算 {cd_info['recalculated']} 项，仅有估计 {cd_info['estimated_only']} 项",
             f"- **缺失反事实**: {total_missing}",
             f"- **Rubric 状态**: 多维评测 PASS | 关键复盘 PASS | 反事实 {'PASS' if total_missing == 0 else 'PARTIAL'} | 结构化报告 PASS | Leaderboard PENDING",
             "",
@@ -825,24 +756,10 @@ def _build_markdown_report(games: list[DemoGameData], summary: dict) -> str:
         ]
     )
 
-    # Collect all displayable counterfactuals with global IDs
-    # Build a lookup from pipeline CF → global ID
-    pipeline_cf_to_global: dict[int, str] = {}
-    cf_seq = 0
     for g in games:
-        for cf in g.published_doc.review_report.get("counterfactuals", []):
-            cf_seq += 1
-            pipeline_cf_to_global[id(cf)] = f"CF-{cf_seq:03d}"
-
-    cf_seq = 0
-    for g in games:
-        lines.append(f"### {g.game_id_short}")
-        lines.append("")
-
-        # Pipeline counterfactuals
-        for cf in g.published_doc.review_report.get("counterfactuals", []):
-            cf_seq += 1
-            cf_gid = pipeline_cf_to_global.get(id(cf), f"CF-{cf_seq:03d}")
+        lines.extend([f"### {g.game_id_short}", ""])
+        for cf in g.counterfactuals_for_display:
+            cf_gid = cf["_global_id"]
             recomputed = cf.get("recomputed_outcome", {}) or {}
             src_bc = cf.get("source_bad_case_id", "")
             # Find which CD this links to
@@ -851,19 +768,7 @@ def _build_markdown_report(games: list[DemoGameData], summary: dict) -> str:
                 if cf_gid in cd.get("counterfactual_ids", []):
                     linked_cd_ids.append(cd["critical_decision_id"])
 
-            cf_source = cf.get("source", "pipeline")
-            if cf.get("_global_id"):
-                cf_gid = cf["_global_id"]
-
-            lines.extend(
-                [
-                    f"#### {cf_gid}: {cf.get('counterfactual_type', '?')}{' [SYNTHETIC]' if cf_source == 'synthetic_report_level' else ''}",
-                    "",
-                ]
-            )
-            if cf_source == "synthetic_report_level":
-                lines.append("> ⚠️ 此反事实为报告层合成，非 pipeline 自动生成。用于说明缺失反事实的预期内容。")
-                lines.append("")
+            lines.extend([f"#### {cf_gid}: {cf.get('counterfactual_type', '?')}", ""])
             lines.extend(
                 [
                     "| 字段 | 值 |",
@@ -877,7 +782,7 @@ def _build_markdown_report(games: list[DemoGameData], summary: dict) -> str:
                     f"| **置信度** | {cf.get('confidence', 'N/A')} |",
                     f"| **关联关键决策** | {', '.join(linked_cd_ids) if linked_cd_ids else (src_bc or 'UNLINKED')} |",
                     f"| **重算结果** | {json.dumps(recomputed, ensure_ascii=False) if recomputed else 'N/A'} |",
-                    f"| **可见性安全** | {'是' if cf.get('visibility_safe', True) else '否'} |",
+                    "| **使用范围** | 仅限赛后演示 |",
                 ]
             )
             affected = cf.get("affected_players", [])
@@ -885,42 +790,10 @@ def _build_markdown_report(games: list[DemoGameData], summary: dict) -> str:
                 lines.append(f"| **受影响玩家** | {', '.join(affected)} |")
             lines.append("")
 
-        # Display synthetic counterfactuals for this game
-        for scf in g.counterfactuals_for_display:
-            cf_seq += 1
-            cf_gid = scf.get("_global_id", f"CF-{cf_seq:03d}")
-            linked_cd = scf.get("_linked_cd_id", "N/A")
-            lines.extend(
-                [
-                    f"#### {cf_gid}: {scf['counterfactual_type']} [SYNTHETIC]",
-                    "",
-                    "> ⚠️ 此反事实为报告层合成，用于覆盖 pipeline 未自动生成反事实的关键决策。",
-                    "",
-                    "| 字段 | 值 |",
-                    "| --- | --- |",
-                    f"| **类型** | {scf['counterfactual_type']} |",
-                    f"| **效果类型** | {scf.get('effect_type', 'estimated')} |",
-                    f"| **天数** | 第 {scf.get('day', 'N/A')} 天 |",
-                    f"| **原始决策** | {scf.get('original_decision', '?')} |",
-                    f"| **更优方案** | {scf.get('alternative_decision', '?')} |",
-                    f"| **为什么更好** | {scf.get('why_better', scf.get('expected_effect', ''))} |",
-                    f"| **预期效果** | {scf.get('expected_effect', '?')} |",
-                    f"| **置信度** | {scf.get('confidence', 'N/A')} |",
-                    f"| **关联关键决策** | {linked_cd} |",
-                    "| **重算结果** | N/A（合成反事实，无重算数据） |",
-                    f"| **可见性安全** | {'是' if scf.get('visibility_safe', True) else '否'} |",
-                ]
-            )
-            affected = scf.get("affected_players", [])
-            if affected:
-                lines.append(f"| **受影响玩家** | {', '.join(affected)} |")
-            lines.append("")
-
         # Missing CF markers
         for cd in g.linked_critical_decisions:
             if cd["counterfactual_missing"]:
-                cf_seq += 1
-                mcf_id = cd["counterfactual_ids"][0] if cd["counterfactual_ids"] else f"MCF-{cf_seq:03d}"
+                mcf_id = cd["critical_decision_id"]
                 lines.extend(
                     [
                         f"#### {mcf_id}: 缺失 — {cd['player']}（{cd['role']}）",
@@ -984,7 +857,7 @@ def _build_markdown_report(games: list[DemoGameData], summary: dict) -> str:
             "| --- | --- | --- |",
             f"| 多维评测 | 发言={'是' if has_speech else '否'}、投票={'是' if has_vote else '否'}、技能={'是' if has_skill else '否'}，覆盖 6-dim 分维度 | **PASS** |",
             f"| 关键决策复盘 | {total_cd} 个关键决策（含 {total_ambiguous} 个 ambiguous），跨 {len(games)} 局 | **PASS** |",
-            f"| 反事实推演 | {total_with_cf}/{total_true_cd} 真正关键决策有反事实；{total_missing} 个缺失 | **{'PASS' if total_missing == 0 else 'PARTIAL'}** |",
+            f"| 反事实推演 | {total_with_cf}/{total_true_cd} 关键决策有推演，规则重算 {cd_info['recalculated']} 项、估计 {cd_info['estimated_only']} 项、缺失 {total_missing} 项 | **{'PASS' if total_missing == 0 else 'PARTIAL'}** |",
             f"| 结构化报告 | Markdown + HTML（{len(games)} 局），含 SVG 可视化图表 | **PASS** |",
             "| Leaderboard | 单局 demo 不适用 | **PENDING** |",
             "",
@@ -1002,7 +875,7 @@ def _build_markdown_report(games: list[DemoGameData], summary: dict) -> str:
             "- **PairwiseRanker**: 仅为辅助信号，本 demo 未作为主评分使用",
             "- **Human labels**: 管道就绪但无真实人工标注数据",
             "- **单局限性**: 无法证明跨 agent/version 的 leaderboard 能力",
-            "- **反事实覆盖**: 部分反事实为报告层合成（标记为 SYNTHETIC），非 pipeline 自动生成的精确重算",
+            "- **反事实覆盖**: 只对受控样例运行规则分析。发言影响属于估计，改票和夜间行动只推演当前轮次",
             "- **ProcessScoreV3**: fixture 无训练模型，calibrated_q 使用默认值 0.5，ProcessScoreV3 此处为 N/A",
             "- **CleanCase 狼人投票队友**: 因数据不足从 critical 降级为 ambiguous，需更多上下文判断是否为战略切割",
             "",
@@ -1018,7 +891,7 @@ def _build_markdown_report(games: list[DemoGameData], summary: dict) -> str:
             "",
             "1. **运行真实 LLM 对局**: 替换 controlled fixture 为实际 LLM agent 对局",
             "2. **Leaderboard demo**: 3 局 heuristic vs 3 局 LLM agent，验证 LeaderboardEvaluator 版本区分能力",
-            "3. **反事实重算实现**: 为 guard_protect 和 vote_flip 类型实现精确重算（而非报告层合成）",
+            "3. **反事实重算实现**: 复核每条替代动作的合法性及未覆盖的证据",
             "4. **CleanCase 验证**: 收集更多狼人投票队友的案例，明确区分战略切割和失误的标准",
             "",
         ]
@@ -1041,8 +914,8 @@ def main():
     states = _load_game_states()
     print(f"  已加载 {len(states)} 局")
 
-    if not states:
-        print("ERROR: 无可用的 fixture 对局状态。中止。")
+    if len(states) != 3:
+        print("ERROR: 缺少对照局，不能生成完整演示。")
         return 1
 
     print("\n[2/5] 运行完整 pipeline（generate_published_review_document + ProcessScoreV3）...")

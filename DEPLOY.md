@@ -84,6 +84,19 @@ moonlab ps -a
 - 只需游戏时，从函数中移除 `-f docker-compose.observability.yml`，同时从启动命令移除 `--scale kafka-relay=2`，脚本只传 `--port 18080`。需要国内构建镜像源时可在函数的 `"$@"` 前加 `-f docker-compose.mirror.yml`。从启动到结束保持同一组文件。
 - [故障注入、持久化与跨进程测试](docs/architecture/operations.md#演练与验收)完成后执行 `moonlab down`，保留数据卷。不要加 `-v`。
 
+## 邀请一个模型玩家
+
+此选项仅供自托管快速桌入座使用，默认关闭。推理发生在 **API 进程**。模型房依然由 Worker 处理，修改 Worker 配置不会开启首页邀请入口。公开部署前请设置访问控制、写请求限流和服务商用量限制。
+
+| 场景 | API 进程的环境变量 |
+| --- | --- |
+| 硅基流动 | 设置 `AIWEREWOLF_TABLE_MODEL_PROVIDER=siliconflow`、`AIWEREWOLF_TABLE_MODEL=Qwen/Qwen2.5-7B-Instruct`。由服务端注入 `SILICONFLOW_API_KEY`，不要设置本地端口。启用前核对[当前价格](https://www.siliconflow.cn/pricing) |
+| 同机兼容接口 | 设置 `AIWEREWOLF_TABLE_MODEL_PROVIDER=loopback`、`AIWEREWOLF_TABLE_MODEL` 为服务端别名、`AIWEREWOLF_TABLE_MODEL_PORT` 为端口。只连接 API 进程所在网络空间的回环地址，模型需支持结构化发言输出 |
+
+宿主机方式将变量导出到启动 API 的终端并重启服务。容器基础栈可以使用显式覆盖文件 `docker compose -f docker-compose.yml -f docker-compose.table-model.yml up -d --build` 启用硅基流动。此配置把密钥提供给后端，前端只获得是否可邀请。不要叠加无密钥演练文件。关闭时取消上述选项并重启，或只用基础栈文件重建 API 容器。
+
+用当前访客访问 `GET /api/v1/tables/capabilities`，返回 `model_opponent=true` 仅代表开关与参数齐备。实际验收需提交一次发言或投票并核对模型决策计数。每桌最多尝试 24 次模型决策，每次玩家操作共享约 11 秒推理预算，单进程最多 2 个并发请求。服务不可用时牌桌标记接管并继续。已确认选择与操作共用数据库提交，短租约防止两个进程同时推进同一版本。进程在模型返回后、提交前退出，租约过期后可能再次请求模型。
+
 ## 基础栈与真实模型
 
 ```bash
@@ -95,7 +108,7 @@ docker compose --env-file .env up -d --wait --wait-timeout 300
 docker compose --env-file .env ps -a
 ```
 
-1. 在 `.env` 设置 `LLM_PROVIDER` 和对应模型、密钥。以硅基流动为例，填写 `siliconflow`、`SILICONFLOW_MODEL`、`SILICONFLOW_API_KEY`。模型权限、免费额度与速率以供应商账户为准。单模型测试请清空额外的 `MODEL_POOL` 配置。保留 `AIWEREWOLF_STRICT_MODE=true`、`ALLOW_FALLBACK=false`。不要把密钥放进前端、Git、日志或截图。避免对真实配置运行不带 `--quiet` 的 `config`。
+1. 在 `.env` 设置 `LLM_PROVIDER` 和对应模型、密钥。以硅基流动为例，填写 `siliconflow`、`SILICONFLOW_MODEL`、`SILICONFLOW_API_KEY`。明确选择硅基流动且未指定模型时，服务端默认使用 `Qwen/Qwen2.5-7B-Instruct`。房间的显式模型优先于环境变量，混合桌另用上节的独立开关。模型权限、免费额度与速率以供应商账户为准。单模型测试请清空额外的 `MODEL_POOL` 配置。保留 `AIWEREWOLF_STRICT_MODE=true`、`ALLOW_FALLBACK=false`。不要把密钥放进前端、Git、日志或截图。避免对真实配置运行不带 `--quiet` 的 `config`。
 2. `POSTGRES_*` 决定新卷首次初始化。修改用户名、密码或数据库名时，同步修改 `COMPOSE_DATABASE_URL`，其中主机为 `postgres:5432`。Redis 使用 `COMPOSE_REDIS_URL`，主机为 `redis:6379`。已有卷不会随环境变量重建账户。基础栈默认使用 `werewolf-pg-data` 和 `werewolf-redis-data`，多套基础栈须另外设置 `PG_VOLUME`、`REDIS_VOLUME` 和端口，仅改项目名可能仍指向同一卷。
 3. 选用原始配置时，可用 `make deploy`、`make deploy-status`、`make deploy-logs`、`make deploy-down`。若基础栈也要启用监控，在所有 Compose 命令的子命令前加 `-f docker-compose.yml -f docker-compose.observability.yml`，Grafana 默认端口 3002。真实环境不要加载 exercise 文件。
 

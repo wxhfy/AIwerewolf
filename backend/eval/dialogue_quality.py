@@ -6,6 +6,7 @@ import re
 from typing import Any
 from unicodedata import normalize
 
+from backend.domains.werewolf.ballots import ballot_days
 from backend.domains.werewolf.ballots import ballot_evidence
 from backend.domains.werewolf.ballots import player_aliases
 from backend.domains.werewolf.discussion import QUESTION
@@ -58,7 +59,70 @@ def _shares_phrase(text: str, source: str) -> bool:
     return False
 
 
-def _verified_votes(observation: dict, actor: str, players: list[dict], text: str, incoming: dict) -> list[str]:
+_BADGE = re.compile(r"警长选举|警徽|竞选|警选")
+_ROUND = rf"(?:{_BADGE.pattern}|放逐(?:首轮|加赛)?|加赛|首轮|PK)"
+_DATE = r"(?:昨天|今天|第[0-9一二三四五六七八九十]{1,3}天)"
+_SEAT = r"[0-9一二三四五六七八九十]+号"
+_TARGET = rf"(?:投|选|支持|给|送走)(?:的|了|给了?|的是)?(?:谁|几号|哪一?位|{_SEAT}(?:还是{_SEAT})?)"
+# A personal target request has a named recipient and a bounded ballot predicate.
+# Reports, hypotheticals and future plans must not inherit a matching past vote.
+_TARGET_REQUEST = re.compile(
+    rf"(?:{_SEAT}[, :]?)?{_DATE}?(?:平票后)?(?:(?:那张)?{_ROUND}[时票]?)?你"
+    r"(?:说你?(?:昨晚|昨天|今天|之前)?(?:想|考虑|权衡|决定)(?:过|好|清楚)?了?,那)?"
+    rf"(?:的|在)?{_DATE}?"
+    rf"(?:是不是|是否)?(?:在|把)?(?:{_ROUND}(?:时|票)?(?:和{_ROUND})?)?(?:分别|各|都|究竟|是不是|还是|坚持|明明|是){{0,2}}"
+    rf"(?:{_TARGET}了?(?:,{_ROUND}(?:环节)?又?想?{_TARGET}|,(?:怎么|为何|为什么)(?:还)?说没投[他她])?"
+    rf"|给{_SEAT}投过{_ROUND}票)",
+    re.I,
+)
+
+
+def _requested_votes(question: str, votes: list[dict], actor: str, day: int) -> list[str]:
+    """Select the requested rounds independently of any answer. Ambiguity never supplies a target."""
+    days = ballot_days(question, day)
+    badge = bool(_BADGE.search(question))
+    runoff = bool(re.search("加赛|PK", question, re.I))
+    exile = "放逐" in question or "首轮" in question or runoff
+    if len(days) > 1:
+        return []
+    groups = []
+    if badge:
+        groups.append({"DAY_BADGE_ELECTION"})
+    if exile:
+        groups.append({"DAY_VOTE"})
+    if not groups:
+        groups.append({"DAY_BADGE_ELECTION", "DAY_VOTE"})
+    if len(groups) == 2 and not (len(re.findall(_TARGET, question)) == 2 or re.search(r"分别|各|都", question)):
+        return []
+    refs = []
+    for phases in groups:
+        matches = [
+            v
+            for v in votes
+            if v.get("phase") in phases
+            and 0 < (v.get("day") or 0) <= day
+            and (not days or v["day"] in days)
+            and (
+                v["phase"] != "DAY_VOTE"
+                or not (runoff or "首轮" in question)
+                or bool((v.get("payload") or {}).get("is_pk_vote")) == runoff
+            )
+        ]
+        # Resolve the round before inspecting the actor. An absent ballot in a
+        # different round neither proves abstention nor disambiguates a question.
+        if len({(v["day"], v["phase"], bool((v.get("payload") or {}).get("is_pk_vote"))) for v in matches}) != 1:
+            return []
+        matches = [v for v in matches if (v.get("payload") or {}).get("voter_id") == actor]
+        if len(matches) != 1 or not matches[0].get("id") or sum(v.get("id") == matches[0]["id"] for v in votes) != 1:
+            return []
+        refs.append(matches[0])
+    if len({v["day"] for v in refs}) > 1:
+        return []
+    return [v["id"] for v in refs]
+
+
+def _verified_votes(observation: dict, actor: str, players: list[dict], text: str, incoming: dict) -> list[str] | None:
+    """None means a direct request for targets was not fully answered. Topic overlap cannot replace a ballot."""
     seq = incoming.get("seq") or 0
     votes = [
         e
@@ -66,15 +130,26 @@ def _verified_votes(observation: dict, actor: str, players: list[dict], text: st
         if e.get("type") == "VOTE_CAST" and e.get("visibility") == "public" and 0 < (e.get("seq") or 0) < seq
     ]
     aliases = player_aliases(players)
-    supported, conflicts, unverified = ballot_evidence(text, actor, aliases, votes, incoming["day"])
-    if not supported or conflicts or unverified:
-        return []
-    # 问句只用于确认争论的票是哪张。两边分别查证，要求匹配同一个投票事件。
     question = normalize("NFKC", incoming["payload"]["speech"])
     question = re.sub(r",你(?:有|能|怎么想|怎么看)[^,。]*[吗?]+$", "", question).rstrip("?吗")
+    personal = "你" in question and {p["id"] for p in players if p.get("id") and _direct_target(question, p)} == {actor}
+    asks_target = (
+        personal
+        and bool(re.search(r"投|票|放逐|警徽|警选|选举|竞选|加赛|首轮|PK", question, re.I))
+        and bool(_TARGET_REQUEST.fullmatch(question))
+    )
+    supported, conflicts, unverified = ballot_evidence(text, actor, aliases, votes, incoming["day"])
+    if asks_target:
+        refs = _requested_votes(question, votes, actor, incoming["day"])
+        if not refs or conflicts or unverified:
+            return None
+        explicit, _, _ = ballot_evidence(text, actor, aliases, votes, incoming["day"], targets_only=True)
+        return refs if set(refs).issubset(explicit) else None
+    if not supported or conflicts or unverified:
+        return []
     # 只有明确向本人发问才解析第二人称。只在问句里还原投票前提，
     # 保留日期、轮次、条件词和转述标记，不能据此推断提问者实际投过这张票。
-    if "你" in question and {p["id"] for p in players if p.get("id") and _direct_target(question, p)} == {actor}:
+    if personal:
         aliases["你"] = actor
         question = re.sub(r"(你(?:昨天|今天|上轮)?)(?:为什么|为何|怎么)(?=(?:没有|没)?投)", r"\1", question)
         question = re.sub(r"((?:没|没有)投)(?!给|了|向|票)", r"\1给", question)
@@ -148,10 +223,12 @@ def score_public_dialogue(decision: dict[str, Any], *, legacy: bool = False) -> 
             kind = _reply_kind(prior_text, text)
             verified = _verified_votes(observation, actor, players, text, incoming)
             answer = bool(
-                (answer and prior_terms & reply_terms or verified or kind)
+                verified is not None
+                and (answer and prior_terms & reply_terms or verified or kind)
                 and text.strip() != prior_text.strip()
                 and not text.rstrip().endswith(("？", "?"))
             )
+            verified = verified or []
             update = update and answer
         # Explicitly addressing the question and reusing its topic are separate
         # observable signals. A position update is recorded without requiring

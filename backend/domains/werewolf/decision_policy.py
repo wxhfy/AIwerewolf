@@ -114,8 +114,8 @@ def _confirmed_seer_results(request: DecisionRequest) -> dict[str, bool]:
         payload = dict(event.get("payload") or {})
         if event.get("type") == "PRIVATE_INFO" and payload.get("kind") == "seer_result":
             target_id = str(payload.get("target_id") or "")
-            if target_id:
-                results[target_id] = bool(payload.get("is_wolf"))
+            if target_id and event.get("visibility") == "private" and type(payload.get("is_wolf")) is bool:
+                results[target_id] = payload["is_wolf"]
     memory = (request.information_state.private_memory or ({},))[0]
     for fact in memory.get("confirmed_private_facts") or []:
         tags = {str(tag) for tag in fact.get("tags") or []}
@@ -125,7 +125,10 @@ def _confirmed_seer_results(request: DecisionRequest) -> dict[str, bool]:
         if not actor_ids:
             continue
         summary = str(fact.get("summary") or "").lower()
-        results[actor_ids[-1]] = "not wolf" not in summary and "好人" not in summary and "非狼" not in summary
+        if summary.endswith((" is not wolf", "好人", "非狼")):
+            results.setdefault(actor_ids[-1], False)
+        elif summary.endswith((" is wolf", "是狼人")):
+            results.setdefault(actor_ids[-1], True)
     return results
 
 

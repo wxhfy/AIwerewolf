@@ -2,6 +2,9 @@ import { openDB } from "idb";
 import { TableError } from "../components/table/errors";
 
 export const browserOnly = true;
+export async function modelOpponentAvailable() {
+  return false;
+}
 // Opening IndexedDB can throw synchronously. Keep the lobby and replay independent of storage.
 let connection;
 async function database() {

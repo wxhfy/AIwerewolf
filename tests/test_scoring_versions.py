@@ -14,7 +14,7 @@ from backend.interfaces.http.reviews import game_review_status
 from tests.test_b_full_acceptance import _full_game_state
 
 
-@pytest.mark.parametrize("version", ["v3-exile-opportunity", None])
+@pytest.mark.parametrize("version", ["v3-exile-opportunity", "v4-guard-survival", None])
 def test_stored_score_version_survives_reconstruction_and_display(monkeypatch, version):
     doc = generate_published_review_document(_full_game_state())
     if version:
@@ -27,13 +27,13 @@ def test_stored_score_version_survives_reconstruction_and_display(monkeypatch, v
     assert game_review_status(doc.game_id)["scoreVersion"] == version
     for body in (MarkdownReportRenderer().render(report), HTMLReviewRenderer().render(doc)):
         assert (version or "未标注") in body
-        assert "v4-guard-survival" not in body
+        assert "v5-action-evidence" not in body
 
 
 def test_legacy_metrics_are_never_stamped_with_current_version():
     state = _full_game_state()
     metrics = MetricsCalculator().compute(state)
-    assert metrics.metadata.pop("score_version") == "v4-guard-survival"
+    assert metrics.metadata.pop("score_version") == "v5-action-evidence"
     assert not ReviewReportBuilder().build(state, metrics).calibration_info.get("score_version")
 
 
@@ -48,7 +48,7 @@ def test_all_leaderboards_keep_scoring_versions_separate():
     for board in LeaderboardAggregator().aggregate_all([metrics, legacy]).values():
         assert board.source_games == 2
         old = [r for r in board.entries if r.metadata.get("score_version") == "v3-exile-opportunity"]
-        new = [r for r in board.entries if r.metadata.get("score_version") == "v4-guard-survival"]
+        new = [r for r in board.entries if r.metadata.get("score_version") == "v5-action-evidence"]
         assert old and new and len(old) + len(new) == len(board.entries)
         assert all(r.avg_adjusted_final_score == 0 for r in old)
         assert any(r.avg_adjusted_final_score > 0 for r in new)

@@ -96,6 +96,7 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
       </Shell>
     );
   const { players, events, human, winner, revision } = table;
+  const opponent = quick?.table?.model_opponent;
   const event = current || {
     day: 1,
     phase: "SETUP",
@@ -128,7 +129,14 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
     event.kind === "day"
       ? visible.filter((e) => e.kind === "death" && e.day === event.day).map((e) => e.target + " 号")
       : [];
-  const reply = visible.findLast((e) => e.day === event.day && e.pledge);
+  const [reply, ...followups] = visible.filter((line, index) => {
+    if (line.day !== event.day) return false;
+    if (line.pledge || line.retort) return true;
+    // An addressed model reply continues the exchange without implying a vote.
+    const question = visible[index - 1];
+    return opponent && line.actor === opponent.seat && line.kind === "speech" && !line.private &&
+      line.phase === "DAY_SPEECH" && question?.actor === human && question.addressed === line.actor;
+  });
   const ballot = rounds.at(-1)?.proof;
   const proof =
     ballot && ballot.vote.seq === event.seq
@@ -175,6 +183,16 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
         <Scene turn={current} result={result} key={current.seq} speed={speed} />
       )}
       <main className={"wrap playLayout " + (night ? "byNight" : "byDay")}>
+        {opponent && (
+          <div className="modelStatus mixedStatus" role="status">
+            <span>{opponent.seat} 号模型席</span>
+            <span>
+              {busy && !quick?.pending && !play.offline
+                ? "等待牌桌回应…"
+                : `模型决策 ${opponent.decisions} 次 · 本地接管 ${opponent.fallbacks} 次`}
+            </span>
+          </div>
+        )}
         {room && !winner && (
           <div className="modelStatus">
             <span role="status">
@@ -384,7 +402,7 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
                   )}
                   reply={reply}
                   players={players}
-                  followups={visible.filter((e) => e.day === event.day && e.retort)}
+                  followups={followups}
                   hearingLines={
                     prompt.kind === "HEARING"
                       ? visible.filter((e) => !e.private && e.kind === "speech" && e.day === event.day)

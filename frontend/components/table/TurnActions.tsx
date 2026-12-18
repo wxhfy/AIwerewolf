@@ -43,9 +43,11 @@ export function TurnActions({
   const promise = updated ?? reply?.pledge;
   const statement =
     reply &&
-    (updated && updated !== reply.pledge
+    (!promise
+      ? `${reply.actor} 号已回应`
+      : reply.pledge && updated && updated !== reply.pledge
       ? `${reply.actor} 号先报 ${reply.pledge} 号，后改口投 ${updated} 号`
-      : `${reply.actor} 号报票 ${reply.pledge} 号`);
+      : `${reply.actor} 号报票 ${promise} 号`);
   if (kind === "HEARING") {
     const question = hearingLines?.findLast((event) => event.hearing === "question");
     const challenger = question?.actor && players[question.actor - 1];
@@ -122,7 +124,7 @@ export function TurnActions({
               )}
               {seat && suggested("质疑", `我怀疑${seat}号。你敢把这票的理由讲明白吗？`)}
               {seat && suggested("力保", `我保${seat}号。明天要是看错了，我来解释。`)}
-              {answer && promise !== 1 && suggested("跟票", `我跟${answer.actor}号，今天投${promise}号。`)}
+              {answer && promise && promise !== 1 && suggested("跟票", `我跟${answer.actor}号，今天投${promise}号。`)}
               {seat && wolf(role) && suggested("假跳预言家", `我跳预言家，查杀${seat}号。`)}
               {role === "Witch" &&
                 nightAction?.text === "使用解药救下" &&

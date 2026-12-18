@@ -3,7 +3,7 @@ from __future__ import annotations
 from backend.llm import create_client
 
 
-def test_siliconflow_factory_uses_free_glm_defaults(monkeypatch) -> None:
+def test_siliconflow_factory_matches_the_qwen_table_preset(monkeypatch) -> None:
     monkeypatch.setenv("SILICONFLOW_API_KEY", "test-key")
     monkeypatch.delenv("SILICONFLOW_MODEL", raising=False)
     monkeypatch.delenv("SILICONFLOW_BASE_URL", raising=False)
@@ -11,7 +11,7 @@ def test_siliconflow_factory_uses_free_glm_defaults(monkeypatch) -> None:
     client = create_client(provider="siliconflow", timeout=1, max_retries=0)
 
     assert client.provider == "siliconflow"
-    assert client.model == "THUDM/GLM-4-9B-0414"
+    assert client.model == "Qwen/Qwen2.5-7B-Instruct"
     assert client.base_url == "https://api.siliconflow.cn/v1"
     assert client.max_retries == 0
     client.close()
@@ -92,3 +92,12 @@ def test_exercise_speeches_vary_by_seat_and_day_without_disclosing_private_input
     assert speech == utterance(1, 1)
     assert len({speech, utterance(2, 1), utterance(1, 2)}) == 3
     assert all(word not in speech for word in ("private-id", "不能公开", "Werewolf", "player"))
+
+
+def test_siliconflow_factory_honors_explicit_and_environment_aliases(monkeypatch):
+    monkeypatch.setenv("SILICONFLOW_API_KEY", "fixture")
+    monkeypatch.setenv("SILICONFLOW_MODEL", "THUDM/GLM-4-9B-0414")
+    for supplied, expected in [(None, "THUDM/GLM-4-9B-0414"), ("custom", "custom")]:
+        client = create_client(provider="siliconflow", model=supplied)
+        assert client.model == expected
+        client.close()

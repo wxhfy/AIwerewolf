@@ -1096,7 +1096,9 @@ def build_character_roster(
     in the UI and the prompt persona aligned.
     """
 
-    rng = random.Random(seed)
+    # The role deck also shuffles with seed. Sharing its stream would bind
+    # every role to a fixed mind whenever both decks have the same size.
+    rng = random.Random(f"werewolf.mind:{seed}")
     mind_indices = list(range(len(MIND_POOL)))
     rng.shuffle(mind_indices)
 
@@ -1107,6 +1109,10 @@ def build_character_roster(
         else:
             persona_data = PERSONA_BY_NAME.get(player.name) or PERSONA_POOL[index % len(PERSONA_POOL)]
         mind_data = MIND_POOL[mind_indices[index % len(mind_indices)]]
+        # A prepared match owns the original mind, including before this shuffle changed.
+        saved = getattr(player, "persona", None) or {}
+        if mind_data.keys() <= saved.keys():
+            mind_data = saved
         persona = _hydrate_persona(persona_data)
         # Keep the player's pre-assigned name as the in-game display name; the
         # persona dict may carry a different display name when sampled from DB.

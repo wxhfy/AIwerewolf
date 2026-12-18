@@ -8,27 +8,31 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
+
+@pytest.fixture(scope="module")
+def generated(tmp_path_factory):
+    """Build the artifacts under test from this checkout. Never read stale local reports."""
+    from scripts import build_rubric_demo as demo
+
+    root = tmp_path_factory.mktemp("review")
+    (root / "docs").mkdir()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(demo, "ROOT", root)
+        assert demo.main() == 0
+    return root
 
 
 @pytest.fixture(scope="module")
-def report_text():
-    path = ROOT / "docs" / "track_b_rubric_demo_report.md"
-    if not path.exists():
-        pytest.skip("Demo report not yet generated. Run scripts/build_rubric_demo.py first.")
-    return path.read_text(encoding="utf-8")
+def report_text(generated):
+    return (generated / "docs/track_b_rubric_demo_report.md").read_text(encoding="utf-8")
 
 
 @pytest.fixture(scope="module")
-def summary_json():
-    path = ROOT / "data" / "health" / "track_b_rubric_demo_summary.json"
-    if not path.exists():
-        pytest.skip("Demo summary not yet generated. Run scripts/build_rubric_demo.py first.")
-    return json.loads(path.read_text(encoding="utf-8"))
+def summary_json(generated):
+    return json.loads((generated / "data/health/track_b_rubric_demo_summary.json").read_text(encoding="utf-8"))
 
 
 # ---- Existence and structure ----
@@ -86,12 +90,12 @@ def test_cd_references_cf_only_existing(report_text):
     """Every CD's counterfactual_ids should reference CF IDs that exist in the report."""
     # Extract all CF IDs actually displayed
     cf_ids_displayed = set(re.findall(r"^#### (CF-\d{3}):", report_text, re.MULTILINE))
-    # Also add synthetic CF IDs
-    cf_ids_displayed |= set(re.findall(r"^#### (CF-\d{3}):", report_text, re.MULTILINE))
 
     # Extract CD→CF references from Critical Decision Review section
     cd_section = (
-        report_text.split("## 4. Critical Decision Review")[1].split("---")[0] if "## 4." in report_text else ""
+        report_text.split("## 4. Critical Decision Review")[1].split("## 5. Counterfactual Review")[0]
+        if "## 4." in report_text
+        else ""
     )
     # Find all CF references in CD tables: | **Counterfactuals** | CF-001, CF-002 |
     cf_refs_in_cds = set()

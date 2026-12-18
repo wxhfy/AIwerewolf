@@ -8,6 +8,16 @@ export async function waitForTable() {
 }
 const api = "/api/v1/tables";
 
+export async function modelOpponentAvailable(): Promise<boolean> {
+  try {
+    const res = await fetch(api + "/capabilities", { cache: "no-store", signal: AbortSignal.timeout(4000) });
+    return res.ok && (await res.json()).model_opponent === true;
+  } catch {
+    // Older and offline servers must not block the ordinary table.
+    return false;
+  }
+}
+
 export async function post(path: string, payload: object) {
   const res = await fetch(api + path, {
     method: "POST",

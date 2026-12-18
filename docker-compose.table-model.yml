@@ -1,0 +1,7 @@
+# Explicit opt-in for a self-hosted API. The standard backend receives no model credential.
+services:
+  backend:
+    environment:
+      AIWEREWOLF_TABLE_MODEL_PROVIDER: siliconflow
+      AIWEREWOLF_TABLE_MODEL: Qwen/Qwen2.5-7B-Instruct
+      SILICONFLOW_API_KEY: ${SILICONFLOW_API_KEY:?Set a server-side SiliconFlow credential}

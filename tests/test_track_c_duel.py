@@ -62,6 +62,11 @@ def test_only_confirmed_private_checks_can_drive_seer_vote():
     req.information_state.visible_history = (
         {"type": "PRIVATE_INFO", "payload": {"kind": "seer_result", "target_id": "p2", "is_wolf": True}},
     )
+    assert pick(req).option_id == "o1"
+    check = req.information_state.visible_history[0]
+    req.information_state.visible_history = (dict(check, visibility="public"),)
+    assert pick(req).option_id == "o1"
+    req.information_state.visible_history = (dict(check, visibility="private"),)
     assert pick(req).option_id == "o2"
     req.domain_metadata["role"] = "Villager"
     assert pick(req).option_id == "o1"

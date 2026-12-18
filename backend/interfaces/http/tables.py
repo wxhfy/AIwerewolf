@@ -22,6 +22,7 @@ class Setup(BaseModel):
     mode: Literal["watch", "play"]
     count: Literal[8, 9, 10, 12] = 9
     role: str | None = None
+    model_opponent: bool = Field(default=False, strict=True)
 
 
 class Move(BaseModel):
@@ -45,6 +46,12 @@ def _owner(request: Request, actor: CurrentActor, response: Response | None = No
             max_age=86400 * 30,
         )
     return hashlib.sha256(f"{actor.actor_id}:{key or ''}".encode()).hexdigest()
+
+
+@router.get("/capabilities")
+def capabilities(actor: CurrentActor, response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"model_opponent": table_service.model_enabled()}
 
 
 @router.post("", status_code=201)

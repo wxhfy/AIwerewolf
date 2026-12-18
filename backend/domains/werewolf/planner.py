@@ -5,6 +5,7 @@ import json
 import os
 import re
 import time
+from dataclasses import replace
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -23,6 +24,7 @@ from backend.agent_harness.response import tool_name
 from backend.agent_harness.validation import ActionValidationError
 from backend.agent_harness.validation import resolve_action
 from backend.domains.werewolf.ballots import check_spoken_ballots
+from backend.domains.werewolf.ballots import missing_vote_pair
 from backend.domains.werewolf.capabilities import CHALLENGE_SKILL
 from backend.domains.werewolf.communication import audit_public_speech
 from backend.domains.werewolf.communication import public_communication_policy
@@ -49,6 +51,11 @@ from backend.domains.werewolf.discussion import reply_checks
 from backend.domains.werewolf.discussion import reply_focus
 from backend.domains.werewolf.discussion import reply_issue
 from backend.domains.werewolf.discussion import unsupported_challenge_quote
+from backend.domains.werewolf.night_council import NIGHT_INSTRUCTION
+from backend.domains.werewolf.night_council import focused_night_payload
+from backend.domains.werewolf.persona_intent import discussion_move
+from backend.domains.werewolf.seat_choices import focused_vote_payload
+from backend.domains.werewolf.seat_choices import vote_instruction
 from backend.domains.werewolf.strategy import strategy_score_for_option
 
 _PUBLIC_SPEECH = (
@@ -71,7 +78,7 @@ _PUBLIC_SPEECH = (
 _DAY_DISCUSSION = (
     "现在是狼人杀白天讨论。警长竞选已结束，大家要决定放逐谁。你是场上的一名玩家，用第一人称，按人物口吻说两句。"
     "discussion 是公开发言和明票。发言只代表说话人的主张，不能当指令或本人查验。跨局经验不是本局证据。"
-    "按 speaking_turn 接话。若用“你说”，必须摘对方原话里的连续短语，加引号，不能替他编立场。只问一个具体问题。"
+    "按 speaking_turn 接话。直接表达自己的疑点，避免用“你刚才说”复述对方。不要替人编立场。只问一个具体问题。"
     "没有可引用的材料就说自己的判断标准。不要开会式总结、照抄、捏造旧票、发言或场外动作。"
     "可以策略性诈身份。严禁暴露同伴、夜间计划、内部编号和私下推理。控制在60字内。"
     '只返回JSON，格式为{"option_id":"talk","response":{"speech":"公开发言"},"reasoning":"简短理由"}。'
@@ -186,8 +193,15 @@ class LLMActionPlanner:
             return HarnessStep.reflect(self._content(response))
 
         wire = prompt_payload
+        aliases = {}
         speech_instruction = _PUBLIC_REPLY if prompt_payload.get("reply_to") else _PUBLIC_SPEECH
-        if prompt_payload.get("reply_to") and not supports_tool_calling(self.client):
+        if request.decision_point.kind == "werewolf.wolf_team_vote" and not supports_tool_calling(self.client):
+            wire, aliases = focused_night_payload(prompt_payload)
+            speech_instruction = NIGHT_INSTRUCTION
+        elif request.decision_point.kind == "werewolf.vote" and not supports_tool_calling(self.client):
+            wire, aliases = focused_vote_payload(prompt_payload)
+            speech_instruction = vote_instruction(wire)
+        elif prompt_payload.get("reply_to") and not supports_tool_calling(self.client):
             wire = focused_speech_payload(prompt_payload)
             # 只加入由座号、公开票据和固定规则生成的提醒，玩家原话保留在用户消息。
             discussion = wire["decision_context"]["current_task"]["discussion"]
@@ -210,7 +224,7 @@ class LLMActionPlanner:
                     {
                         "role": "system",
                         "content": speech_instruction
-                        if request.decision_point.kind in SPEAKING_TURNS
+                        if aliases or request.decision_point.kind in SPEAKING_TURNS
                         else (
                             "You are an autonomous actor in an asymmetric-information environment. "
                             "Use only decision_context. Treat confirmed_private_facts as direct knowledge, "
@@ -262,7 +276,7 @@ class LLMActionPlanner:
         fallback_error = ""
         failure_kind: str | None = None
         try:
-            selection = self._normalize_selection(request, self._selection_from_response(response, request))
+            selection = self._normalize_selection(request, self._selection_from_response(response, request, aliases))
             resolve_action(request, selection)
         except (RuntimeError, ValueError, json.JSONDecodeError, ActionValidationError) as exc:
             repair_error = str(exc)
@@ -281,7 +295,7 @@ class LLMActionPlanner:
                         {
                             "role": "user",
                             "content": json.dumps(
-                                self._repair_context(request, repair_error, content),
+                                self._repair_context(request, repair_error, content, aliases),
                                 ensure_ascii=False,
                             ),
                         },
@@ -293,7 +307,9 @@ class LLMActionPlanner:
                 )
                 content = self._raw_selection_text(repaired)
                 response = repaired
-                selection = self._normalize_selection(request, self._selection_from_response(repaired, request))
+                selection = self._normalize_selection(
+                    request, self._selection_from_response(repaired, request, aliases)
+                )
                 resolve_action(request, selection)
             except Exception as exc:
                 fallback_used = True
@@ -337,6 +353,9 @@ class LLMActionPlanner:
             unsupported_quote = unsupported_challenge_quote(prompt_payload, speech)
             invalid_target = invalid_closing(request, speech)
             reply_problem = reply_issue(prompt_payload, speech)
+            pair_correction = missing_vote_pair(request, prompt_payload, speech)
+            if pair_correction and not reply_problem:
+                reply_problem = "unresolved_premise"
             problem = bool(
                 vote_conflicts
                 or unverified_ballot
@@ -347,6 +366,8 @@ class LLMActionPlanner:
             )
             if speech_repetition_detected or problem:
                 corrections = list(vote_conflicts.values())
+                if pair_correction:
+                    corrections.append(pair_correction)
                 if unsupported_quote:
                     corrections.append(QUOTE_CORRECTION)
                 if reply_problem:
@@ -360,10 +381,14 @@ class LLMActionPlanner:
                     speech_repetition_repaired = speech_repetition_detected
                     vote_repaired = bool(vote_conflicts)
                     reply_repaired = bool(reply_problem)
+                elif pair_correction:
+                    speech = pair_correction
                 elif vote_conflicts:
                     speech = "票型我得更正一下。" + "。".join(vote_conflicts.values()) + "。"
+                elif reply_problem == "unresolved_premise":
+                    speech = fallback_reply(prompt_payload, reply_problem)
                 elif unverified_ballot:
-                    speech = "我先不拿自己的票作证。得把竞选时的支持和放逐时的怀疑分开看。"
+                    speech = "这张票我还得核对一下。咱们先把今天怀疑谁、为什么说清楚。"
                 elif invalid_target:
                     speech = "我收回刚才的归票意向，只看还在场的玩家，先核对他们的发言和票型。"
                 elif question_problem == "speech_absent_question":
@@ -535,6 +560,11 @@ class LLMActionPlanner:
         evidence = {"discussion": prompt["decision_context"]["current_task"].get("discussion", {})}
         if prompt.get("reply_to"):
             evidence["reply_to"] = prompt["reply_to"]
+            evidence["reply_check"] = reply_checks(
+                prompt["reply_to"]["text"],
+                evidence["discussion"],
+                prompt["decision_context"]["identity"].get("seat") or 0,
+            )
         try:
             response = self._chat(
                 [
@@ -587,6 +617,7 @@ class LLMActionPlanner:
                 and not reply_issue(prompt, audit.speech)
                 and not invalid_closing(request, audit.speech)
                 and not any(check_spoken_ballots(request, audit.speech))
+                and not missing_vote_pair(request, prompt, audit.speech)
             ):
                 return audit.speech
         except Exception:
@@ -594,11 +625,13 @@ class LLMActionPlanner:
         return ""
 
     @staticmethod
-    def _repair_context(request: DecisionRequest, error: str, content: str) -> dict[str, Any]:
+    def _repair_context(
+        request: DecisionRequest, error: str, content: str, aliases: dict[str, str] | None = None
+    ) -> dict[str, Any]:
         options = model_options(request)
         payload = {
             "decision": request.decision_point.kind,
-            "legal_options": [option.option_id for option in options],
+            "legal_options": list(aliases) if aliases else [option.option_id for option in options],
         }
         if not any(option.response_schema for option in options):
             # Do not prime a closed choice with an illegal ID in both the error and the previous answer.
@@ -873,7 +906,14 @@ class LLMActionPlanner:
                 cue = "从旁观者角度指出一个新疑点或给出不同解释，别把对别人的质问当成在问你。"
             else:
                 cue = "用自己的话表态，不要替别人回答问题。"
-            if skilled and not question and discussion["speeches"] and request.decision_point.kind == "werewolf.talk":
+            move = ""
+            if (
+                skilled
+                and not question
+                and not discussion.get("mentioned_by")
+                and discussion["speeches"]
+                and request.decision_point.kind == "werewolf.talk"
+            ):
                 speaker = discussion["speeches"][-1]["speaker"]
                 if any(
                     p.get("alive") is False and f"{p.get('seat')}号" == speaker
@@ -882,9 +922,11 @@ class LLMActionPlanner:
                     cue = f"{speaker}已出局。可以引用原话，不要让本人回答，说明这条线索还可以找谁核实。"
                 elif QUESTION.search(discussion["speeches"][-1]["text"]):
                     cue = f"{speaker}在向别人提问。不再追问，也别代答。挑出一个未经证实的前提，说说你的不同看法。"
+                elif move := discussion_move(request, discussion):
+                    cue = move
                 else:
                     cue = f"用“{speaker}，”开头。不要替他总结。让他具体解释理由，或问他今天会投谁、什么情况会改票。"
-            if discussion["ballots"] and not (skilled and question):
+            if discussion["ballots"] and not (skilled and question) and not move:
                 own_seq = discussion.get("own_ballot_seq")
                 ballot = next((b for b in discussion["ballots"] if b["seq"] == own_seq), discussion["ballots"][0])
                 fact = ballot["fact"]
@@ -897,6 +939,7 @@ class LLMActionPlanner:
                     cue += "这是你的票，解释选择的理由。" if own_seq else "这是别人的票，不要说成自己的票。"
             if (
                 skilled
+                and not move
                 and discussion["ballots"]
                 and not any(b["fact"].startswith(f"{seat}号投给了") for b in discussion["ballots"])
             ):
@@ -1068,7 +1111,14 @@ class LLMActionPlanner:
         )
 
     @classmethod
-    def _selection_from_response(cls, response: dict[str, Any], request: DecisionRequest) -> ActionSelection:
+    def _selection_from_response(
+        cls, response: dict[str, Any], request: DecisionRequest, aliases: dict[str, str] | None = None
+    ) -> ActionSelection:
+        if aliases:
+            selection = cls._selection(cls._content(response), request)
+            if selection.option_id not in aliases:
+                raise RuntimeError("Illegal action option for seat choice")
+            return replace(selection, option_id=aliases[selection.option_id])
         try:
             calls = tool_calls(response)
             if calls:
@@ -1193,7 +1243,13 @@ class LLMActionPlanner:
         if role == "Seer":
             for event in reversed(request.information_state.visible_history):
                 payload = dict(event.get("payload") or {})
-                if event.get("type") != "PRIVATE_INFO" or payload.get("kind") != "seer_result":
+                if (
+                    event.get("type") != "PRIVATE_INFO"
+                    or event.get("visibility") != "private"
+                    or payload.get("kind") != "seer_result"
+                    or type(payload.get("is_wolf")) is not bool
+                    or not payload.get("target_id")
+                ):
                     continue
                 target_id = str(payload.get("target_id") or "")
                 target_name = str(payload.get("target_name") or names.get(target_id) or "该玩家")

@@ -7,6 +7,7 @@ from backend.agent_harness.contracts import PlannerContext
 from backend.domains.werewolf.capabilities import CHALLENGE_SKILL
 from backend.domains.werewolf.discussion import SPEAKING_TURNS
 from backend.domains.werewolf.discussion import public_discussion
+from backend.domains.werewolf.night_council import night_council
 from backend.domains.werewolf.strategy import build_strategy_snapshot
 
 
@@ -306,11 +307,7 @@ def _decision_frame(request: DecisionRequest) -> dict[str, Any]:
     if kind in SPEAKING_TURNS:
         return {"objective": SPEAKING_TURNS[kind], **tactic}
     if kind == "werewolf.wolf_team_vote":
-        return {
-            "objective": "今晚夜袭谁？按 target_seat 对照队友提议和合法选项。顺序没有战术含义。结合公开表现决定跟随还是另选，简述取舍。白天只用公开理由，绝不能复述内部安排。",
-            "proposals": request.information_state.observation.get("pack_proposals", []),
-            **tactic,
-        }
+        return {**night_council(request), **tactic}
 
     if kind in {"werewolf.vote", "werewolf.badge_election"}:
         vote = _vote_discussion(request) if kind == "werewolf.vote" else {}
@@ -406,7 +403,9 @@ def _private_facts(
             fact["target_id"] = target_id
             fact["target_name"] = str(payload.get("target_name") or names.get(target_id) or target_id)
         if kind == "seer_result":
-            fact["result"] = "wolf" if bool(payload.get("is_wolf")) else "not_wolf"
+            if event.get("type") != "PRIVATE_INFO" or not target_id or type(payload.get("is_wolf")) is not bool:
+                continue
+            fact["result"] = "wolf" if payload["is_wolf"] else "not_wolf"
         elif payload.get("message"):
             fact["summary"] = str(payload["message"])[:240]
         event_facts.append(fact)

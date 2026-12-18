@@ -39,6 +39,10 @@ flowchart TB
 
 修改[狼队密议](components/table/PackCouncil.tsx)、[发言](components/table/Speech.tsx)或[记事](components/table/Journal.tsx)时，用已收到终局的对局回到首夜，确认没有提前展示未来票型。打字、音效、昼夜切换只更新呈现，不发送玩家动作。
 
+## 可选模型席
+
+只有自托管「入座」在 [能力查询](components/table/transport.ts) 明确返回 `model_opponent=true` 时才展示邀请项。用户勾选后，建桌请求带 `model_opponent: true`。快照中 `model_opponent` 为空或含 `seat`、`decisions`、`fallbacks`。浏览器只展示已确认计数，服务端选择模型并保存决定。Pages 使用本地实现，不发送能力请求。见[服务端配置](../DEPLOY.md#邀请一个模型玩家)与[浏览器契约测试](scripts/mixed-smoke.mjs)。
+
 ## 刷新、断线和切换访客
 
 - **服务版快速桌**通过 [HTTP](components/table/transport.ts) 发出带版本的操作。回执丢失时可按原版本重试，读取到更新的快照后才清除对应待确认操作和草稿。发送期间旧输入框可能仍在页面上，等待它可用再发下一条。
