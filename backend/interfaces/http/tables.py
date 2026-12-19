@@ -32,6 +32,12 @@ class Move(BaseModel):
     speech: str = Field(default="", max_length=140)
 
 
+class BranchEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    vote_seq: int = Field(gt=0)
+    target: int = Field(ge=1, le=12)
+
+
 def _owner(request: Request, actor: CurrentActor, response: Response | None = None) -> str:
     key = request.cookies.get("table_browser")
     if not key and response is not None:
@@ -77,3 +83,9 @@ def stream(table_id: str, request: Request, actor: CurrentActor):
         media_type="text/event-stream",
         headers={"Cache-Control": "private, no-store"},
     )
+
+
+@router.post("/{table_id}/branches")
+def branches(table_id: str, edit: BranchEdit, request: Request, response: Response, actor: CurrentActor):
+    response.headers["Cache-Control"] = "private, no-store"
+    return table_service.branches(table_id, _owner(request, actor), edit.vote_seq, edit.target)

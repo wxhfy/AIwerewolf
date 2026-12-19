@@ -108,6 +108,7 @@
   }
   complete("lanterns");
   window.arrival = {
+    styled() { complete("styles"); },
     mounted() {
       mounted = true;
       complete("lobby");
@@ -118,7 +119,7 @@
       leave.hidden = false;
       reward.hidden = best < 5 || !playing;
       if (ready) enter();
-      else if (interrupted || location.hash || (!playing && navigator.serviceWorker?.controller)) close();
+      else if (interrupted || location.hash || !playing) close();
     },
     update(state) {
       ready = state === "ready";
@@ -157,14 +158,6 @@
   };
   // Slow connections can still be receiving the app. Only onerror confirms failure.
   const deadline = setTimeout(() => { retry.hidden = false; }, 45000);
-  window.villageStyle = new Promise(resolve => {
-    const sheet = document.createElement("link");
-    sheet.rel = "stylesheet";
-    sheet.href = "./game.css";
-    sheet.onload = () => { complete("styles"); resolve(); };
-    sheet.onerror = window.arrival.failed;
-    document.head.appendChild(sheet);
-  });
   // Overlap engine startup with the app download. Keep only the newest status
   // until the store takes ownership, even if the script is delayed for minutes.
   try {

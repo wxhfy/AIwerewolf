@@ -1,12 +1,36 @@
 // A normal reload may have the HTTP cache. A first visit must also work without it.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
+
+const base = process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/";
+const dist = new URL("dist/", import.meta.url);
+async function verifyCache(page) {
+    const cached = await page.evaluate(async () => {
+        const name = (await caches.keys()).find(key => key.startsWith("moon-pages:"));
+        const cache = await caches.open(name);
+        return Promise.all((await cache.keys()).map(async request => {
+            const bytes = await (await cache.match(request)).arrayBuffer();
+            const digest = await crypto.subtle.digest("SHA-256", bytes);
+            return [request.url, btoa(String.fromCharCode(...new Uint8Array(digest)))];
+        }));
+    });
+    for (const [url, digest] of cached) {
+        const file = url.slice(base.length);
+        assert.notEqual(file, "art.pack", "拆包后不应再保存整包");
+        assert.equal(digest, createHash("sha256").update(readFileSync(new URL(file, dist))).digest("base64"), file);
+    }
+    return cached.map(([url]) => url).sort();
+}
 
 const browser = await chromium.launch();
 try {
     const context = await browser.newContext();
     const runtimeRequests = [];
+    const installRequests = [];
     context.on("request", request => {
+        if (request.serviceWorker()) installRequests.push(request.url());
         if (/pyodide|stdlib|rules\.zip|\.(?:bin|wasm)$/.test(request.url())) runtimeRequests.push(request.url());
     });
     // Disable the HTTP cache. Even on a first visit, offline playback must work.
@@ -31,9 +55,13 @@ try {
             if (progress) window.saved.push(progress);
         }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-offline-progress"] });
     });
-    await page.goto(process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/");
+    await page.goto(base);
     await page.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes");
     assert.deepEqual(runtimeRequests, [], "Pages must not load a Python runtime");
+    assert(installRequests.includes(base), "离线安装应复用首次导航地址");
+    assert(installRequests.length <= 14, "离线安装最多 14 个请求，实际 " + installRequests.length);
+    assert.equal(installRequests.filter(url => url.endsWith("/art.pack")).length, 1);
+    assert(!installRequests.some(url => /\/(portraits|cast)\//.test(url)), "头像应由资源包提供");
     await page.waitForFunction(() => {
         const [saved, total] = (document.documentElement.dataset.offlineProgress || "").split("/");
         return total && saved === total;
@@ -49,10 +77,7 @@ try {
         await Promise.all(nodes.map((node) => node.decode()));
         return nodes.map((node) => node.src);
     });
-    const assets = await page.evaluate(async () => {
-        const name = (await caches.keys()).find((key) => key.startsWith("moon-pages:"));
-        return (await (await caches.open(name)).keys()).map((request) => request.url);
-    });
+    const assets = await verifyCache(page);
     assert.equal(assets.some((url) => url.includes("/demo/") || url.endsWith(".mp4")), false);
     assert.equal(new Set(portraits).size, 7);
     assert.deepEqual(assets.filter((src) => src.includes("/moon/cast/")).sort(), portraits.sort());
@@ -65,10 +90,43 @@ try {
     console.log("PASS 无需 Python 运行时，关闭 HTTP 缓存后断网重开可用");
     await context.close();
 
+    // Corrupt one byte without changing the length. A size-only check must not suffice.
+    const stale = await browser.newContext();
+    const corrupt = readFileSync(new URL("art.pack", dist));
+    corrupt[0] ^= 1;
+    const transfers = [];
+    stale.on("request", request => { if (request.serviceWorker()) transfers.push(request.url()); });
+    await stale.route("**/art.pack", route => route.fulfill({ body: corrupt }));
+    const repaired = await stale.newPage();
+    await repaired.goto(base);
+    await repaired.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes");
+    assert(transfers.includes(base + "art.pack") && transfers.includes(base + "moon/portraits/1.webp"));
+    assert.deepEqual(await verifyCache(repaired), assets);
+    await stale.close();
+
+    const upgrade = await browser.newContext();
+    const upgraded = await upgrade.newPage();
+    await upgraded.goto(base + "licenses.txt");
+    await upgraded.evaluate(async base => {
+        const prior = await caches.open("moon-pages:" + base + ":old");
+        await prior.add(base + "moon/portraits/1.webp");
+        await prior.put(base + "moon/portraits/2.webp", new Response("outdated"));
+    }, base);
+    const updates = [];
+    upgrade.on("request", request => { if (request.serviceWorker()) updates.push(request.url()); });
+    await upgraded.goto(base);
+    await upgraded.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes");
+    assert(!updates.includes(base + "art.pack") && !updates.includes(base + "moon/portraits/1.webp"));
+    assert(updates.includes(base + "moon/portraits/2.webp"));
+    assert.deepEqual(await verifyCache(upgraded), assets);
+    await upgrade.close();
+    console.log("PASS 整包同长度损坏后逐项补齐，升级只复用已校验的旧文件，每项与构建产物一致");
+
     const partial = await browser.newContext();
-    await partial.route("**/moon/cast/*.webp", (route) => route.abort());
+    await partial.route("**/art.pack", route => route.abort());
+    await partial.route("**/moon/cast/*.webp", route => route.abort());
     const interrupted = await partial.newPage();
-    await interrupted.goto(process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/");
+    await interrupted.goto(base);
     await interrupted.waitForFunction(() => document.documentElement.dataset.offlineReady === "no", null, {
         timeout: 15000,
     });
@@ -83,7 +141,7 @@ try {
 
     const retry = await browser.newPage();
     await retry.route("**/worker.js", route => route.abort(), { times: 1 });
-    await retry.goto(process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/");
+    await retry.goto(base);
     await retry.waitForFunction(() => document.documentElement.dataset.engine === "failed", null, { timeout: 15000 });
     await retry.getByRole("button", { name: "旁观", exact: true }).click();
     await retry.locator(".seat").first().waitFor();

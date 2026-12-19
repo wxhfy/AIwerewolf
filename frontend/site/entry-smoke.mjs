@@ -1,4 +1,4 @@
-// Slow CSS/JS must not leave a flash of bare text, or a dead screen after a network failure.
+// Slow JS must not leave a flash of bare text, or a dead screen after a network failure.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 
@@ -9,7 +9,7 @@ try {
     page.setDefaultTimeout(6000);
     let resume;
     const gate = new Promise((resolve) => { resume = resolve; });
-    await page.route(/\/game\.(css|js)$/, async route => {
+    await page.route("**/game.js", async route => {
         await gate;
         await route.continue();
     });
@@ -63,10 +63,10 @@ try {
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "入座", exact: true }).click();
     await page.close();
-    for (const file of ["game.js", "game.css"]) {
+    {
         const retry = await browser.newPage();
-        await retry.route("**/" + file, route => route.abort(), { times: 1 });
-        // A stalled title must not block recovery after the stylesheet or script fails.
+        await retry.route("**/game.js", route => route.abort(), { times: 1 });
+        // A stalled title must not block recovery after the script fails.
         let releaseTitle;
         const artwork = new Promise(resolve => { releaseTitle = resolve; });
         await retry.route("**/moon/title.webp", async route => {
@@ -152,7 +152,7 @@ try {
     await failed.locator(".seat").first().waitFor();
     await failed.close();
     console.log("PASS 存储受限时仍可进村、小屏确认可见、灯阵指令和加载失败可恢复");
-    console.log("PASS 脚本与样式未到也能居中显示，断网失败后可重试");
+    console.log("PASS 脚本未到也能居中显示，断网失败后可重试");
 } finally {
     await browser.close();
 }

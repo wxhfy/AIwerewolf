@@ -3,14 +3,16 @@ import { Player, Turn } from "./model";
 import { ballotRounds, describe, phaseText, total } from "./narration";
 import { voteTrial } from "./ballotReplay";
 import { VoteTrial } from "./VoteTrial";
+import type { ReplaySource } from "./BranchReview";
 
 type BallotProps = {
+  source?: ReplaySource;
   rounds: ReturnType<typeof ballotRounds>;
   players: Player[];
   revisit?: (seq: number) => void;
 };
 
-function Ballots({ rounds, players, revisit, human, completed }: BallotProps & {
+function Ballots({ rounds, players, revisit, human, completed, source }: BallotProps & {
   human: number | null;
   completed?: Turn[];
 }) {
@@ -58,7 +60,7 @@ function Ballots({ rounds, players, revisit, human, completed }: BallotProps & {
                   </div>
                 </div>
               ))}
-            {trial && <VoteTrial trial={trial} human={human} />}
+            {trial && <VoteTrial trial={trial} human={human} source={source} players={players} />}
           </section>
         );
       })}
@@ -78,6 +80,7 @@ export type Mark = "疑狼" | "偏好人";
 export type Marks = Partial<Record<number, Mark>>;
 
 export const Journal = memo(function Journal({
+  source,
   marks,
   mark,
   rounds,
@@ -172,7 +175,7 @@ export const Journal = memo(function Journal({
         }}
       >
         {tab === "票型" ? (
-          <Ballots rounds={rounds} players={players} revisit={revisit} human={human} completed={finished ? visible : undefined} />
+          <Ballots source={source} rounds={rounds} players={players} revisit={revisit} human={human} completed={finished ? visible : undefined} />
         ) : !lines.length ? (
           <p className="hint">此人还没有留下记录。</p>
         ) : (

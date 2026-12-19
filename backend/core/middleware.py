@@ -164,7 +164,7 @@ class RedisRateLimitMiddleware(BaseHTTPMiddleware):
         if request.method not in ("GET", "HEAD"):
             policy = "write"
             if path in {"/api/games", "/api/v1/tables", "/api/rooms"} or path.endswith(
-                ("/start", "/games", "/prepare", "/retry", "/cycle", "/dream")
+                ("/start", "/games", "/prepare", "/retry", "/cycle", "/dream", "/branches")
             ):
                 policy = "start"
         limit = self.limits[policy]

@@ -45,12 +45,17 @@ class CloudCalls:
             requests=0, completed=0, unconfirmed=0, reported_retries=0, truncated=0, usage_records=0, tokens=0
         )
         self.errors = Counter()
+        self.completions = []
+
+    def record_completion(self, request_id, phase, kind, stage, truncated):
+        self.completions.append((request_id, phase, kind, stage, truncated))
 
     def __getattr__(self, name):
         return getattr(self.client, name)
 
     def complete(self, messages, **params):
         from backend.agent_harness.model import classify_model_error
+        from backend.agent_harness.response import response_truncated
 
         self.counts["requests"] += 1
         try:
@@ -65,9 +70,7 @@ class CloudCalls:
         retries = result.get("_retry_count")
         if type(retries) is int and retries > 0:
             self.counts["reported_retries"] += retries
-        choices = result.get("choices")
-        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-            self.counts["truncated"] += choices[0].get("finish_reason") == "length"
+        self.counts["truncated"] += response_truncated(result)
         usage = result.get("usage")
         tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
         if type(tokens) is int and tokens >= 0:
@@ -86,16 +89,92 @@ def observe_cloud(runtime, config, subjects):
     for player_id in subjects:
         planner = runtime.harnesses[player_id].planner
         planner.client = CloudCalls(planner.client)
+        planner.on_completion = planner.client.record_completion
         observers.append(planner.client)
     return observers
 
 
+def _resolution(row):
+    if not row:
+        return "unrecorded"
+    if row.fallback_used:
+        return "fallback"
+    if not row.is_valid:
+        return "invalid"
+    for flag in (
+        "policy_overridden",
+        "speech_rewritten",
+        "speech_repetition_repaired",
+        "repair_used",
+        "syntax_recovered",
+    ):
+        if row.metadata.get(flag):
+            return flag
+    return "accepted"
+
+
+def _stage_rows(stages):
+    return [
+        {"phase": phase, "kind": kind, "stage": stage, **counts}
+        for (phase, kind, stage), counts in sorted(stages.items())
+    ]
+
+
+def cloud_game_report(observers, rows):
+    """Join in memory only. Two witch actions can share one request, and one request can have several calls."""
+    calls = cloud_totals(c.report() for c in observers)
+    if not calls:
+        return None
+    decisions = {r.metadata.get("harness_request_id"): r for r in rows}
+    initial, affected = set(), set()
+    stages = defaultdict(Counter)
+    for observer in observers:
+        for request_id, phase, kind, stage, truncated in observer.completions:
+            key = phase, kind, stage
+            if stage == "initial":
+                initial.add(request_id)
+            stages[key]["completed"] += 1
+            stages[key]["truncated"] += truncated
+            if truncated and (key, request_id) not in affected:
+                affected.add((key, request_id))
+                stages[key][_resolution(decisions.get(request_id))] += 1
+    calls["decision_requests"] = len(decisions)
+    calls["missing_receipts"] = len(decisions.keys() - initial)
+    calls["unattributed_completed"] = calls["completed"] - sum(s["completed"] for s in stages.values())
+    calls["unmatched_receipts"] = len(initial - decisions.keys())
+    calls["affected_decisions"] = len({rid for _, rid in affected})
+    calls["by_stage"] = _stage_rows(stages)
+    return calls
+
+
+def cloud_unverified(calls, actions):
+    if not calls:
+        return False
+    if "missing_receipts" not in calls:
+        return bool(calls["unconfirmed"] or calls["completed"] < actions)
+    return any(
+        calls.get(key) for key in ("unconfirmed", "missing_receipts", "unmatched_receipts", "unattributed_completed")
+    )
+
+
 def cloud_totals(reports):
     counts, errors = Counter(), Counter()
+    stages = defaultdict(Counter)
+    detailed = False
     for report in reports:
         errors.update(report["errors"])
-        counts.update({k: v for k, v in report.items() if k != "errors"})
-    return {**counts, "errors": dict(errors)} if counts else None
+        counts.update({k: v for k, v in report.items() if k not in {"errors", "by_stage"}})
+        detailed |= "by_stage" in report
+        for row in report.get("by_stage", ()):
+            key = row["phase"], row["kind"], row["stage"]
+            stages[key].update({k: v for k, v in row.items() if k not in {"phase", "kind", "stage"}})
+    if not counts:
+        return None
+    result = {**counts, "errors": dict(errors)}
+    if detailed:
+        result["by_stage"] = _stage_rows(stages)
+        result["unattributed_completed"] = counts["completed"] - sum(s["completed"] for s in stages.values())
+    return result
 
 
 def model_config(args):
@@ -226,11 +305,11 @@ def _game(args, seed, camp):
     observers = observe_cloud(runtime, config, subjects)
     game.attach_decision_runtime(runtime)
     state = game.play()
-    calls = cloud_totals(c.report() for c in observers)
     metrics = MetricsCalculator().compute(state)
     finish = next((e for e in reversed(state.events) if e.type == EventType.GAME_END), None)
     rows = state.decision_records
     own = [r for r in rows if r.player_id in subjects]
+    calls = cloud_game_report(observers, own)
     observed = sum(model_decision(r.provider, r.metadata) and r.model_name == args.model for r in own)
     speeches = [e for e in state.events if e.type == EventType.CHAT_MESSAGE and e.visibility == "public"]
     risks = sum(
@@ -246,7 +325,7 @@ def _game(args, seed, camp):
         "fallback": any(r.fallback_used for r in rows),
         "leak_flag": risks > 0,
         "unverified": (not simulated and observed != len(own))
-        or bool(calls and (calls["unconfirmed"] or calls["completed"] < len(own)))
+        or cloud_unverified(calls, len(own))
         or any(
             r.metadata.get("strategy_version") != BASELINE
             or bool(r.metadata.get("simulated")) != (r.player_id not in subjects or simulated)

@@ -42,7 +42,6 @@ for (const loader of ["css", "js"]) {
     const { code } = await transform(read("arrival." + loader), { loader, minify: true });
     html = html.replace("/* arrival." + loader + " */", () => code);
 }
-writeFileSync("dist/index.html", html);
 const digest = file => "sha256-" + createHash("sha256").update(readFileSync("dist/" + file)).digest("base64");
 await build({
     entryPoints: ["worker.js"],
@@ -91,17 +90,34 @@ const reset = await postcss([tailwind({ content: [{ raw: "<body/>", extension: "
     "@tailwind base;",
     { from: undefined },
 );
-writeFileSync("dist/game.css", reset.css + "\n" + read("dist/game.css").replaceAll("/moon/", "./moon/") + "\n" + art);
+// After the playable lanterns so the HTML parser can show them as the rest streams in.
+// The deferred app sees its styles without a separate render-blocking request.
+const css = reset.css + "\n" + read("dist/game.css").replaceAll("/moon/", "./moon/") + "\n" + art;
+const styles = await transform(css, { loader: "css", minify: true });
+if (/<\/style/i.test(styles.code)) throw new Error("Unsafe inline stylesheet");
+writeFileSync("dist/index.html", html.replace("/* game.css */", () => styles.code));
+rmSync("dist/game.css");
 const files = readdirSync("dist", { recursive: true })
     .filter((f) => statSync("dist/" + f).isFile())
     .sort();
 const integrity = Object.fromEntries(files.map(file => [file, digest(file)]));
-const hash = createHash("sha256").update(JSON.stringify(integrity));
+// One transfer for cold offline installs only. The lobby already fetches its own
+// images and font. Keep all standalone URLs for direct play and incremental updates.
+const lobby = new Set(["ink.webp", "title.webp", "paper.webp", "menu.woff2", "paint.webp", "edge.webp"]);
+const packed = files.filter(file => file.startsWith("moon/") && /\.(webp|woff2)$/.test(file)
+    && !lobby.has(file.slice("moon/".length)));
+writeFileSync("dist/art.pack", Buffer.concat(packed.map(file => readFileSync("dist/" + file))));
+const pack = {
+    integrity: digest("art.pack"),
+    files: packed.map(file => [file, statSync("dist/" + file).size]),
+};
+const hash = createHash("sha256").update(JSON.stringify([integrity, pack]));
 const worker = read("sw.js");
 const version = hash.update(worker).digest("hex").slice(0, 16);
 writeFileSync(
     "dist/sw.js",
-    "const VERSION=" + JSON.stringify(version) + ", FILES=" + JSON.stringify(integrity) + ";\n" + worker,
+    "const VERSION=" + JSON.stringify(version) + ", FILES=" + JSON.stringify(integrity) + ";\n" +
+    "const PACK=" + JSON.stringify(pack) + ";\n" + worker,
 );
 console.log("Pages", version, files.length, "assets");
 
@@ -116,3 +132,15 @@ for (const film of ["moon-village", "council"]) {
 // Serve the standalone guide on demand, outside the game's offline manifest.
 mkdirSync("dist/architecture");
 cpSync("../../docs/architecture/system-architecture.html", "dist/architecture/index.html");
+
+// A self-contained ballot puzzle. Its assets are never downloaded by the lobby.
+const example = await build({
+    entryPoints: ["demo/branches.js"], bundle: true, write: false, minify: true, charset: "utf8",
+});
+let story = read("demo/branches.html");
+for (const name of ["paper.webp", "nightfall.webp", "portraits/4.webp"]) {
+    const data = readFileSync("dist/moon/" + name).toString("base64");
+    story = story.replaceAll('"' + name.split("/").pop() + '"', '"data:image/webp;base64,' + data + '"');
+}
+mkdirSync("dist/demo/branches");
+writeFileSync("dist/demo/branches/index.html", story.replace("/* branches.js */", () => example.outputFiles[0].text));

@@ -65,6 +65,16 @@ Track B 用已执行的事件解释本局表现。Track C 从符合条件的决�
 
 `metadata.counterfactual_audit` 区分有结果、没有合适机会、缺少模型来源、票据不全、部分完成和计算失败。`incomplete_vote_days` 记录无法重现原放逐结果的天数。`failed_methods` 只记计算类型，不返回异常原文。
 
+### 快速桌的双路线推演
+
+上面的 Track B 报告只把当轮可验证的结果算作精确重算。另有[快速桌推演](../../backend/application/matches/table_branches.py)，它用本地策略模拟后续，不把结果并入评测。前端在终局播放完成后开放入口。服务端 `POST /api/v1/tables/{table_id}/branches` 仅接收原投票的显示序号 `vote_seq` 和新目标座位 `target`。按当前用户和浏览器核对归属，只读已完成的服务端存档。找不到本人的牌局返回 404，未结束或已无法复现的牌局返回 409，非法改票返回 422。开启限流时消耗开局额度。
+
+1. [服务端](../../backend/application/matches/table_service.py)或 [Pages Worker](../../frontend/site/worker.js)分别用保存的种子、策略版本和选择重放两次。模型席只读已确认记录，缺失时拒绝重放。
+2. 同时投票先全部收齐。原投路线保持不动，改投路线验证当时的合法目标后替换指定的一票。核对直到该轮最后一票的完整可见记录，除这一个目标外应全部相同。
+3. 两路都由各席本地策略接管，按各自可见的信息继续至终局。返回 `control` 和 `changed`，每路只含胜方和从 1 重新编号的后续公开事件。界面单列实战胜方，比较两路最早不同的公开事件。推演没有写入路径，也没有新的模型请求。
+
+[分支测试](../../tests/test_table_branches.py)包含十人旁观桌种子 `1866542167`，第 107 条显示事件改投 8 号。两路都放逐 4 号，传徽和胜方却不同。这组结果依赖第六版本地策略。
+
 ## 评分层级
 
 ```mermaid
@@ -315,7 +325,22 @@ python -m scripts.experiments.vote_probe --cases 6 --siliconflow --model Qwen/Qw
 
 无工具的白天投票和狼队夜投在上下文裁剪后把候选映射成座号，保留查验、公开证据、个人倾向与跨局建议，省去重复的记忆摘要。服务端仅能把本次给出的选项映射回原动作，加赛不得投给候选以外的玩家。预言家投票时，模型在候选列表后还能看到本人的查验结果。只有来自角色视角、结构化真假值明确、目标仍在合法候选内的记录能生成这个提醒。它不指定必须投谁。其他玩家声称的查杀、旧的自然语言复盘和缺结果的记录均不能生成提醒。狼人看到放逐票和警徽支持票的区别。若已有确认队友且存在非队友选项，放逐提示只推荐非同伴目标，完整合法动作仍保留。实际改选单独标记，不能算模型自主判断。工具调用模式仍使用原始动作编号。
 
+[上下文裁剪器](../../backend/domains/werewolf/context_budget.py)按实际投影的 `claim_type` 和事件类型分配保留顺序。预算紧张时，优先留下查验声明、身份声明、撤回、矛盾、投票和出局事件，先删普通表态。别人的查验声明仍标为未经证实。普通讨论先按事件序号去掉已经引用的声明，再保留最近两条。定向回答和竞选继续使用各自限定的公开材料。
+
 实验报告中的 `cloud_calls` 单独计算请求次数。一次决策可能伴随修复请求。仅当服务返回的模型名与请求一致时计入 `completed`，无法核对则记为 `unconfirmed`。看 `errors` 排查超时和限流，用 `truncated` 区分生成达到长度限制的情况。`reported_retries` 只包含成功响应附带的重试数，`tokens` 只汇总 `usage_records` 覆盖的请求。缺少记录时不能据此估算账单。旧版结果或非云端运行可能没有这一组统计。
+
+Track B 配对和 Track C 跨局对战还会按 `phase`、`kind` 和调用用途汇总 `cloud_calls.by_stage`。先比较每行 `truncated / completed`，再看受影响的决策最终如何处理。只有回执明确写出 `finish_reason=length` 时才算一次截断。
+
+| 调用用途 | 能回答的问题 |
+| --- | --- |
+| `deliberation` | 女巫等角色的行动前思考是否触及长度上限？ |
+| `initial` | 首次选择动作或发言时是否截断？ |
+| `repair` | 选项或 JSON 校验失败后的纠错请求是否截断？ |
+| `speech_rewrite` | 针对复读、错引等问题的发言改写是否截断？ |
+
+同一决策在某行出现多次截断时，该行只计一次最终处理结果。按先后顺序归入 `unrecorded`、`fallback`、`invalid`、`policy_overridden`、`speech_rewritten`、`speech_repetition_repaired`、`repair_used`、`syntax_recovered` 或 `accepted`。例如首次输出截断后纠错成功，首行会记 `repair_used`，纠错行只增加一次完成。选项通过校验无法证明推理正确。
+
+跨行看 `affected_decisions` 和 `decision_requests`，两者都按决策请求去重。女巫一次决策触发两个动作仍算一次。缺少首次选择的回执会记入 `missing_receipts`，反向找不到动作则记入 `unmatched_receipts`。修复请求不能填补缺口。请求标识只用于内存关联，统计不写入原文或身份。旧报告无分项数据，混合汇总时缺少分项的完成次数会计入 `unattributed_completed`，无法据此还原过去哪个环节发生了截断。
 
 ### 固定对手的双模型比较
 
@@ -366,6 +391,8 @@ python -m scripts.experiments.track_c_learned /path/to/finished.sqlite \
 ```
 
 启动前按座次和身份核对牌组。与学习来源重复或不同评测种子发出相同牌组时，命令会在请求模型前退出。通过检查的牌组数记在 `sources.held_out_lineups`。同一模型使用两种策略，每个种子交换阵营，十组共二十局。基线不带建议。候选只在匹配角色和阶段时收到建议，不能代替模型改选。报告中的 `tips_requested` 记录请求附带条数，`tips_in_prompt` 记录通过上下文裁剪并随模型决策返回的条数，`baseline_tips` 应为零。看到建议不能证明采纳。胜率区间和配对符号检验以种子为单位。没有独立回归和采纳证据时保留基线，有兜底、非法动作、风险标记或模型来源缺失时拒绝候选。工具不写回线上策略。它与下文有显式改选的手写策略对战分开统计。
+
+单局与汇总的 `seer_votes` 进一步检查预言家是否投给本人已经验出的狼。只统计指定模型执行的放逐或加赛票，按基线 `baseline`、建议进入提示 `prompted`、被裁剪 `trimmed` 和未提供 `not_offered` 分组。逐票核对当时本人收到的私验、存活且可投的目标和执行事件。未发现可投查杀记 `no_target`，证据缺失记 `unverified`。有机会时，规则改票 `overridden` 和修复 `repaired` 单列，只有其余自主投票用于计算 `hit / (hit + miss)`。分母为零时不报告命中率。建议组命中不代表建议促成了这张票，也不会触发晋升。
 
 两种工具每局完成后原子写入校验文件，按原参数和原目录重跑可以续测。修改模型、代码、来源或预算后请新建目录。离线规则演练只验证流程。可运行 `python -m pytest -q tests/test_track_b_model_pair.py tests/test_learned_snapshot.py tests/test_track_c_learned.py` 检查版本隔离和恢复。
 

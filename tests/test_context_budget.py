@@ -71,3 +71,49 @@ def test_budget_does_not_mutate_original_payload() -> None:
 def test_budget_reports_impossible_mandatory_context() -> None:
     with pytest.raises(ContextBudgetExceeded):
         ContextTokenBudgetManager().fit(_payload(), input_token_budget=20)
+
+
+@pytest.mark.parametrize("field", ["public_claims", "public_timeline"])
+def test_budget_retains_projected_checks_and_deaths_before_ordinary_opinions(field):
+    from backend.domains.werewolf.context import _public_claims
+    from backend.domains.werewolf.context import _public_event
+
+    if field == "public_claims":
+        evidence, opinion = _public_claims(
+            {
+                "recent_claims": [
+                    {"kind": "check_claim", "event_seq": 4, "speaker_id": "p1", "evidence_text": "我查了二号。"},
+                    {"kind": "stance", "event_seq": 5, "speaker_id": "p2"},
+                ]
+            },
+            {},
+            2,
+        )
+        assert evidence["epistemic_status"] == "speaker_claim_not_actor_fact"
+    else:
+        evidence = _public_event(
+            {"type": "PLAYER_DIED", "seq": 4, "payload": {"player_id": "p1", "reason": "公开出局记录" * 10}}, {}
+        )
+        opinion = _public_event({"type": "CHAT_MESSAGE", "seq": 5, "payload": {"speech": "嗯"}}, {})
+    manager = ContextTokenBudgetManager()
+    payload = {"decision_context": {field: [evidence, opinion]}}
+    budget = manager.estimate(payload) + manager.MANIFEST_RESERVE_TOKENS - 1
+    assert manager.fit(payload, input_token_budget=budget)["decision_context"][field] == [evidence]
+
+
+@pytest.mark.parametrize("prior", [None, {"seq": 3}])
+def test_discussion_retains_only_recent_claims_outside_current_quotes(prior):
+    from backend.domains.werewolf.context import _public_claims
+    from backend.domains.werewolf.context import focus_discussion_context
+
+    claims = _public_claims({"recent_claims": [{"event_seq": seq, "kind": "stance"} for seq in range(1, 6)]}, {}, 5)
+    context = {
+        "current_task": {"discussion": {"speeches": [{"seq": 5}], "prior_reply": prior}},
+        "public_timeline": [],
+        "public_claims": claims,
+        "inferences": [],
+        "agent_state": {"social_reads": []},
+        "situation": {"decision_kind": "werewolf.talk"},
+    }
+    focus_discussion_context(context, {})
+    assert [c["seq"] for c in context["public_claims"]] == ([2, 4] if prior else [3, 4])

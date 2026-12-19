@@ -24,7 +24,7 @@ try {
         守卫: [8, 10, 12], 白痴: [12], 狼人: [8, 9, 10, 12], 白狼王: [10, 12],
     };
     await page.goto(url);
-    await page.getByRole("button", { name: "先逛大厅" }).click();
+    await button("入座").waitFor();
     await button("角色图鉴").click();
     await book.waitFor();
     assert.equal(await book.getByRole("radio").count(), 8);

@@ -207,8 +207,11 @@ def test_cloud_receipts_separate_retries_repairs_and_model_identity(tmp_path, mo
     monkeypatch.setenv("SILICONFLOW_API_KEY", "test-credential-value")
 
     def complete(client, messages, **kwargs):
+        assert not {"stage", "request", "request_id"} & kwargs.keys()
+        body = FakeLLMClient().complete(messages, **kwargs)
+        body["choices"][0]["finish_reason"] = "length"
         return {
-            **FakeLLMClient().complete(messages, **kwargs),
+            **body,
             "model": name,
             "usage": {"total_tokens": 6},
             "_retry_count": 1,
@@ -223,6 +226,12 @@ def test_cloud_receipts_separate_retries_repairs_and_model_identity(tmp_path, mo
         assert audit["tokens"] == 6 * audit["completed"]
         assert audit["unconfirmed"] == 0
         assert audit["errors"] == {}
+        assert audit["missing_receipts"] == 0
+        assert audit["truncated"] == sum(s["truncated"] for s in audit["by_stage"]) == audit["completed"]
+        assert 0 < audit["affected_decisions"] <= g["subject_decisions"]
+        assert all(s["phase"] and s["kind"].startswith("werewolf.") for s in audit["by_stage"])
+        assert "benchmark-" not in json.dumps(audit)
+    assert {"initial", "deliberation"} <= {s["stage"] for g in report["games"] for s in g["cloud_calls"]["by_stage"]}
 
 
 def test_mismatched_receipt_and_failed_call_cannot_disclose_provider_payload():
@@ -367,3 +376,68 @@ def test_changing_to_a_wolf_without_other_village_support_is_not_consolidation(p
     summary = bench.compare(a, b)["village_votes"]["a"]
     assert summary["one_vote_rounds"] == 1
     assert summary["consolidation_rounds"] == summary["split_wolf_rounds"] == 0
+
+
+def test_truncation_outcomes_join_distinct_decisions_without_repair_masking_missing_receipts():
+    class Client:
+        model = "test"
+
+        def complete(self, messages, **params):
+            return {"model": self.model, "choices": [{"finish_reason": "length"}]}
+
+    observed = bench.CloudCalls(Client())
+    for stage in ("deliberation", "initial", "repair"):
+        observed.complete([])
+        observed.record_completion("secret-1", "NIGHT_WITCH_ACTION", "werewolf.witch", stage, True)
+    # One decision can create both save and poison records. Another has no model receipt.
+    row = SimpleNamespace(
+        metadata={"harness_request_id": "secret-1", "repair_used": True}, is_valid=True, fallback_used=False
+    )
+    missing = SimpleNamespace(metadata={"harness_request_id": "secret-2"}, is_valid=True, fallback_used=False)
+    calls = bench.cloud_game_report([observed], [row, row, missing])
+    assert calls["completed"] == calls["truncated"] == 3
+    assert calls["affected_decisions"] == 1 and calls["missing_receipts"] == 1
+    assert calls["decision_requests"] == 2 and bench.cloud_unverified(calls, 3)
+    assert {s["stage"] for s in calls["by_stage"]} == {"deliberation", "initial", "repair"}
+    assert all(s["repair_used"] == 1 for s in calls["by_stage"])
+    assert "secret-" not in json.dumps(calls)
+    legacy = observed.report()
+    assert bench.cloud_totals([legacy]) == legacy
+    mixed = bench.cloud_totals([legacy, calls])
+    assert mixed["completed"] == 6 and mixed["unattributed_completed"] == 3
+    assert mixed["by_stage"] == calls["by_stage"]
+
+
+@pytest.mark.parametrize(("repair_option", "resolution"), [("vote:2", "repair_used"), ("vote:4", "fallback")])
+def test_truncated_vote_reaches_real_repair_before_resolution_is_counted(repair_option, resolution):
+    from backend.domains.werewolf.planner import LLMActionPlanner
+    from tests.test_public_discussion import CTX
+    from tests.test_vote_seat_choices import vote
+
+    class Client:
+        model = "fixture"
+        calls = 0
+
+        def complete(self, messages, **params):
+            self.calls += 1
+            text = '{"option_id":' if self.calls == 1 else json.dumps({"option_id": repair_option, "response": {}})
+            reason = "length" if self.calls == 1 else "stop"
+            return {"model": self.model, "choices": [{"message": {"content": text}, "finish_reason": reason}]}
+
+    request = vote()
+    planner = LLMActionPlanner(Client())
+    runtime = SimpleNamespace(harnesses={"seat": SimpleNamespace(planner=planner)})
+    observers = bench.observe_cloud(runtime, {"provider": "siliconflow"}, ["seat"])
+    action = planner.next_step(request, CTX).action_selection
+    row = SimpleNamespace(
+        metadata={**action.metadata, "harness_request_id": request.request_id},
+        fallback_used=action.metadata["fallback_used"],
+        is_valid=True,
+    )
+    calls = bench.cloud_game_report(observers, [row])
+    assert calls["requests"] == calls["completed"] == 2
+    assert calls["decision_requests"] == calls["affected_decisions"] == 1
+    assert not bench.cloud_unverified(calls, 1)
+    stages = {s["stage"]: s for s in calls["by_stage"]}
+    assert stages["initial"]["truncated"] == stages["initial"][resolution] == 1
+    assert stages["repair"]["completed"] == 1 and stages["repair"]["truncated"] == 0

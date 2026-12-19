@@ -132,8 +132,43 @@ async function play(seed, role, width) {
     const options = await target.locator("option").evaluateAll(list => list.map(o => o.value));
     assert(!options.includes(await voter.inputValue()));
     assert(options.length >= 2);
-    await target.selectOption(options[1]);
+    await target.selectOption(role === "村民" ? "3" : options[1]);
     assert.match(await trial.locator("output").innerText(), /出局|加赛|翻牌/);
+    async function savedGame() {
+        return page.evaluate(async () => {
+            const db = await new Promise(resolve => {
+                const req = indexedDB.open("moon-pages-" + location.pathname.replace(/index\.html$/, ""));
+                req.onsuccess = () => resolve(req.result);
+            });
+            const read = db.transaction("tables").objectStore("tables").getAll();
+            const records = await new Promise(resolve => { read.onsuccess = () => resolve(read.result); });
+            db.close();
+            return records;
+        });
+    }
+    const saved = await savedGame();
+    assert.equal(saved.length, 1);
+    assert.equal(await trial.locator(".branchPaths").count(), 0);
+    await trial.getByRole("button", { name: "推演到终局" }).click();
+    const paths = trial.locator(".branchPaths button");
+    await paths.last().waitFor();
+    assert.equal(await paths.count(), 2);
+    if (role === "村民") {
+        assert.match(await paths.first().innerText(), /第 3 夜/);
+        assert.match(await trial.locator(".firstChange").innerText(), /加赛/);
+    }
+    for (const path of await paths.all()) {
+        assert.match(await path.innerText(), /狼队胜|好人胜/);
+        await path.click();
+        assert.equal(await path.getAttribute("aria-pressed"), "true");
+        await trial.locator(".branchLog summary").click();
+        assert(await trial.locator(".branchLog li").count());
+        assert.doesNotMatch(await trial.locator(".branchLog").innerText(), /狼队决定夜袭|查验结果 ·/);
+        await fit();
+    }
+    assert.deepEqual(await savedGame(), saved);
+    await target.selectOption("");
+    assert.equal(await paths.count(), 0);
     assert.deepEqual(await log.locator(".voters").allTextContents(), original);
     await fit();
     await click("记事");

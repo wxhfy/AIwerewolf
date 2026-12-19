@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#112c30">
+  <link rel="icon" href="data:,">
+  <title>最后一枚警徽 · 月隐村</title>
+  <style>
+    * {box-sizing:border-box}
+    body {margin:0;background:#112c30 url("paper.webp");background-blend-mode:multiply;color:#ede1c2;font:17px/1.75 "Songti SC","Noto Serif SC",serif}
+    main {width:min(93%,850px);margin:auto;padding:20px 0}
+    nav,footer,.answers,.paths,.witness {display:flex;gap:12px;align-items:center}
+    nav,footer {justify-content:space-between;color:#d6c6a4;font-size:15px;flex-wrap:wrap}
+    a {color:inherit;text-underline-offset:5px}
+    header {margin-top:18px;min-height:170px;display:grid;align-content:center;padding:5%;background:linear-gradient(90deg,#0a2226eb,transparent 89%),url("nightfall.webp") center 27%/cover;border-top:1px solid #bda068}
+    h1,h2,p,blockquote {margin:0}
+    h1 {font-size:clamp(30px,5vw,48px);letter-spacing:.11em;font-weight:500}
+    header p {color:#ebca88;letter-spacing:.14em;font-size:14px}
+    article {background:#ede2c9 url("paper.webp");color:#193831;padding:clamp(16px,4vw,36px)}
+    .witness {padding-bottom:16px;border-bottom:1px solid #14352844;margin-bottom:16px}
+    img {width:clamp(76px,14vw,112px);border:1px solid #233a32}
+    blockquote {font-size:clamp(16px,2.5vw,20px)}
+    .witness small {color:#925026;font-size:15px}
+    h2 {font-size:clamp(18px,3vw,22px);margin:12px 0}
+    button,summary {cursor:pointer;font:inherit;min-height:44px}
+    button {padding:7px 14px;color:#173832;border:1px solid currentColor;background:transparent;border-radius:3px}
+    button:focus-visible,summary:focus-visible {outline:3px solid #99522b;outline-offset:3px}
+    .answers {margin-top:8px}
+    .answers button {flex:1;font-weight:bold}
+    .answers button:hover,.answers button[aria-pressed=true] {background:#843927;color:#fff2d7}
+    .paths {align-items:flex-start;gap:0;margin:14px 0 20px;border-block:1px solid #153b3444}
+    .paths section {width:50%;padding:12px 14px 4px 0;overflow-wrap:anywhere}
+    .paths section+section {padding-inline:14px 0;border-left:1px solid #153b3444}
+    .paths .shift {color:#893522;font-weight:bold}
+    .paths strong {color:#893522;font-size:clamp(18px,3vw,23px)}
+    .paths p {border-top:1px dashed #153b3438;padding:6px 0}
+    .paths small {display:block;color:#496357}
+    summary {padding-block:8px;color:#873c2c}
+    ol {list-style:none;padding:0;margin:0;font-size:15px}
+    li {margin:8px 0}
+    footer {margin-top:18px;line-height:1.6}
+    #comparison {scroll-margin:15px}
+    @media (max-width:540px){
+      body {font-size:15px}
+      header {min-height:128px}
+      .paths section {padding-right:7px}
+      .paths section+section {padding-left:8px}
+      .paths strong {display:block}
+      .paths p {min-height:4.5em}
+      .answers button {padding-inline:4px}
+    }
+    @media (prefers-reduced-motion:no-preference){
+      #comparison:not([hidden]) {animation:unfold .32s ease-out}
+      @keyframes unfold {from{opacity:0;transform:translateY(10px)}}
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <nav><a href="https://wxhfy.github.io/AIwerewolf/">← 月隐村</a> <span>十人局　·　第三天</span></nav>
+    <header><p>月隐村手记　·　改票推演</p><h1>最后一枚警徽</h1></header>
+    <article>
+      <div class="witness">
+        <img src="4.webp" alt="北辰">
+        <div><small>4 号 · 北辰 / 警长</small><blockquote id="quote"></blockquote></div>
+      </div>
+      <p>临到归票，北辰改了主意，把 1.5 票投给了 10 号。其余五人都投了他。北辰出局，警徽传给了 8 号，次日好人获胜。</p>
+      <h2>如果北辰坚持投 8 号，谁会赢？</h2>
+      <details>
+        <summary>听一句传徽线索</summary>
+        <p>北辰传徽时会避开自己刚投过的人。再听听 10 号今天保过谁。</p>
+        <blockquote id="clue"></blockquote>
+      </details>
+      <div class="answers">
+        <button data-camp="village">好人仍胜</button><button data-camp="wolf">狼队翻盘</button>
+      </div>
+      <noscript>请开启 JavaScript 后推演。</noscript>
+      <div id="comparison" hidden>
+        <h2 id="verdict" role="status"></h2>
+        <p>北辰依旧出局。两次传徽后，警长的半票换了主人。再对照最后三票，谁连投票对象也换了？</p>
+        <div class="paths"><section id="control"></section><section id="changed"></section></div>
+        <button id="reset">再猜一次</button>
+      </div>
+    </article>
+    <footer>同一副牌，只改一票。后续由本地策略推演，单次结果不代表胜率。<a href="https://wxhfy.github.io/AIwerewolf/">自己开一局 →</a></footer>
+  </main>
+  <script>/* branches.js */</script>
+</body>
+</html>

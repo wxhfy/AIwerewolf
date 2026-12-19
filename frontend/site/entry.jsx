@@ -49,7 +49,7 @@ function App() {
   if (/^#\/table\/[0-9a-f-]{36}$/.test(route)) return <Table key={route} />;
   return <Lobby />;
 }
-window.villageStyle.then(() => createRoot(document.getElementById("root")).render(<App />));
+createRoot(document.getElementById("root")).render(<App />);
 // A fast worker can finish before React mounts. Give the visible images the
 // connection first, without making offline installation depend on a stuck image.
 const lobbyMounted = new Promise(resolve => window.addEventListener("moon-mounted", resolve, { once: true }));

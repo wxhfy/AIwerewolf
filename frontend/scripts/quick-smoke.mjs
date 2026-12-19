@@ -175,6 +175,17 @@ async function play(width, height, role) {
         if (width < 500)
             assert.equal(await page.locator(".flight").isVisible(), false, "手机网格不应显示圆桌飞票");
         await press("终局");
+        // Both transports must finish a paired trial, with no interaction
+        // needed from the original human or from a model seat.
+        const trial = page.locator(".voteTrial").first();
+        await trial.locator("summary").click();
+        await trial.getByLabel("改投对象").selectOption({ index: 1 });
+        await trial.getByRole("button", { name: "推演到终局" }).click();
+        const pair = trial.locator(".branchPaths button");
+        await pair.last().waitFor();
+        assert.equal(await pair.count(), 2);
+        assert.match(await trial.innerText(), /最早的不同|公开经过相同/);
+        await assertFit();
         // The modal night scene blocks clicks until shortly before the first check.
         // Test the first visible frame without racing the autoplay timer.
         await page.emulateMedia({ reducedMotion: "reduce" });

@@ -207,7 +207,7 @@ class Table {
 
     night() {
         const state = this.state;
-        if (state.day) this.select("CONTINUE", [button("next")]);
+        if (state.day && !this.boundary) this.select("CONTINUE", [button("next")]);
         state.day++;
         state.tied = [];
         state.attacked = null;
@@ -287,6 +287,18 @@ class Table {
             target: this.ask(election ? "BADGE_ELECTION" : "VOTE", p).option.target,
             weight: !election && p.seat === this.state.sheriff ? 1.5 : 1,
         }));
+        // Both arms consume exactly the original decisions and RNG up to this ballot.
+        const fork = this.fork;
+        if (fork && !this.boundary && fork.vote.day === this.state.day && fork.vote.text === label) {
+            const edited = votes.find(v => v.actor === fork.vote.actor);
+            if (!edited || edited.target !== fork.vote.target ||
+                !optionsFor("VOTE", this.player(edited.actor), this.players, this.state).some(o => o.target === fork.target)) {
+                throw new Error("Invalid ballot");
+            }
+            edited.target = fork.target;
+            this.boundary = this.visible(this.human).length + votes.length;
+            this.human = this.citation = null;
+        }
         for (const { actor, target, weight } of votes) this.emit("vote", actor, target, label, null, weight);
         return leaders(votes);
     }
@@ -443,4 +455,27 @@ export function playTurn(game) {
         if (err !== pause) throw err;
     }
     return table.snapshot();
+}
+
+export function compareBranches(game, table, seq, target) {
+    const vote = table.events[seq - 1];
+    if (!table.winner || vote?.kind !== "vote" || vote.phase !== "DAY_VOTE" ||
+        !["放逐", "加赛"].includes(vote.text) || vote.target === target) throw new Error("Invalid edit");
+
+    function simulate(choice) {
+        const branch = new Table(game);
+        const viewer = branch.human;
+        branch.fork = { vote, target: choice };
+        branch.run();
+        const events = branch.visible(viewer);
+        const expected = table.events.slice(0, branch.boundary);
+        expected[seq - 1] = { ...vote, target: choice };
+        if (!branch.boundary || !branch.winner ||
+            JSON.stringify(events.slice(0, branch.boundary)) !== JSON.stringify(expected)) throw new Error("Replay mismatch");
+        return {
+            winner: branch.winner,
+            events: events.slice(branch.boundary).filter(e => !e.private).map((e, i) => ({ ...e, seq: i + 1 })),
+        };
+    }
+    return { control: simulate(vote.target), changed: simulate(target) };
 }

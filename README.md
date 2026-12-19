@@ -1,6 +1,6 @@
 ![月隐村 · AI 狼人杀](docs/assets/moon-village.jpg)
 
-**[进入月隐村，在线玩一局](https://wxhfy.github.io/AIwerewolf/)**　·　[看 55 秒实机演示](https://wxhfy.github.io/AIwerewolf/demo/)　·　[看七人局选段](https://wxhfy.github.io/AIwerewolf/#/demo/replay)
+**[进入月隐村，在线玩一局](https://wxhfy.github.io/AIwerewolf/)**　·　[看 55 秒实机演示](https://wxhfy.github.io/AIwerewolf/demo/)　·　[试改一票](https://wxhfy.github.io/AIwerewolf/demo/branches/)　·　[看七人局选段](https://wxhfy.github.io/AIwerewolf/#/demo/replay)
 
 **三号说昨晚查验了你，五号却说自己才是预言家。天黑前，你把票投给谁？**
 
@@ -41,7 +41,7 @@
 
 直接打开[在线版](https://wxhfy.github.io/AIwerewolf/)，选「九人」→「入座」→「预言家」。查验一位玩家，白天先别急着亮身份。轮到你自由发言，点他的头像问他投谁，听完再决定要不要公开查验。开票后翻到「票型」，看看这张票最后去了哪里。
 
-终局后打开「票型」→「改一票试试」。选一个投票人，换个目标，看看警长手里的半票能不能把人送进加赛。只重算当轮，随时可以回看原局。
+终局后打开「票型」→「改一票试试」。选一个投票人，换个目标，看看警长手里的半票能不能把人送进加赛。在快速桌还可以点[「推演到终局」](docs/game/quick-table.md#改一票试试)，对照保留原票和改投后的两条路线。即使放逐的人没变，下一枚警徽也可能落在不同的人手里。
 
 [看 45 秒实机选段 · 夜谈与追问](https://wxhfy.github.io/AIwerewolf/demo/?film=council)　[下载 MP4](docs/assets/council.mp4)　前后是两局九人快速桌，分别坐狼人和村民视角。
 

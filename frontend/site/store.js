@@ -103,7 +103,7 @@ export async function waitForTable() {
     });
   });
 }
-function simulate(game) {
+function simulate(game, branch) {
   prepare();
   if (!worker) return Promise.reject(new TableError(503, "此浏览器暂时无法启动牌桌。"));
   const id = ++serial;
@@ -111,7 +111,7 @@ function simulate(game) {
   return new Promise((resolve, reject) => {
     function start() {
       timeout = setTimeout(failed, 90000);
-      worker.postMessage({ id, game });
+      worker.postMessage({ id, game, branch });
     }
     pending.set(id, { resolve, reject, start });
     if (ready) start();
@@ -124,6 +124,10 @@ function required(record) {
 }
 export async function load(id) {
   return required(await (await database()).get("tables", id)).table;
+}
+export async function compareBranches(id, vote_seq, target) {
+  const { game, table } = required(await (await database()).get("tables", id));
+  return simulate(game, { table, vote_seq, target });
 }
 function alreadyApplied(record, command) {
   if (required(record).table.revision === command.revision) return false;

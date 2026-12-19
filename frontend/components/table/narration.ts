@@ -59,6 +59,11 @@ export const reasons: Record<string, string> = {
   all_villagers_dead: "所有村民均已出局",
   max_days_reached: "达到本局回合上限",
 };
+// A continuation begins just after a daytime ballot and can end before the next dawn.
+export function isNight(events: Turn[]) {
+  return events.findLast((e) => e.kind === "night" || e.kind === "day")?.kind === "night";
+}
+
 export function describe(e: Turn, players: Player[]) {
   const who = (seat: number | null) => (seat ? seat + " 号 " + players[seat - 1].name : "");
   const a = who(e.actor),

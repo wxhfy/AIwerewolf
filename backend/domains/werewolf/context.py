@@ -717,12 +717,15 @@ def focus_discussion_context(context: dict[str, Any], profile: dict[str, Any]) -
     task = context["current_task"]
     discussion = task["discussion"]
     quoted = {s["seq"] for s in discussion["speeches"]}
-    quoted.add((discussion.get("prior_reply") or {}).get("seq"))
+    prior_seq = (discussion.get("prior_reply") or {}).get("seq")
+    if prior_seq is not None:
+        quoted.add(prior_seq)
     context["public_timeline"] = [
         e for e in context["public_timeline"] if e.get("seq") not in quoted and not e.get("speech")
     ][-3:]
     context["public_phase_summaries"] = []
-    context["public_claims"] = [c for c in context["public_claims"] if c.get("event_seq") not in quoted][:2]
+    unquoted = [c for c in context["public_claims"] if c.get("seq", c.get("event_seq")) not in quoted]
+    context["public_claims"] = unquoted[-2:]
     context["inferences"] = context["inferences"][:1]
     state = context["agent_state"]
     for key in ("recalled_episodes", "recent_public_speeches", "attention_focus"):

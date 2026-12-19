@@ -10,7 +10,7 @@ try {
     await page.route("**/worker.js", async route => { await wait; await route.continue(); });
     await page.goto(process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/");
     const click = name => page.getByRole("button", { name, exact: true }).click();
-    await click("先逛大厅");
+    await page.getByRole("button", { name: "入座", exact: true }).waitFor();
     await click("村口推理");
     const dialog = page.getByRole("dialog", { name: "村口推理" });
     for (const [i, count] of [1, 2, 2].entries()) {

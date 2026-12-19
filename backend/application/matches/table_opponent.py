@@ -25,6 +25,7 @@ def _stale() -> ServiceError:
 
 class TableOpponent:
     seat = 2
+    replay_only = False
 
     def __init__(self, records: list[dict], revision: int):
         self.records = records
@@ -56,7 +57,7 @@ class TableOpponent:
             if item["key"] != key:
                 raise _stale()
         else:
-            if cursor != self.revision:
+            if self.replay_only or cursor != self.revision:
                 raise _stale()
             choice = self._infer(request) if self.index < _MAX_DECISIONS else None
             item = {"key": key, "fallback": choice is None, **(choice or {})}

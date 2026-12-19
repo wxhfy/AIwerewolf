@@ -8,6 +8,14 @@ class ModelResponseError(RuntimeError):
     """Raised when a provider response cannot be normalized."""
 
 
+def response_truncated(response: dict[str, Any]) -> bool:
+    """Match the same first choice used for action parsing."""
+    choices = response.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return False
+    return choices[0].get("finish_reason") == "length"
+
+
 def assistant_message(response: dict[str, Any]) -> dict[str, Any]:
     try:
         message = response["choices"][0]["message"]

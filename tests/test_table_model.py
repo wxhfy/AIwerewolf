@@ -137,6 +137,22 @@ def test_exchange_replay_and_visible_information(client, monkeypatch):
     assert len(calls) == 2
     assert "model_log" not in str(table) and "PRIVATE_REASON" not in str(table)
 
+    # A paired continuation replays the confirmed model seat only up to the ballot.
+    # Neither route can spend another model call or append to its ledger.
+    enable(monkeypatch)
+    votes = [e for e in table["events"] if e["kind"] == "vote" and e["phase"] == "DAY_VOTE"]
+    vote = votes[0]
+    target = next(v["actor"] for v in votes if v["actor"] not in {vote["actor"], vote["target"]})
+    row_id = path.rsplit("/", 1)[1]
+    with SessionLocal() as db:
+        before = db.get(TableSession, row_id)
+    result = client.post(path + "/branches", json={"vote_seq": vote["seq"], "target": target})
+    assert result.status_code == 200
+    assert len(calls) == 2 and "model_log" not in result.text and "PRIVATE_REASON" not in result.text
+    with SessionLocal() as db:
+        after = db.get(TableSession, row_id)
+        assert (after.setup, after.moves, after.projection) == (before.setup, before.moves, before.projection)
+
 
 def test_only_one_worker_infers_and_failure_is_stable(client, monkeypatch):
     enable(monkeypatch)

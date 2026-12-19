@@ -10,7 +10,6 @@
     />
     <link rel="icon" href="data:," />
     <link rel="preload" as="script" href="./game.js" fetchpriority="high" />
-    <link rel="preload" as="style" href="./game.css" />
     <link rel="license" href="./licenses.txt" />
     <title>月隐村 · AI 狼人杀</title>
     <style>/* arrival.css */</style>
@@ -65,6 +64,8 @@
     </template>
     <noscript>请开启 JavaScript 后重新打开游戏。</noscript>
     <script>/* arrival.js */</script>
+    <style>/* game.css */</style>
+    <script>window.arrival.styled()</script>
     <script defer src="./game.js" onerror="window.arrival.failed()"></script>
   </body>
 </html>

@@ -6,6 +6,8 @@ from sqlalchemy import update
 from backend.application.matches.quick import CURRENT_BOT_VERSION
 from backend.application.matches.quick import IllegalMove
 from backend.application.matches.quick import QuickTable
+from backend.application.matches.table_branches import ReplayMismatch
+from backend.application.matches.table_branches import compare_branches
 from backend.core.errors import ServiceError
 from backend.db.database import SessionLocal
 from backend.db.models import TableSession
@@ -49,6 +51,19 @@ def _read(table_id: str, owner: str) -> TableSession:
 
 def project(table_id: str, owner: str) -> dict:
     return _read(table_id, owner).projection
+
+
+def branches(table_id: str, owner: str, vote_seq: int, target: int) -> dict:
+    table = _read(table_id, owner)
+    if not table.projection["winner"]:
+        raise ServiceError(409, "table_active", "请等牌局结束后再推演")
+    game = {"bot_version": 1, **table.setup, "moves": table.moves}
+    try:
+        return compare_branches(game, table.projection, vote_seq, target)
+    except IllegalMove as exc:
+        raise ServiceError(422, "invalid_move", str(exc)) from exc
+    except ReplayMismatch as exc:
+        raise ServiceError(409, "table_version", "无法按原规则重现这一轮") from exc
 
 
 def submit(table_id: str, owner: str, revision: int, move: dict) -> int:

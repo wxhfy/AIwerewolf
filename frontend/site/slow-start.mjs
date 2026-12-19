@@ -18,8 +18,11 @@ try {
         await gate;
         await route.continue();
     });
+    let startLobby;
+    const lobby = new Promise(resolve => { startLobby = resolve; });
+    await page.route("**/game.js", async route => { await lobby; await route.continue(); });
     await page.clock.install();
-    await page.goto(process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/");
+    await page.goto(process.env.WEB || "http://127.0.0.1:18789/AIwerewolf/", { waitUntil: "commit" });
     const progress = page.getByRole("progressbar", { name: "加载进度" });
     await page.waitForFunction(() => document.querySelector("#arrival progress")?.value > 0);
     assert.equal(await page.locator("#arrivalText").innerText(), "加载中");
@@ -27,6 +30,7 @@ try {
     const partial = await progress.evaluate(el => el.position);
     assert(partial > 0 && partial < 1);
     await page.locator("#lights [data-lit]").click();
+    startLobby();
     assert.equal(await progress.evaluate(el => el.position) < 1, true);
     await page.getByRole("button", { name: "先逛大厅" }).click();
     await page.getByRole("button", { name: "入座", exact: true }).click();

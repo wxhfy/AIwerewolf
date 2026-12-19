@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { playTurn } from "./game.js";
+import { compareBranches, playTurn } from "./game.js";
 
 const replay = await build({
   stdin: {
@@ -52,9 +52,9 @@ function firstDifference(expected, actual, path = "table") {
 }
 
 const input = process.argv[2] ? createReadStream(process.argv[2]) : process.stdin;
-let turns = 0, games = 0, flips = 0;
+let turns = 0, games = 0, flips = 0, pairs = 0;
 for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-  const { game, expected, flips: cases = [] } = JSON.parse(line);
+  const { game, expected, flips: cases = [], branches = [] } = JSON.parse(line);
   turns++;
   try {
     const actual = playTurn(game);
@@ -67,6 +67,11 @@ for await (const line of createInterface({ input, crlfDelay: Infinity })) {
     }
     if (actual.winner) {
       compareFlips(actual, cases);
+      for (const [seq, target, pair] of branches) {
+        const result = compareBranches(game, actual, seq, target);
+        if (!isDeepStrictEqual(pair, result)) throw new Error(firstDifference(pair, result, "branches." + seq));
+        pairs++;
+      }
       games++;
     }
   } catch (error) {
@@ -76,4 +81,4 @@ for await (const line of createInterface({ input, crlfDelay: Infinity })) {
   }
 }
 if (!turns) throw new Error("Empty parity corpus");
-console.log("JS matched " + turns + " snapshots, " + games + " complete games, " + flips + " ballot edits");
+console.log("JS matched " + turns + " snapshots, " + games + " complete games, " + flips + " ballot edits, " + pairs + " paired continuations");

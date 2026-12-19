@@ -14,7 +14,7 @@ import Portrait from "@/components/table/Portrait";
 import Shell from "@/components/table/Shell";
 import { TurnActions } from "@/components/table/TurnActions";
 import { Option, roles, wolf } from "@/components/table/model";
-import { ballotRounds, describe, phaseText, total } from "@/components/table/narration";
+import { ballotRounds, describe, isNight, phaseText, total } from "@/components/table/narration";
 import { saveSession } from "@/components/table/offline";
 import type { useTable } from "@/components/table/useTable";
 import "./table.css";
@@ -118,7 +118,7 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
       : [];
   const nextChapter = chapters.find((e) => e.seq > cursor);
   const sheriff = visible.findLast((e) => e.kind === "badge")?.target;
-  const night = !current || visible.findLast((e) => e.kind === "night" || e.kind === "day")?.kind === "night";
+  const night = !current || isNight(visible);
   const actor = prompt ? human : event.actor;
   const phase = prompt?.phase || event.phase;
   const mine = players.find((p) => p.seat === human);
@@ -488,6 +488,7 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
             )}
           </div>
           <Journal
+            source={quick && finished && winner ? { id, winner } : undefined}
             marks={marks}
             rounds={rounds}
             revisit={play.review || finished ? revisit : undefined}

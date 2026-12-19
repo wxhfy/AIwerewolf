@@ -54,3 +54,10 @@ export async function load(id: string): Promise<Table> {
   if (!data) throw new Error("未收到牌桌数据，请重试。");
   return JSON.parse(data.slice(6));
 }
+
+type Branch = { winner: NonNullable<Table["winner"]>; events: Table["events"] };
+export type BranchPair = { control: Branch; changed: Branch };
+
+export function compareBranches(id: string, voteSeq: number, target: number): Promise<BranchPair> {
+  return post("/" + id + "/branches", { vote_seq: voteSeq, target });
+}

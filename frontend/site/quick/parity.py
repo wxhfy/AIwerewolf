@@ -24,6 +24,7 @@ for package in ("backend.application.matches", "backend.eval"):
     sys.modules.setdefault(package, module)
 
 from backend.application.matches.quick import QuickTable
+from backend.application.matches.table_branches import compare_branches
 from backend.engine.models import EventType
 from backend.engine.models import Phase
 from backend.engine.rules import get_role_configuration
@@ -99,6 +100,23 @@ def flip_cases(state):
 
 def write_case(stream, game, table, flips=()):
     case = {"game": game, "expected": table, "flips": list(flips)}
+    # One deterministic continuation per eligible round. Prefer a tie when
+    # available to exercise speeches, restricted revotes and new votes.
+    case["branches"] = []
+    for flip in case["flips"]:
+        edits = flip["edits"]
+        if not edits:
+            continue
+        voter, target, *_ = next((e for e in edits if e[2] == "pk_required"), edits[game["seed"] % len(edits)])
+        seq = next(
+            e["seq"]
+            for e in table["events"]
+            if e["kind"] == "vote"
+            and e["day"] == flip["day"]
+            and e["text"] == ("加赛" if flip["pk"] else "放逐")
+            and e["actor"] == voter
+        )
+        case["branches"].append([seq, target, compare_branches(game, table, seq, target)])
     stream.write(json.dumps(case, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 

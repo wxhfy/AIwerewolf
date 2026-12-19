@@ -1,9 +1,16 @@
 import { useState } from "react";
+import { BranchReview, type ReplaySource } from "./BranchReview";
+import type { Player } from "./model";
 import type { voteTrial } from "./ballotReplay";
 
 type Trial = NonNullable<ReturnType<typeof voteTrial>>;
 
-export function VoteTrial({ trial, human }: { trial: Trial; human: number | null }) {
+export function VoteTrial({ trial, human, source, players }: {
+  trial: Trial;
+  human: number | null;
+  source?: ReplaySource;
+  players: Player[];
+}) {
   const { choices, original } = trial;
   const [voter, setVoter] = useState(choices.find((v) => v.actor === human)?.actor ?? choices[0].actor!);
   const [target, setTarget] = useState(0);
@@ -49,7 +56,10 @@ export function VoteTrial({ trial, human }: { trial: Trial; human: number | null
           </>
         ) : <span>{voter} 号原投 {vote.target} 号，票权 {vote.weight}。</span>}
       </output>
-      <small>只重算这一轮，其他人的票和存档不变。</small>
+      <small>本轮只改这一票，原局存档不变。</small>
+      {source && target > 0 && (
+        <BranchReview key={source.id + ":" + vote.seq + ":" + target} source={source} vote={vote} target={target} players={players} />
+      )}
     </details>
   );
 }

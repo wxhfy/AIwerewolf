@@ -5,6 +5,7 @@ import json
 import os
 import re
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from difflib import SequenceMatcher
 from typing import Any
@@ -18,6 +19,7 @@ from backend.agent_harness.model import classify_model_error
 from backend.agent_harness.model import complete_chat
 from backend.agent_harness.model import supports_tool_calling
 from backend.agent_harness.response import content_text
+from backend.agent_harness.response import response_truncated
 from backend.agent_harness.response import tool_arguments
 from backend.agent_harness.response import tool_calls
 from backend.agent_harness.response import tool_name
@@ -142,6 +144,8 @@ class LLMActionPlanner:
 
     def __init__(self, client: Any, *, temperature: float = 0.7, input_token_budget: int | None = None) -> None:
         self.client = client
+        # Optional offline telemetry. Never forward request IDs or stage names to the provider.
+        self.on_completion: Callable[[str, str, str, str, bool], None] | None = None
         self.temperature = temperature
         self.context_budget = ContextTokenBudgetManager()
         self.input_token_budget = input_token_budget or self._resolve_input_token_budget(client)
@@ -184,6 +188,8 @@ class LLMActionPlanner:
                             "content": "AIWEREWOLF_DELIBERATION\n" + json.dumps(prompt_payload, ensure_ascii=False),
                         },
                     ],
+                    request=request,
+                    stage="deliberation",
                     temperature=min(self.temperature, 0.4),
                     max_tokens=min(500, request.budget.max_output_tokens),
                     remaining_ms=self._remaining(context.remaining_ms, started),
@@ -255,6 +261,8 @@ class LLMActionPlanner:
                         + json.dumps(wire, ensure_ascii=False, separators=(",", ":")),
                     },
                 ],
+                request=request,
+                stage="initial",
                 temperature=self.temperature,
                 max_tokens=request.budget.max_output_tokens,
                 remaining_ms=self._remaining(context.remaining_ms, started),
@@ -300,6 +308,8 @@ class LLMActionPlanner:
                             ),
                         },
                     ],
+                    request=request,
+                    stage="repair",
                     temperature=0.0,
                     max_tokens=min(400, request.budget.max_output_tokens),
                     remaining_ms=self._remaining(context.remaining_ms, started),
@@ -599,6 +609,8 @@ class LLMActionPlanner:
                         ),
                     },
                 ],
+                request=request,
+                stage="speech_rewrite",
                 temperature=min(self.temperature, 0.5),
                 max_tokens=220,
                 remaining_ms=self._remaining(context.remaining_ms, started),
@@ -647,12 +659,14 @@ class LLMActionPlanner:
         self,
         messages: list[dict[str, str]],
         *,
+        request: DecisionRequest,
+        stage: str,
         temperature: float,
         max_tokens: int,
         remaining_ms: int,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        return complete_chat(
+        response = complete_chat(
             self.client,
             messages,
             temperature=temperature,
@@ -661,6 +675,16 @@ class LLMActionPlanner:
             request_timeout_seconds=max(0.1, remaining_ms / 1000),
             **kwargs,
         )
+
+        if self.on_completion is not None:
+            self.on_completion(
+                request.request_id,
+                request.domain_metadata.get("phase", "unknown"),
+                request.decision_point.kind,
+                stage,
+                response_truncated(response),
+            )
+        return response
 
     def _speech_format(self, request: DecisionRequest, *, rewrite: bool = False) -> dict[str, Any]:
         """Opt-in only. Never constrain tools, target choices or mixed actions."""

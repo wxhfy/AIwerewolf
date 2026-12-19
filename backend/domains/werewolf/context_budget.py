@@ -228,7 +228,7 @@ class ContextTokenBudgetManager:
         if not isinstance(item, dict):
             return 20
         kind = str(item.get("kind") or item.get("event_type") or item.get("type") or "").lower()
-        if any(token in kind for token in ("death", "vote", "reveal", "check", "claim")):
+        if any(token in kind for token in ("death", "died", "vote", "reveal", "check", "claim")):
             return 65
         return 20
 
@@ -236,7 +236,7 @@ class ContextTokenBudgetManager:
     def _claim_priority(item: Any) -> int:
         if not isinstance(item, dict):
             return 25
-        kind = str(item.get("kind") or "").lower()
+        kind = str(item.get("claim_type") or item.get("kind") or "").lower()
         if any(token in kind for token in ("role", "check", "contradiction", "retraction")):
             return 70
         return 35

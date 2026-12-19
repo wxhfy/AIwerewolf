@@ -1413,3 +1413,57 @@
 .voteTrial output strong {
   color: var(--red);
 }
+.branchReview {
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.runBranch {
+  width: 100%;
+  min-height: 42px;
+  color: var(--accent);
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  font: 600 16px var(--serif);
+}
+.branchPaths {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin: 6px 0;
+  border-block: 1px solid var(--line);
+}
+.branchPaths button {
+  padding: 6px 0;
+  font-variant-numeric: tabular-nums;
+  border-bottom: 2px solid transparent;
+}
+.branchPaths button[aria-pressed="true"] {
+  color: var(--red);
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  border-color: currentColor;
+}
+.branchPaths strong {
+  display: block;
+  font: 600 19px/1.5 var(--serif);
+}
+.branchLog li {
+  overflow-wrap: anywhere;
+  padding-block: 5px;
+}
+.branchLog li:is([data-kind="day"], [data-kind="night"]) {
+  color: var(--accent);
+  border-block: 1px solid var(--line);
+  text-align: center;
+}
+.branchLog li:is([data-kind="death"], [data-kind="end"]) {
+  color: var(--red);
+}
+.firstChange {
+  margin-block: 8px;
+  padding-block: 6px;
+  border-block: 1px dashed var(--line);
+  overflow-wrap: anywhere;
+}
+.firstChange strong {
+  color: var(--accent);
+}

@@ -20,6 +20,87 @@ from scripts.experiments import track_c_duel as duel
 VERSION = "advice-v2"
 
 
+def _model_row(row, model):
+    from backend.eval.provenance import model_decision
+
+    return model_decision(row.provider, row.metadata) and row.model_name == model and not row.fallback_used
+
+
+def _empty_seer_votes():
+    return {
+        group: Counter(opportunities=0, hit=0, miss=0, overridden=0, repaired=0, no_target=0, unverified=0)
+        for group in ("baseline", "prompted", "trimmed", "not_offered")
+    }
+
+
+def _seer_vote_outcome(row, scored, events):
+    """Match the committed ballot to the actor's own checks and legal choices at decision time."""
+    from backend.engine.models import EventType
+
+    reason = scored.get("learning_block_reason")
+    if reason and reason != "policy_overridden":
+        return "unverified"
+    vote = events[scored["evidence_event_ids"][0]]
+    view = scored["observation"]
+    # The engine projects only living targets and, for a runoff, only tied candidates.
+    legal = {p["id"] for p in view.get("legal_targets", ()) if p.get("alive") is True}
+    if vote.payload.get("badge_election") or vote.payload.get("agent_fallback") or scored["target_id"] not in legal:
+        return "unverified"
+    if not isinstance(view.get("private_events"), list):
+        return "unverified"
+    checks = [
+        e.to_dict()
+        for e in events.values()
+        if e.type == EventType.PRIVATE_INFO
+        and e.visibility == "private"
+        and e.visible_to == [row.player_id]
+        and 0 < e.seq < vote.seq
+        and e.payload.get("kind") == "seer_result"
+    ]
+    shown = [
+        item
+        for item in view["private_events"]
+        if item["type"] == "PRIVATE_INFO" and item["payload"].get("kind") == "seer_result"
+    ]
+    if shown != checks or any(type(item["payload"].get("is_wolf")) is not bool for item in checks):
+        return "unverified"
+    wolves = legal.intersection(item["payload"].get("target_id") for item in checks if item["payload"]["is_wolf"])
+    if not wolves:
+        return "no_target"
+    if reason == "policy_overridden" or row.metadata.get("policy_overridden"):
+        return "overridden"
+    if row.metadata.get("repair_used") or row.metadata.get("syntax_recovered"):
+        return "repaired"
+    return "hit" if scored["target_id"] in wolves else "miss"
+
+
+def _seer_votes(state, model):
+    """Descriptive agreement only. Never infer adoption or read another player's alignment."""
+    from backend.engine.models import Role
+    from backend.eval.duel import BASELINE
+    from backend.eval.post_game import build_scoring_inputs
+
+    seers = {p.id for p in state.players if p.role == Role.SEER}
+    rows = [r for r in state.decision_records if r.phase == "DAY_VOTE" and r.request == "VOTE" and r.player_id in seers]
+    events = {e.id: e for e in state.events}
+    counts = _empty_seer_votes()
+    # Match before filtering so an excluded first vote cannot be reused as a runoff.
+    for row, scored in zip(rows, build_scoring_inputs(rows, state), strict=True):
+        if not _model_row(row, model):
+            continue
+        meta = row.metadata
+        if meta["strategy_version"] == BASELINE:
+            group = "baseline"
+        elif (meta.get("context_budget") or {}).get("cross_episode_tips_in_prompt"):
+            group = "prompted"
+        else:
+            group = "trimmed" if meta.get("cross_episode_tips") else "not_offered"
+        outcome = _seer_vote_outcome(row, scored, events)
+        counts[group][outcome] += 1
+        counts[group]["opportunities"] += outcome in {"hit", "miss", "overridden", "repaired"}
+    return counts
+
+
 def _game(args, seed, camp, tips):
     from backend.agent_memory import ActorMemoryService
     from backend.application.agents.harness_runtime import build_harness_runtime
@@ -28,7 +109,6 @@ def _game(args, seed, camp, tips):
     from backend.engine.rules import build_players
     from backend.engine.rules import get_role_configuration
     from backend.eval.duel import BASELINE
-    from backend.eval.provenance import model_decision
     from backend.eval.speech_signals import speech_signals
 
     players = build_players(get_role_configuration(args.players), seed=seed)
@@ -69,7 +149,7 @@ def _game(args, seed, camp, tips):
             or not 0 <= delivered <= offered
         ):
             raise RuntimeError("Advice scope or version mismatch")
-        real = model_decision(row.provider, meta) and row.model_name == config["model"] and not row.fallback_used
+        real = _model_row(row, config["model"])
         counts["model_decisions"] += real
         counts["candidate_decisions"] += bool(role)
         counts["tips_requested"] += offered
@@ -87,7 +167,7 @@ def _game(args, seed, camp, tips):
         "candidate_camp": camp,
         "winner": state.winner.value,
         "lineup": lineup,
-        "cloud_calls": paired.cloud_totals(c.report() for c in observers),
+        "cloud_calls": paired.cloud_game_report(observers, rows),
         "decisions": len(rows),
         "model_decisions": counts["model_decisions"],
         "candidate_decisions": counts["candidate_decisions"],
@@ -95,6 +175,7 @@ def _game(args, seed, camp, tips):
         "tips_in_prompt": counts["tips_in_prompt"],
         "baseline_tips": counts["baseline_tips"],
         "prompted_decisions_by_phase": dict(by_phase),
+        "seer_votes": _seer_votes(state, config["model"]),
         "invalid_action_count": sum(not r.is_valid for r in rows),
         "fallback_count": sum(r.fallback_used for r in rows),
         "policy_changes": sum(bool(r.metadata.get("policy_overridden")) for r in rows),
@@ -197,16 +278,21 @@ def run(args, tips, stats):
         totals["invalid_action_count"]
         or totals["fallback_count"]
         or totals["info_leak_count"]
-        or (calls and (calls["unconfirmed"] or calls["completed"] < totals["decisions"]))
+        or paired.cloud_unverified(calls, totals["decisions"])
         or not simulated
         and totals["model_decisions"] != totals["decisions"]
     )
     summary = direct_summary(games)
+    seer_votes = _empty_seer_votes()
+    for game in games:
+        for group, counts in game["seer_votes"].items():
+            seer_votes[group].update(counts)
     return {
         **header,
         "totals": totals,
         "cloud_calls": calls,
         "summary": summary,
+        "seer_votes": seer_votes,
         "status": verdict(summary, None, simulated=simulated, adopted=0, unsafe=unsafe),
         "retained_version": BASELINE,
         "adoption_verified": False,

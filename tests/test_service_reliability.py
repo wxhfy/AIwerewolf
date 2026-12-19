@@ -37,6 +37,7 @@ def test_pressure_isolated_and_redis_outage_bounded(monkeypatch):
         assert 1 <= int(denied.headers["retry-after"]) <= 60
         assert denied.headers["x-request-id"]
         assert "private reason" not in denied.text
+        assert client.post("/api/v1/tables/1/branches").status_code == 429
         assert client.post("/api/v1/tables/1/moves").status_code == 404
         assert client.post("/api/v1/tables/1/moves").status_code == 429
         for _ in range(3):

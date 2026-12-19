@@ -21,7 +21,11 @@ try {
         if (/\.(webp|woff2)$|\/sw\.js$/.test(r.url())) art.push(r.url().split("/").pop());
     });
     await slow.goto(base, { waitUntil: "domcontentloaded" });
-    await slow.getByRole("button", { name: "先逛大厅" }).waitFor();
+    await slow.locator(".heroActions").waitFor({ state: "attached" });
+    await slow.locator("#arrival").waitFor({ state: "hidden", timeout: 3000 });
+    assert.equal(await slow.evaluate(() => document.documentElement.dataset.engine), "loading");
+    assert.equal(await slow.evaluate(() => performance.getEntriesByType("resource")
+        .some(r => r.name.endsWith("/game.css"))), false, "进村不应再等独立样式请求");
     assert.deepEqual(art, [], "高清图、字体和离线缓存不能抢规则脚本的带宽");
     start();
     await slow.waitForFunction(() => document.documentElement.style.getPropertyValue("--village-title"));
@@ -36,7 +40,11 @@ try {
     const foreground = await slow.evaluate(() => performance.getEntriesByType("resource")
         .filter(r => r.name.endsWith(".woff2")).map(r => r.name.split("/").pop()));
     assert.deepEqual(foreground, ["menu.woff2"], "大厅只使用入口字形，牌桌字体走离线缓存");
-    assert(art.includes("hand.woff2"), "完整牌桌字体仍需离线可用");
+    assert(await slow.evaluate(async () => {
+        const cache = (await caches.keys()).find(name => name.startsWith("moon-pages:"));
+        const font = await (await caches.open(cache)).match("./moon/hand.woff2");
+        return font?.headers.get("Content-Type") === "font/woff2" && (await font.blob()).size > 0;
+    }), "完整牌桌字体仍需离线可用");
     await slow.close();
     const page = await browser.newPage({ serviceWorkers: "block", reducedMotion: "reduce", viewport: { width: 390, height: 844 } });
     page.setDefaultTimeout(15000);
