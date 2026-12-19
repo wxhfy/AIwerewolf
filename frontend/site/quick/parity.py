@@ -16,14 +16,19 @@ from types import ModuleType
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
-# Load the real quick.py and timeline.py without the package initializer,
-# which also imports the database worker. The Pages runner has only stdlib.
-matches = ModuleType("backend.application.matches")
-matches.__path__ = [str(ROOT / "backend/application/matches")]
-sys.modules.setdefault(matches.__name__, matches)
+# Exercise the real rules and replay code without package initializers
+# that import the database worker and model clients. Pages has only stdlib.
+for package in ("backend.application.matches", "backend.eval"):
+    module = ModuleType(package)
+    module.__path__ = [str(ROOT.joinpath(*package.split(".")))]
+    sys.modules.setdefault(package, module)
 
 from backend.application.matches.quick import QuickTable
+from backend.engine.models import EventType
+from backend.engine.models import Phase
 from backend.engine.rules import get_role_configuration
+from backend.eval.game_replay import extract_vote_snapshot
+from backend.eval.game_replay import recompute_vote_flip
 
 
 def seed_range(value):
@@ -76,8 +81,25 @@ def replay_fixtures():
     }
 
 
-def write_case(stream, game, table):
-    stream.write(json.dumps({"game": game, "expected": table}, ensure_ascii=False, separators=(",", ":")) + "\n")
+def flip_cases(state):
+    """Compare legal single-ballot edits with the Track B replay engine at game end."""
+    roles = {p.id: p.role.value for p in state.players}
+    for day in sorted({e.day for e in state.events if e.type == EventType.VOTE_CAST and e.phase == Phase.DAY_VOTE}):
+        snap = extract_vote_snapshot(state.events, day, roles=roles)
+        if not snap:
+            raise RuntimeError(f"Cannot reconstruct ballots for day {day}")
+        targets = snap.pk_targets or snap.eligible_targets
+        edits = []
+        for voter, original in snap.votes:
+            for new in sorted(targets - {original, voter}, key=int):
+                result = recompute_vote_flip(snap, voter, new)
+                edits.append([int(voter), int(new), result["resolution"], result["new_tally"]])
+        yield {"day": day, "pk": bool(snap.pk_targets), "edits": edits}
+
+
+def write_case(stream, game, table, flips=()):
+    case = {"game": game, "expected": table, "flips": list(flips)}
+    stream.write(json.dumps(case, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
 def generate(stream, seeds):
@@ -89,10 +111,11 @@ def generate(stream, seeds):
         # Player choices use a separate stream, independent of bot randomness.
         player = Random(game["seed"] ^ 0xAA55)
         for revision in range(128):
-            table = QuickTable(**game).play_turn()
+            engine = QuickTable(**game)
+            table = engine.play_turn()
             if table["revision"] != revision:
                 raise RuntimeError(f"unexpected Python revision at {game}")
-            write_case(stream, game, table)
+            write_case(stream, game, table, flip_cases(engine.state) if table["winner"] else ())
             turns += 1
             if table["winner"]:
                 matches += 1

@@ -255,3 +255,115 @@ def test_glm_standard_alias_is_supported_but_pro_variant_is_not(tmp_path, monkey
     args.model = "Pro/" + name
     with pytest.raises(ValueError, match="model"):
         bench.model_config(args)
+
+
+def vote_state(ballots, exile=None, *, runoff=(), sheriff=None):
+    from backend.engine.models import Alignment
+    from backend.engine.models import EventType
+    from backend.engine.models import GameEvent
+    from backend.engine.models import Phase
+    from backend.engine.models import Player
+    from backend.engine.models import Role
+
+    players = [
+        Player(
+            str(i),
+            i,
+            str(i),
+            Role.WEREWOLF if i <= 2 else Role.VILLAGER,
+            Alignment.WOLF if i <= 2 else Alignment.VILLAGE,
+        )
+        for i in range(1, len(ballots) + 1)
+    ]
+    events = []
+
+    def add(kind, **payload):
+        seq = len(events) + 1
+        events.append(GameEvent(str(seq), 0, 1, Phase.DAY_VOTE, kind, "public", payload, seq=seq))
+
+    for pk, votes in [(False, enumerate(ballots, 1)), (True, runoff)]:
+        for voter, target in votes:
+            add(
+                EventType.VOTE_CAST,
+                voter_id=str(voter),
+                target_id=str(target),
+                is_pk_vote=pk,
+                vote_weight=1.5 if voter == sheriff else 1.0,
+            )
+    if exile:
+        add(EventType.PLAYER_DIED, player_id=str(exile), reason="vote")
+    return SimpleNamespace(players=players, events=events)
+
+
+def test_village_split_only_counts_real_wolf_targets_and_replays_weighted_votes():
+    # 1 and 2 are wolves. Sheriff 3 backs 1. Switching 4 from 2 to 1 beats 5 by half a vote.
+    state = vote_state([5, 5, 1, 2, 4], 5, sheriff=3)
+    report = bench.village_votes(state)
+    assert report["unverified_days"] == []
+    (row,) = report["rounds"]
+    assert row["wolf_targets"] == [1, 2]
+    assert row["hits"] == 2 and row["ballots"] == 3
+    assert row["exile"] == 5 and not row["wolf_exiled"]
+    assert row["flips"] == [
+        {"voter": 3, "from": 1, "to": 2},
+        {"voter": 4, "from": 2, "to": 1},
+        {"voter": 5, "from": 4, "to": 1},
+    ]
+    # Without the badge every such edit only forces a runoff.
+    assert not bench.village_votes(vote_state([5, 5, 1, 2, 4], 5))["rounds"][0]["flips"]
+
+
+def test_village_runoff_uses_only_decisive_ballots_and_legal_targets():
+    # First round 3:3. Only seats outside the tie can vote in the runoff.
+    state = vote_state([3, 3, 1, 1, 1, 3], runoff=[(2, 3), (4, 3), (5, 1), (6, 1)])
+    (row,) = bench.village_votes(state)["rounds"]
+    assert row["pk"] and row["ballots"] == 3 and row["hits"] == 2
+    assert row["exile"] is None and row["flips"] == [{"voter": 4, "from": 3, "to": 1}]
+    state.events.pop()
+    assert bench.village_votes(state) == {"rounds": [], "unverified_days": [1]}
+
+
+def test_village_vote_report_rejects_unreproducible_outcomes():
+    assert bench.village_votes(vote_state([3, 3, 1, 1, 1], 3))["unverified_days"] == [1]
+    assert bench.village_votes(vote_state([3, 3, 1, 1]))["unverified_days"] == [1]
+    (row,) = bench.village_votes(vote_state([3, 3, 1, 1, 1], 1))["rounds"]
+    assert row["wolf_exiled"] and row["flips"] == []
+
+
+def test_pair_summary_excludes_failed_seeds_and_distinguishes_legacy_missing_votes(pair):
+    a, b = pair
+    village = a["games"][1]
+    assert "village_votes" in village and "village_votes" not in a["games"][0]
+    village["village_votes"] = bench.village_votes(vote_state([5, 5, 1, 2, 4], 5, sheriff=3))
+    del b["games"][1]["village_votes"]
+    summary = bench.compare(a, b)["village_votes"]
+    assert summary["a"]["games"] == 1 and summary["b"]["missing_seeds"] == [901]
+    assert summary["a"]["split_wolf_rounds"] == 1 and summary["a"]["one_vote_rounds"] == 1
+    assert summary["a"]["consolidation_rounds"] == 1
+    assert village["village_votes"]["rounds"][0]["tally"] == [
+        {"seat": 1, "weight": 1.5},
+        {"seat": 2, "weight": 1},
+        {"seat": 4, "weight": 1},
+        {"seat": 5, "weight": 2},
+    ]
+    assert summary["a"]["hits"] == 2 and summary["a"]["ballots"] == 3
+    b["games"][0]["issues"].append("fallback")
+    assert bench.compare(a, b)["village_votes"]["a"]["games"] == 0
+
+
+def test_village_runoff_without_a_wolf_on_the_ballot_is_not_a_miss(pair):
+    state = vote_state([3, 3, 4, 3, 4, 4], runoff=[(1, 3), (2, 3), (5, 4), (6, 3)], exile=3)
+    a, b = pair
+    a["games"][1]["village_votes"] = bench.village_votes(state)
+    summary = bench.compare(a, b)["village_votes"]["a"]
+    assert summary["no_hit_rounds"] == 0 and summary["no_wolf_candidate_rounds"] == 1
+    assert summary["one_vote_rounds"] == 0 and summary["ballots"] == 2
+
+
+def test_changing_to_a_wolf_without_other_village_support_is_not_consolidation(pair):
+    a, b = pair
+    state = vote_state([2, 3, 1, 3, 4], 3, sheriff=3)
+    a["games"][1]["village_votes"] = bench.village_votes(state)
+    summary = bench.compare(a, b)["village_votes"]["a"]
+    assert summary["one_vote_rounds"] == 1
+    assert summary["consolidation_rounds"] == summary["split_wolf_rounds"] == 0

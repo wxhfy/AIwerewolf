@@ -121,6 +121,77 @@ def model_config(args):
     }
 
 
+def village_votes(state):
+    """Post-game only. Compare legal single-ballot changes against verified final rounds."""
+    from backend.engine.models import Alignment
+    from backend.engine.voting import top_targets
+    from backend.eval.game_replay import extract_vote_snapshot
+    from backend.eval.game_replay import recompute_vote_flip
+    from backend.eval.game_replay import resolve_vote
+    from backend.eval.review import _exile_ballot
+
+    roles = {p.id: p.role.value for p in state.players}
+    seats = {p.id: p.seat for p in state.players}
+    wolves = {p.id for p in state.players if p.alignment == Alignment.WOLF}
+    rounds, unverified = [], []
+    for day in sorted({e.day for e in state.events if _exile_ballot(e)}):
+        snap = extract_vote_snapshot(state.events, day, roles=roles)
+        if not snap or resolve_vote(snap) != snap.actual_exile:
+            unverified.append(day)
+            continue
+        tally = snap.tally(dict(snap.votes))
+        if not snap.pk_targets and len(top_targets(tally)) > 1:
+            # The game can be interrupted during PK speeches. No decisive ballot then.
+            unverified.append(day)
+            continue
+        votes = [(v, t) for v, t in snap.votes if v not in wolves]
+        hits = [seats[t] for _, t in votes if t in wolves]
+        candidates = wolves.intersection(snap.pk_targets or snap.eligible_targets)
+        flips = []
+        if snap.actual_exile not in wolves:
+            for voter, old in votes:
+                for new in sorted(candidates - {old}, key=seats.get):
+                    if recompute_vote_flip(snap, voter, new)["new_exile"] == new:
+                        flips.append({"voter": seats[voter], "from": seats[old], "to": seats[new]})
+        rounds.append(
+            {
+                "day": day,
+                "pk": bool(snap.pk_targets),
+                "tally": [{"seat": seats[t], "weight": tally[t]} for t in sorted(tally, key=seats.get)],
+                "wolf_candidate": bool(candidates),
+                "ballots": len(votes),
+                "hits": len(hits),
+                "wolf_targets": sorted(set(hits)),
+                "exile": seats.get(snap.actual_exile),
+                "wolf_exiled": snap.actual_exile in wolves,
+                "flips": flips,
+            }
+        )
+    return {"rounds": rounds, "unverified_days": unverified}
+
+
+def _village_summary(index, eligible):
+    reports = {seed: index[seed, "village"].get("village_votes") for seed in eligible}
+    recorded = [r for r in reports.values() if r is not None]
+    rows = [row for report in recorded for row in report["rounds"]]
+    return {
+        "games": len(recorded),
+        "missing_seeds": [seed for seed, report in reports.items() if report is None],
+        "unverified_days": sum(len(report["unverified_days"]) for report in recorded),
+        "rounds": len(rows),
+        "ballots": sum(r["ballots"] for r in rows),
+        "hits": sum(r["hits"] for r in rows),
+        "no_wolf_candidate_rounds": sum(not r["wolf_candidate"] for r in rows),
+        "no_hit_rounds": sum(r["wolf_candidate"] and r["ballots"] > 0 and not r["hits"] for r in rows),
+        "split_wolf_rounds": sum(len(r["wolf_targets"]) > 1 for r in rows),
+        "wolf_exiles": sum(r["wolf_exiled"] for r in rows),
+        "one_vote_rounds": sum(bool(r["flips"]) for r in rows),
+        "consolidation_rounds": sum(
+            any(f["from"] in r["wolf_targets"] and f["to"] in r["wolf_targets"] for f in r["flips"]) for r in rows
+        ),
+    }
+
+
 def _game(args, seed, camp):
     from backend.agent_memory import ActorMemoryService
     from backend.application.agents.harness_runtime import build_harness_runtime
@@ -212,6 +283,7 @@ def _game(args, seed, camp):
         "winner": metrics.winner,
         "issues": [key for key, failed in checks.items() if failed],
         "seats": seats,
+        **({"village_votes": village_votes(state)} if camp == "village" else {}),
         "cloud_calls": calls,
         "subject_decisions": len(own),
         "speech_turns": sum(r.parsed_action.get("action_type") == "talk" for r in own),
@@ -427,6 +499,7 @@ def compare(a, b):
         "eligible_seeds": eligible,
         "excluded": excluded,
         "diagnostics": diagnostics,
+        "village_votes": {side: _village_summary(index, eligible) for side, index in games.items()},
         "balanced_win_rate": _paired(wins["wolf"] + wins["village"]),
         "camps": by_camp,
         "roles": _groups(roles),
@@ -434,6 +507,7 @@ def compare(a, b):
             "A and B each play both camps against fixed bot opponents. This is not head-to-head.",
             "Model revisions are operator supplied. Scores include the harness, repairs and overrides.",
             "Only complete seeds with four clean games count. Diagnostics include excluded games.",
+            "Village votes count verified decisive rounds of eligible village games. Flips affect only this round.",
             "Match seats by role and seat. Omit opportunities missing on either side. Average within seed first.",
             "All means use 0-100 units. Wins use distinct games. Deltas are B minus A, not relative changes.",
             "Pointwise 95% Hoeffding intervals assume independent retained seeds. Exploratory, no ranking or promotion.",

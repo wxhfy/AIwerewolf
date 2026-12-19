@@ -2,7 +2,39 @@
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 import { playTurn } from "./game.js";
+
+const replay = await build({
+  stdin: {
+    contents: 'export { voteTrial } from "./ballotReplay"; export { ballotRounds } from "./narration";',
+    resolveDir: fileURLToPath(new URL("../../components/table/", import.meta.url)),
+  },
+  bundle: true,
+  write: false,
+  format: "esm",
+});
+const moduleUrl = "data:text/javascript;base64," + Buffer.from(replay.outputFiles[0].contents).toString("base64");
+const { ballotRounds, voteTrial } = await import(moduleUrl);
+
+function compareFlips(table, cases) {
+  const rounds = ballotRounds(table.events);
+  for (const { day, pk, edits } of cases) {
+    const index = rounds.findIndex(r => {
+      const vote = r.targets.values().next().value[0];
+      return vote.day === day && vote.text === (pk ? "加赛" : "放逐");
+    });
+    if (index < 0) throw new Error("Missing vote on day " + day);
+    const trial = voteTrial(rounds[index], rounds[index - 1], table.players, table.events);
+    const actual = (trial?.choices ?? []).flatMap(v => trial.alternatives(v).map(target => {
+      const result = trial.calculate(v.actor, target);
+      return [v.actor, target, result.resolution, Object.fromEntries(result.tally)];
+    }));
+    if (!isDeepStrictEqual(actual, edits)) throw new Error(firstDifference(edits, actual, "day " + day + " flips"));
+    flips += edits.length;
+  }
+}
 
 const describe = value => (JSON.stringify(value) ?? "missing").slice(0, 240);
 
@@ -20,9 +52,9 @@ function firstDifference(expected, actual, path = "table") {
 }
 
 const input = process.argv[2] ? createReadStream(process.argv[2]) : process.stdin;
-let turns = 0, games = 0;
+let turns = 0, games = 0, flips = 0;
 for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-  const { game, expected } = JSON.parse(line);
+  const { game, expected, flips: cases = [] } = JSON.parse(line);
   turns++;
   try {
     const actual = playTurn(game);
@@ -33,7 +65,10 @@ for await (const line of createInterface({ input, crlfDelay: Infinity })) {
         throw new Error("table.events[" + i + "]: field order differs from the saved timeline");
       }
     }
-    if (actual.winner) games++;
+    if (actual.winner) {
+      compareFlips(actual, cases);
+      games++;
+    }
   } catch (error) {
     console.error("Mismatch at line " + turns + ", revision " + expected.revision + ": " + error.message);
     console.error("Reproduce with playTurn(" + JSON.stringify(game) + ")");
@@ -41,4 +76,4 @@ for await (const line of createInterface({ input, crlfDelay: Infinity })) {
   }
 }
 if (!turns) throw new Error("Empty parity corpus");
-console.log("JS matched " + turns + " snapshots, " + games + " complete games");
+console.log("JS matched " + turns + " snapshots, " + games + " complete games, " + flips + " ballot edits");

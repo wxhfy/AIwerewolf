@@ -7,7 +7,6 @@ from random import Random
 from backend.agent_harness.contracts import ActionOption
 from backend.agent_harness.contracts import HarnessResult
 from backend.agent_harness.contracts import ResolvedAction
-from backend.application.matches.table_opponent import TableOpponent
 from backend.application.matches.timeline import project_timeline
 from backend.domains.werewolf.decision_adapter import WerewolfDecisionAdapter
 from backend.domains.werewolf.table_bot import choose_move
@@ -89,7 +88,12 @@ class QuickTable(WerewolfGame):
         model_log: list[dict] | None = None,
     ):
         self.bot_version = bot_version
-        self.opponent = TableOpponent(model_log, len(moves)) if model_log is not None else None
+        self.opponent = None
+        if model_log is not None:
+            # Pages replays the rules with only the Python standard library.
+            from backend.application.matches.table_opponent import TableOpponent
+
+            self.opponent = TableOpponent(model_log, len(moves))
         roles = list(get_role_configuration(count))
         self.human = 1 if mode == "play" else None
         if role and (not self.human or role not in roles):

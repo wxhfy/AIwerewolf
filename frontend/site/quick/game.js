@@ -429,7 +429,7 @@ class Table {
                 ...(voice ? { style: voice.style, habit: voice.habit } : {}) };
         });
         return {
-            players, human: this.human, prompt: this.prompt, revision: this.cursor,
+            players, model_opponent: null, human: this.human, prompt: this.prompt, revision: this.cursor,
             winner: this.winner, events: this.visible(this.human),
         };
     }

@@ -1,6 +1,8 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { Player, Turn } from "./model";
 import { ballotRounds, describe, phaseText, total } from "./narration";
+import { voteTrial } from "./ballotReplay";
+import { VoteTrial } from "./VoteTrial";
 
 type BallotProps = {
   rounds: ReturnType<typeof ballotRounds>;
@@ -8,50 +10,58 @@ type BallotProps = {
   revisit?: (seq: number) => void;
 };
 
-function Ballots({ rounds, players, revisit }: BallotProps) {
+function Ballots({ rounds, players, revisit, human, completed }: BallotProps & {
+  human: number | null;
+  completed?: Turn[];
+}) {
   if (!rounds.length) return <p className="hint">还没有人投票。</p>;
   return (
     <>
-      {rounds.map(({ title, targets, last, proof }) => (
-        <section className="ballots" key={title}>
-          <h3>
-            {title}
-            {revisit && (
-              <button className="revisit" onClick={() => revisit(last)}>
-                回看计票
-              </button>
-            )}
-          </h3>
-          {proof && (
-            <p className="pledgeProof" data-changed={proof.vote.target !== proof.reply.pledge}>
-              {proof.reply.actor} 号报票 {proof.reply.pledge} 号 ·{" "}
-              {proof.vote.target === proof.reply.pledge ? "如约投出" : `改投 ${proof.vote.target} 号`}
+      {rounds.map((round, index) => {
+        const { title, targets, last, proof } = round;
+        const trial = completed && voteTrial(round, rounds[index - 1], players, completed);
+        return (
+          <section className="ballots" key={title}>
+            <h3>
+              {title}
               {revisit && (
-                <button className="revisit" onClick={() => revisit(proof.reply.seq)}>
-                  听原话
+                <button className="revisit" onClick={() => revisit(last)}>
+                  回看计票
                 </button>
               )}
-            </p>
-          )}
-          {Array.from(targets)
-            .sort((a, b) => total(b[1]) - total(a[1]))
-            .map(([seat, votes]) => (
-              <div key={seat}>
-                <strong>
-                  {seat} 号 {players[seat - 1].name}
-                </strong>
-                <b>{total(votes)} 票</b>
-                <div className="voters">
-                  {votes.map((v) => (
-                    <span key={v.seq}>
-                      {v.actor} 号{v.weight === 1.5 ? "（警长）" : ""}
-                    </span>
-                  ))}
+            </h3>
+            {proof && (
+              <p className="pledgeProof" data-changed={proof.vote.target !== proof.reply.pledge}>
+                {proof.reply.actor} 号报票 {proof.reply.pledge} 号 ·{" "}
+                {proof.vote.target === proof.reply.pledge ? "如约投出" : `改投 ${proof.vote.target} 号`}
+                {revisit && (
+                  <button className="revisit" onClick={() => revisit(proof.reply.seq)}>
+                    听原话
+                  </button>
+                )}
+              </p>
+            )}
+            {Array.from(targets)
+              .sort((a, b) => total(b[1]) - total(a[1]))
+              .map(([seat, votes]) => (
+                <div key={seat}>
+                  <strong>
+                    {seat} 号 {players[seat - 1].name}
+                  </strong>
+                  <b>{total(votes)} 票</b>
+                  <div className="voters">
+                    {votes.map((v) => (
+                      <span key={v.seq}>
+                        {v.actor} 号{v.weight === 1.5 ? "（警长）" : ""}
+                      </span>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ))}
-        </section>
-      ))}
+              ))}
+            {trial && <VoteTrial trial={trial} human={human} />}
+          </section>
+        );
+      })}
     </>
   );
 }
@@ -162,7 +172,7 @@ export const Journal = memo(function Journal({
         }}
       >
         {tab === "票型" ? (
-          <Ballots rounds={rounds} players={players} revisit={revisit} />
+          <Ballots rounds={rounds} players={players} revisit={revisit} human={human} completed={finished ? visible : undefined} />
         ) : !lines.length ? (
           <p className="hint">此人还没有留下记录。</p>
         ) : (

@@ -258,7 +258,7 @@ jobs:
       - run: npm ci --legacy-peer-deps
       - run: npm ci --prefix site
       - name: Compare browser rules and saved games with QuickTable
-        run: python site/quick/parity.py
+        run: python -I -S site/quick/parity.py
       - run: npm run build --prefix site
       - run: npx playwright install --with-deps chromium
       - name: Verify the same subpath as the published game

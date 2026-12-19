@@ -1375,3 +1375,41 @@
 .hearingOptions q, .quotedLine { font-size: 14px; }
 .hearingPass { justify-self: start; min-height: 40px; }
 .quotedLine { border-inline-start: 2px solid var(--accent); padding-inline-start: 8px; }
+
+.voteTrial {
+  font-size: 14px;
+  color: var(--detail);
+  line-height: 1.65;
+  border-left: 2px solid var(--line);
+  padding: 0 10px;
+}
+.voteTrial[open] {
+  border-color: var(--accent);
+}
+.voteTrial summary {
+  cursor: pointer;
+  color: var(--accent);
+  font: 600 16px/40px var(--serif);
+}
+.voteTrial > div {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 6px 0;
+}
+.voteTrial select {
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  min-height: 38px;
+  padding: 0 5px;
+  font-size: 16px;
+}
+.voteTrial output > * {
+  display: block;
+}
+.voteTrial output strong {
+  color: var(--red);
+}

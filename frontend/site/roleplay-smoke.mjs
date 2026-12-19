@@ -113,13 +113,32 @@ async function play(seed, role, width) {
         await seat(4);
         await confirm();
     }
+    await click("票型");
+    assert.equal(await log.locator(".voteTrial").count(), 0);
+    await click("记事");
     await reach(".ending");
+    await click("票型");
     if (role === "村民") {
         assert.equal(await log.locator(".whisper").count(), 0);
-        await click("票型");
         assert.match(await page.locator(".pledgeProof").innerText(), /5 号报票 2 号.*改投 4 号/);
     }
+    const trial = log.locator(".voteTrial").first();
+    assert(await trial.count(), "expected a finished exile vote to replay");
+    const original = await log.locator(".voters").allTextContents();
+    await trial.locator("summary").click();
+    const voter = trial.getByLabel("投票人");
+    const target = trial.getByLabel("改投对象");
+    if (role === "村民") assert.equal(await voter.inputValue(), "1");
+    const options = await target.locator("option").evaluateAll(list => list.map(o => o.value));
+    assert(!options.includes(await voter.inputValue()));
+    assert(options.length >= 2);
+    await target.selectOption(options[1]);
+    assert.match(await trial.locator("output").innerText(), /出局|加赛|翻牌/);
+    assert.deepEqual(await log.locator(".voters").allTextContents(), original);
     await fit();
+    await click("记事");
+    await click("票型");
+    assert.equal(await log.locator(".voteTrial").first().getByLabel("改投对象").inputValue(), "");
     assert.deepEqual(errors, []);
     console.log("PASS", role, width, await page.locator(".announcer").innerText());
     await page.close();
