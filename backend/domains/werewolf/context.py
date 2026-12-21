@@ -5,6 +5,7 @@ from typing import Any
 from backend.agent_harness.contracts import DecisionRequest
 from backend.agent_harness.contracts import PlannerContext
 from backend.domains.werewolf.capabilities import CHALLENGE_SKILL
+from backend.domains.werewolf.decision_policy import remembered_seer_check
 from backend.domains.werewolf.discussion import SPEAKING_TURNS
 from backend.domains.werewolf.discussion import public_discussion
 from backend.domains.werewolf.night_council import night_council
@@ -57,6 +58,10 @@ def build_decision_context_v1(
         if item is not None
     ]
     strategy = build_strategy_snapshot(request, memory)
+    if request.decision_point.kind == "werewolf.vote" and observation.get("known_wolves"):
+        # 队友是狼队已知事实，不能又以待排查的高嫌疑目标进入投票提示。
+        pack = {p["id"] for p in observation["known_wolves"]}
+        strategy["suspect_ranking"] = [r for r in strategy["suspect_ranking"] if r["player_id"] not in pack]
     claims = _public_claims(memory, names, limits["public_claims"])
     inferences = _inferences(strategy, memory, names, limits["inferences"])
     agent_state = _agent_state(memory, names, actor_id, claims, limits, public_events=public_events)
@@ -98,6 +103,7 @@ def build_decision_context_v1(
             "decision_kind": request.decision_point.kind,
             "sequence": request.decision_point.sequence,
             "roster": [_public_player(player) for player in players],
+            **({"vote_rules": observation["vote_rules"]} if "vote_rules" in observation else {}),
         },
         "confirmed_private_facts": _private_facts(
             request,
@@ -311,6 +317,8 @@ def _decision_frame(request: DecisionRequest) -> dict[str, Any]:
 
     if kind in {"werewolf.vote", "werewolf.badge_election"}:
         vote = _vote_discussion(request) if kind == "werewolf.vote" else {}
+        if kind == "werewolf.vote" and (preview := request.information_state.observation.get("vote_preview")):
+            vote["vote_preview"] = preview
         return {
             **common,
             **vote,
@@ -416,16 +424,22 @@ def _private_facts(
             continue
         tags = [str(tag) for tag in item.get("tags") or []]
         semantic_kind = next((tag for tag in reversed(tags) if tag != "private"), "private_memory_fact")
-        event_facts.append(
-            {
-                "kind": semantic_kind,
-                "seq": sequence,
-                "day": item.get("day"),
-                "summary": str(item.get("summary") or "")[:240],
-                "certainty": "confirmed",
-                "disclosure": "private",
-            }
-        )
+        fact = {
+            "kind": semantic_kind,
+            "seq": sequence,
+            "day": item.get("day"),
+            "certainty": "confirmed",
+            "disclosure": "private",
+        }
+        if semantic_kind == "seer_result":
+            check = remembered_seer_check(item)
+            if check is None:
+                continue
+            target_id, result = check
+            fact.update(target_id=target_id, target_name=names.get(target_id, target_id), result=result)
+        else:
+            fact["summary"] = str(item.get("summary") or "")[:240]
+        event_facts.append(fact)
     event_facts.sort(key=lambda item: int(item.get("seq") or 0))
     facts.extend(event_facts[-limit:])
     return facts

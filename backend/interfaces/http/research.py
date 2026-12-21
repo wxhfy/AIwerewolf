@@ -119,6 +119,7 @@ def eval_role_scores(role: Optional[str] = None):
 
 @router.post("/api/evolution/cycle")
 def run_evolution_cycle(payload: Optional[Dict[str, Any]] = None):
+    from backend.eval.evolution import InvalidHoldout
     from backend.eval.evolution import TournamentRunner
     from backend.infrastructure.persistence.evolution import run_evolution_cycle
 
@@ -131,10 +132,13 @@ def run_evolution_cycle(payload: Optional[Dict[str, Any]] = None):
         seeds = TournamentRunner.validate_seeds(seeds)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    return run_evolution_cycle(
-        report_ids=list(report_ids) if isinstance(report_ids, list) else None,
-        seeds=seeds,
-    )
+    try:
+        return run_evolution_cycle(
+            report_ids=list(report_ids) if isinstance(report_ids, list) else None,
+            seeds=seeds,
+        )
+    except InvalidHoldout as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @router.post("/api/evolution/dream")

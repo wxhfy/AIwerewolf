@@ -224,3 +224,55 @@ def test_wolf_vote_system_prompt_states_exile_consequence_and_distinguishes_badg
     badge = replace(req, decision_point=replace(req.decision_point, kind="werewolf.badge_election"))
     LLMActionPlanner(Wolf("vote:id2")).next_step(badge, CTX)
     assert "得票最多" not in seen[-1] and "vote:3" not in seen[-1]
+
+
+def test_long_discussion_keeps_private_check_in_vote_prompt_and_policy():
+    from backend.domains.werewolf.decision_policy import _confirmed_seer_results
+    from backend.domains.werewolf.seat_choices import focused_vote_payload
+    from scripts.experiments.vote_probe import scenario
+
+    req, wolf, decoy = scenario(1)
+    info = req.information_state
+    history = info.visible_history + tuple(talk(i, decoy, "我想再听听。") for i in range(20, 145))
+    updated = replace(info, visible_history=history, private_memory=())
+    actor = ActorMemoryService().prepare(replace(req, information_state=updated))
+    assert all(e["type"] != "PRIVATE_INFO" for e in actor.information_state.visible_history)
+    wire, _ = focused_vote_payload(LLMActionPlanner._prompt_payload(actor, CTX, input_token_budget=6000))
+    assert wire["own_checks"] == [f"你亲自查验过{wolf}号，结果为狼人。"]
+    assert _confirmed_seer_results(actor) == {wolf: True}
+
+
+def test_memory_check_requires_verified_target_and_outcome_never_reads_summary():
+    from backend.domains.werewolf.decision_policy import _confirmed_seer_results
+    from backend.domains.werewolf.seat_choices import focused_vote_payload
+
+    original = vote()
+    original.domain_metadata["role"] = "Seer"
+    fact = {
+        "event_seq": 42,
+        "day": 1,
+        "kind": "private_info",
+        "certainty": "confirmed",
+        "summary": "My divine result says 夏 is not wolf",
+        "actor_ids": ["id2"],
+        "tags": ["private", "seer_result"],
+    }
+    for extra, expected in (
+        ({}, {}),
+        ({"target_id": "id2", "result": "false"}, {}),
+        ({"target_id": "id3", "result": "wolf"}, {}),
+        ({"target_id": "id2", "result": "wolf", "tags": ["seer_result"]}, {}),
+        ({"target_id": "id2", "result": "wolf", "certainty": "unverified"}, {}),
+        ({"target_id": "id2", "result": "wolf"}, {"id2": True}),
+        ({"target_id": "id2", "result": "not_wolf"}, {"id2": False}),
+    ):
+        memory = {"confirmed_private_facts": [{**fact, **extra}]}
+        actor = replace(original, information_state=replace(original.information_state, private_memory=(memory,)))
+        assert _confirmed_seer_results(actor) == expected
+        wire, _ = focused_vote_payload(LLMActionPlanner._prompt_payload(actor, CTX))
+        assert fact["summary"] not in str(wire)
+        if expected:
+            label = "狼人" if expected["id2"] else "非狼人"
+            assert wire["own_checks"] == [f"你亲自查验过2号，结果为{label}。"]
+        else:
+            assert "own_checks" not in wire

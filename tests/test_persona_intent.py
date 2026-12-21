@@ -25,6 +25,7 @@ def test_same_visible_facts_change_the_challenge_not_the_options_or_prior_facts(
     req = request(ballot(1, "id3", "id1"), talk(2, "id2", "我觉得4号没说清楚。", day=2))
     bold, wary, personal = [prompt(req, MIND_POOL[i]) for i in (0, 2, 3)]
     assert "2号" in bold["speaking_turn"] and "落票" in bold["speaking_turn"]
+    assert "我投" in bold["speaking_turn"] and "我投" not in wary["speaking_turn"]
     assert "2号" in wary["speaking_turn"] and "核实" in wary["speaking_turn"]
     assert "3号" in personal["speaking_turn"] and "放逐票" in personal["speaking_turn"]
     for payload in (wary, personal):
@@ -184,3 +185,102 @@ def test_free_discussion_cue_does_not_assign_an_unrelated_ballot_to_the_addresse
     assert "现在" in bold["speaking_turn"] and "投谁" in bold["speaking_turn"]
     assert "3号投给了1号" not in bold["speaking_turn"]
     assert bold["decision_context"]["current_task"]["discussion"]["ballots"][0]["fact"] == "3号投给了1号"
+
+
+@pytest.mark.parametrize(
+    "question", ["现在就落票，你投谁？", "今天你会投给哪位？", "你这轮准备投几号？", "你打算把票给谁？"]
+)
+def test_live_vote_questions_ask_for_an_intention_even_with_yesterdays_ballot(question):
+    from backend.domains.werewolf.discussion import reply_checks
+
+    req = request(ballot(1, "id1", "id3"), talk(2, "id2", "1号，" + question, day=2))
+    payload = prompt(req, MIND_POOL[0])
+    cue = payload["speaking_turn"]
+    discussion = payload["decision_context"]["current_task"]["discussion"]
+    instruction = reply_checks(payload["reply_to"]["text"], discussion, 1)
+    assert "投票意向" in cue and "我投" in cue and "还没决定" in cue
+    assert "投票意向" in instruction and "核对你本人的票" not in instruction
+    assert "当时的取舍" not in cue and "第1天" not in cue
+    assert not discussion["ballots"]
+    assert req.information_state.visible_history[0]["payload"]["target_id"] == "id3"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "昨天你投谁？",
+        "今天警长选举你投谁？",
+        "你刚才说今天投谁？",
+        "现在告诉我，昨天你投给谁？",
+        "如果3号改口，你今天投谁？",
+    ],
+)
+def test_past_or_conditional_vote_questions_do_not_prompt_a_current_pledge(question):
+    from backend.domains.werewolf.discussion import reply_checks
+    from backend.domains.werewolf.discussion import reply_focus
+
+    assert "投票意向" not in reply_focus(question) + reply_checks(question, {"speeches": [], "ballots": []}, 1)
+
+
+def test_current_pledge_keeps_one_prior_public_statement_but_no_future_or_private_evidence():
+    req = request(
+        talk(1, "id4", "3号一直在改口。", day=2),
+        talk(2, "id1", "我也想听3号解释。", day=2),
+        talk(3, "id3", "私下的夜谈。", day=2, visibility="private"),
+        talk(4, "id2", "1号，现在就落票，你投谁？", day=2),
+        talk(5, "id3", "之后才有的说法。", day=2),
+    )
+    payload = prompt(req, MIND_POOL[0])
+    discussion = payload["decision_context"]["current_task"]["discussion"]
+    assert [s["seq"] for s in discussion["speeches"]] == [1]
+    assert discussion["prior_reply"]["seq"] == 2
+    assert payload["reply_to"]["seq"] == 4
+
+
+@pytest.mark.parametrize(
+    "prior,day,dead,expected",
+    [
+        ("我投三号。", 2, False, 3),
+        ("我投3号。", 1, False, None),
+        ("我投3号。", 2, True, None),
+        ("如果他改口，我投3号。", 2, False, None),
+        ("我投1号。", 2, False, None),
+        ("我投10号。", 2, False, None),
+        ("我投3号。", 2, False, 3),
+    ],
+)
+def test_answer_anchors_only_to_own_live_current_day_pledge(prior, day, dead, expected):
+    req = request(talk(1, "id1", prior, day=day), talk(2, "id2", "1号，现在就落票，你投谁？", day=2))
+    if dead:
+        req.information_state.observation["players"][2]["alive"] = False
+    cue = prompt(req, MIND_POOL[0])["speaking_turn"]
+    assert ("你本轮已公开说要投3号" in cue) == bool(expected)
+    if expected:
+        assert "改投" in cue and "还没决定" not in cue
+
+
+@pytest.mark.parametrize(
+    "followup,expected",
+    [
+        ("我还想听听2号的意见。", 3),
+        ("我改投4号。", 4),
+        ("我不投3号了。", None),
+        ("我收回刚才的票。", None),
+        ("我不投4号。", 3),
+        ("我投4号，我投3号。", None),
+        ("我想听" * 50 + "我改投4号。", None),
+    ],
+)
+def test_followup_keeps_only_current_unambiguous_day_pledge(followup, expected):
+    req = request(
+        talk(1, "id1", "我投3号。", day=2),
+        talk(2, "id1", followup, day=2),
+        talk(3, "id1", "我投2号。", visibility="private", day=2),
+        talk(4, "id2", "1号，现在就落票，你投谁？", day=2),
+    )
+    payload = prompt(req, MIND_POOL[0])
+    prior = payload["decision_context"]["current_task"]["discussion"]["prior_reply"]
+    assert prior.get("pledged_seat") == expected
+    if expected:
+        assert prior["seq"] == (1 if expected == 3 else 2)
+        assert f"你本轮已公开说要投{expected}号" in payload["speaking_turn"]

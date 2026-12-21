@@ -47,7 +47,7 @@ def discussion_move(request: DecisionRequest, discussion: dict) -> str:
     speaker = discussion["speeches"][-1]["speaker"]
     role = request.domain_metadata.get("role")
     if mind.get("courage") == "bold":
-        return f"用“{speaker}，”开头。先亮自己最怀疑的人，不引述原话。只问{speaker}一个问题：现在就落票，你投谁？"
+        return f"用“{speaker}，”开头。先亮自己最怀疑的人，有把握可说“我投X号。”再给一条依据。只问{speaker}一个问题：现在就落票，你投谁？"
     if mind.get("courage") == "cautious":
         check = _CHECKS.get(role, "想核实哪条公开发言再做决定")
         return f"用“{speaker}，”开头。先说你还不敢下结论，直接问{speaker}：{check}？问题里说清要核实的具体内容。"

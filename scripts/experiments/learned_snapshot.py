@@ -81,6 +81,7 @@ def _read_history(db, roles, players):
     from backend.db.models import Player
     from backend.db.models import PublishedReview
     from backend.db.models import TrackCPostGameJob as Job
+    from backend.eval.evolution import standard_training_lineup
     from backend.eval.provenance import MODEL_RUNTIMES
     from backend.eval.provenance import intervention_reason
     from backend.eval.provenance import model_decision
@@ -134,7 +135,7 @@ def _read_history(db, roles, players):
         .filter(Game.id.in_(approved - invalid))
     )
     for mid, status, review, allowed, job, meta in gates:
-        if models[mid]:
+        if models[mid] and standard_training_lineup(list(rosters[mid].values())):
             games[mid] = _Source(
                 _digest(sorted(rosters[mid].values())),
                 sorted(models[mid]),

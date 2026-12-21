@@ -200,6 +200,20 @@ def model_config(args):
     }
 
 
+def vote_preview_counts(rows):
+    """只记送达和动作来源。提示入模无法证明它改变了投票。"""
+    counts = Counter(votes=0, included=0, pruned=0, unavailable=0, unrecorded=0, included_unassisted=0)
+    for row in rows:
+        if row.phase != "DAY_VOTE" or row.request != "VOTE":
+            continue
+        counts["votes"] += 1
+        status = (row.metadata.get("context_budget") or {}).get("vote_preview")
+        counts[status if status in ("included", "pruned", "unavailable") else "unrecorded"] += 1
+        if status == "included" and _resolution(row) == "accepted" and not row.metadata.get("simulated"):
+            counts["included_unassisted"] += 1
+    return dict(counts)
+
+
 def village_votes(state):
     """Post-game only. Compare legal single-ballot changes against verified final rounds."""
     from backend.engine.models import Alignment
@@ -364,6 +378,7 @@ def _game(args, seed, camp):
         "seats": seats,
         **({"village_votes": village_votes(state)} if camp == "village" else {}),
         "cloud_calls": calls,
+        "vote_preview": vote_preview_counts(own),
         "subject_decisions": len(own),
         "speech_turns": sum(r.parsed_action.get("action_type") == "talk" for r in own),
         "model_decisions": observed,
@@ -511,6 +526,11 @@ def compare(a, b):
         games[side] = index
         diagnostics[side] = {
             "completed_games": len(index),
+            "vote_preview": {
+                key: sum(g.get("vote_preview", {}).get(key, 0) for g in index.values())
+                for key in vote_preview_counts([])
+            },
+            "missing_preview_games": sum("vote_preview" not in g for g in index.values()),
             "cloud_calls": cloud_totals(g["cloud_calls"] for g in index.values() if g.get("cloud_calls")),
             **{
                 k: sum(g[k] for g in index.values())

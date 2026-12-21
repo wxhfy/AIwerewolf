@@ -34,6 +34,7 @@ class BeliefState:
     evidence_for: list[str] = field(default_factory=list)
     evidence_against: list[str] = field(default_factory=list)
     last_updated_seq: int = 0
+    private_result: str = ""
 
     def normalize(self) -> None:
         self.wolf_probability = _clamp(self.wolf_probability, 0.0, 1.0)

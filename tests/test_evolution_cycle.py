@@ -54,7 +54,16 @@ def test_cycle_persists_paired_result_and_passes_patch_only_to_candidate(session
         seen.append((version, strategy_patch_ops))
         gain = version == "candidate" and expected != "needs_more_trials"
         metric = _metrics(version, 85 if gain else 50, 0.8 if gain else 0.4)
-        metric.metadata.update(tournament_seed=seed, target_role=role)
+        metric.game_id = f"{version}-{seed}"
+        metric.metadata.update(
+            tournament_seed=seed,
+            target_role=role,
+            score_version="v5",
+            decision_count=1,
+            llm_decision_count=1,
+            strategy_patch_prompt_count=int(bool(strategy_patch_ops)),
+            strategy_patch_wrong_role_count=0,
+        )
         if gain and expected == "rolled_back":
             metric.metadata.update(fallback_count=1)
         return metric
@@ -121,3 +130,46 @@ def test_manual_learning_reuses_recall_eligibility(sessions, monkeypatch):
     for mid in ("missing", "blocked", "fake", "empty"):
         assert strategy.extract_strategy_knowledge_from_game(mid) == []
     assert seen == ["ok"]
+
+
+@pytest.mark.parametrize("corruption", ["", "duplicate_seat", "missing_seat", "invalid_role"])
+def test_held_out_seats_checked_before_persisting_patch_or_calling_model(sessions, monkeypatch, corruption):
+    from backend.db.models import EvolutionTournament
+    from backend.engine.rules import build_players
+    from backend.engine.rules import get_role_configuration
+    from backend.eval.evolution import DreamJob
+    from tests.test_track_c_evolution import _approved_report
+
+    mid = "source-7"
+    with sessions.begin() as db:
+        db.add(Game(id=mid, status="finished", seed=""))
+        db.add(PublishedReview(game_id=mid, status="approved", publish_allowed=True, report_json={"game_id": mid}))
+        db.add(TrackCPostGameJob(game_id=mid, status="completed", extra_metadata={"learning_status": "completed"}))
+        for p in build_players(get_role_configuration(10), seed=7):
+            if p.seat == 3 and corruption == "missing_seat":
+                continue
+            seat = 2 if p.seat == 3 and corruption == "duplicate_seat" else p.seat
+            role = "unknown" if p.seat == 3 and corruption == "invalid_role" else p.role.value
+            player = Player(game_id=mid, name=f"old-{p.seat}", seat_no=seat, role=role)
+            db.add(player)
+            db.flush()
+            db.add(AgentDecision(game_id=mid, player_id=player.id, provider="local"))
+
+    report = _approved_report()
+    report.game_id = mid
+    assert DreamJob().run([report]).candidate_patches
+    monkeypatch.setattr(strategy, "reconstruct_review_report", lambda _: report)
+    monkeypatch.setattr(TournamentRunner, "_run_seed", lambda *a, **kw: pytest.fail("unexpected model call"))
+    with pytest.raises(HTTPException) as error:
+        research.run_evolution_cycle({"report_ids": [mid]})
+    assert error.value.status_code == 422
+    assert "training lineup" in error.value.detail
+    assert mid not in error.value.detail
+    with sessions() as db:
+        assert db.query(StrategyPatch).count() == 0
+        assert db.query(EvolutionTournament).count() == 0
+
+    if corruption:
+        return
+    accepted = strategy.run_dream_job([mid], evaluation_seeds=list(range(21, 41)))
+    assert accepted["candidate_patches"]

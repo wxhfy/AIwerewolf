@@ -12,6 +12,7 @@ import { Flight, Identity } from "@/components/table/Effects";
 import { Icon } from "@/components/table/Icon";
 import Portrait from "@/components/table/Portrait";
 import Shell from "@/components/table/Shell";
+import { votePlan } from "./votePlan";
 import { TurnActions } from "@/components/table/TurnActions";
 import { Option, roles, wolf } from "@/components/table/model";
 import { ballotRounds, describe, isNight, phaseText, total } from "@/components/table/narration";
@@ -408,8 +409,16 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
                       ? visible.filter((e) => !e.private && e.kind === "speech" && e.day === event.day)
                       : undefined
                   }
-                  firstVote={
-                    !visible.some((e) => e.day === event.day && e.phase === "DAY_VOTE" && e.kind === "vote")
+                  plan={
+                    human && prompt.kind === "VOTE" && targetOptions.length
+                      ? votePlan(
+                          players.map((p) => p.seat),
+                          human,
+                          targetOptions.map((o) => o.target!),
+                          visible,
+                          event.day,
+                        )
+                      : undefined
                   }
                   chosen={chosen}
                   setChosen={(option) => select({ revision, option })}

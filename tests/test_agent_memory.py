@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pytest
+
 from backend.agent_harness import ActionOption
 from backend.agent_harness import ActionSpace
 from backend.agent_harness import ActorRef
@@ -149,7 +151,9 @@ def test_recent_history_is_sorted_and_old_private_facts_remain_projected() -> No
     assert recent_sequences == sorted(recent_sequences)
     assert 1 not in recent_sequences
     private_facts = prepared.information_state.private_memory[0]["confirmed_private_facts"]
-    assert any(fact["event_seq"] == 1 and "divine result" in fact["summary"] for fact in private_facts)
+    (check,) = [fact for fact in private_facts if fact["event_seq"] == 1]
+    assert "divine result" in check["summary"]
+    assert (check["target_id"], check["result"]) == ("P2", "wolf")
 
 
 def test_personality_and_affect_generate_dynamic_memory_policy() -> None:
@@ -284,7 +288,7 @@ def test_broken_vote_commitment_is_recorded_as_contradiction() -> None:
     service = ActorMemoryService()
     events = (
         _event(1, actor_id="P2", actor_name="P2", speech="I will vote for P3"),
-        _event(2, event_type="VOTE_CAST", voter_id="P2", target_id="P1"),
+        dict(_event(2, event_type="VOTE_CAST", voter_id="P2", target_id="P1"), phase="DAY_VOTE"),
     )
     service.prepare(_request(events=events))
     state = service.get_state("memory-test-game", "P1")
@@ -431,3 +435,245 @@ def test_public_phase_summary_is_incremental() -> None:
     assert first_summary["event_count"] == 1
     assert second_summary["event_count"] == 2
     assert second_summary["last_seq"] == 2
+
+
+def _vote(seq, target="P3", *, day=1, phase="DAY_VOTE", **flags):
+    return dict(_event(seq, event_type="VOTE_CAST", voter_id="P2", target_id=target, **flags), day=day, phase=phase)
+
+
+def _memory(*events):
+    service = ActorMemoryService()
+    req = _request(events=events)
+    service.prepare(req)
+    return service.get_state(req.episode_id, req.actor.actor_id)
+
+
+def test_kept_public_vote_commitment_builds_trust_without_certifying_identity():
+    pledge = _event(1, actor_id="P2", speech="今天我投丙。")
+    ballot = _vote(2)
+    service = ActorMemoryService()
+    request = _request(events=(pledge, ballot))
+    service.prepare(request)
+    state = service.get_state(request.episode_id, request.actor.actor_id)
+    trust = state.relationships["P2"].trust
+    assert trust > 0
+    assert state.beliefs["P2"].wolf_probability == 0.5
+    service.prepare(request)
+    assert state.relationships["P2"].trust == trust
+    restored = ActorMemoryState.from_dict(_memory(pledge).to_dict())
+    CognitiveMemoryReducer().update(restored, request)
+    assert restored.relationships == state.relationships
+    assert restored.beliefs == state.beliefs
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        (_vote(2, "P1", is_pk_vote=True),),
+        (_vote(2, "P1", day=2),),
+        (_vote(2, "P1", phase="DAY_BADGE_ELECTION", badge_election=True),),
+        (_event(2, actor_id="P2", speech="我收回对丙的表态。"), _vote(3, "P1")),
+        (_event(2, actor_id="P2", speech="我不再投丙了。"), _vote(3, "P1")),
+        (dict(_vote(2, "P1"), visibility="private"),),
+    ],
+)
+def test_no_broken_vote_outside_active_public_commitment(events):
+    state = _memory(_event(1, actor_id="P2", speech="我投丙。"), *events)
+    assert not any(c.kind == "contradiction" for c in state.claims)
+    assert state.beliefs["P2"].wolf_probability == 0.5
+
+
+def test_badge_vote_for_me_is_not_a_threat():
+    state = _memory(_vote(1, "P1", phase="DAY_BADGE_ELECTION", badge_election=True))
+    assert state.relationships["P2"].trust >= 0
+    assert state.relationships["P2"].threat == 0
+    assert state.affect.social_pressure == 0
+    assert state.episodic[-1].valence >= 0
+
+
+@pytest.mark.parametrize(
+    "speech",
+    [
+        "我不投丙。",
+        "我昨天投了丙。",
+        "我听说甲要投丙。",
+        "我投丙吗？",
+        "如果我投丙呢？",
+        "我不会投丙。",
+        "我收回投丙的决定。",
+    ],
+)
+def test_non_commitments_do_not_create_an_obligation(speech):
+    state = _memory(_event(1, actor_id="P2", speech=speech))
+    assert not any(c.kind == "vote_commitment" for c in state.claims)
+
+
+def test_seat_ten_is_not_seat_one_and_day_numbers_are_not_seats():
+    request = _request(actor_id="2", events=(_event(1, actor_id="2", speech="第3天。我投10号。"),))
+    request.information_state.observation["players"] = [
+        {"id": str(n), "seat": n, "name": f"玩家{n}"} for n in range(1, 13)
+    ]
+    result = ActorMemoryService().prepare(request)
+    claims = result.information_state.private_memory[0]["recent_claims"]
+    assert [c["target_id"] for c in claims if c["kind"] == "vote_commitment"] == ["10"]
+
+
+@pytest.mark.parametrize("line", ["我验了丙。", "我打算查验丙。", "丙是查杀吗？", "听说丙是金水。", "甲说丙是查杀。"])
+def test_unresolved_or_reported_check_is_not_the_speakers_divination(line):
+    state = _memory(_event(1, actor_id="P2", speech=line))
+    assert not any(c.kind == "check_claim" for c in state.claims)
+    assert state.beliefs["P3"].wolf_probability == 0.5
+
+
+def test_repetition_by_one_source_is_not_independent_evidence():
+    claim = _event(1, actor_id="P2", speech="我怀疑丙。")
+    repeat = _event(2, actor_id="P2", speech="我仍然怀疑丙。")
+    assert _memory(claim).beliefs["P3"] == _memory(claim, repeat).beliefs["P3"]
+    assert (
+        _memory(claim, repeat, _event(3, actor_id="P1", speech="我怀疑丙。")).beliefs["P3"]
+        == _memory(claim).beliefs["P3"]
+    )
+
+
+@pytest.mark.parametrize("wolf", [True, False])
+def test_public_claim_cannot_overwrite_private_result_or_change_another_actors_view(wolf):
+    check = _event(1, event_type="PRIVATE_INFO", visibility="private", kind="seer_result", target_id="P3", is_wolf=wolf)
+    speech = _event(2, actor_id="P2", speech="丙是金水。" if wolf else "丙是查杀。")
+    expected = _memory(check).beliefs["P3"]
+    state = _memory(check, speech)
+    assert state.beliefs["P3"] == expected
+    assert any(c.kind == "check_claim" for c in state.claims)
+    assert _memory(speech).beliefs["P3"].confidence < 1
+    restored = ActorMemoryState.from_dict(_memory(check).to_dict())
+    CognitiveMemoryReducer().update(restored, _request(events=(speech,)))
+    assert restored.beliefs["P3"] == expected
+
+
+def test_teammate_is_known_despite_public_doubt():
+    request = _request(events=(_event(1, actor_id="P3", speech="乙是金水。"),))
+    request.information_state.observation["known_wolves"] = [{"id": "P2"}]
+    service = ActorMemoryService()
+    service.prepare(request)
+    assert service.get_state(request.episode_id, "P1").beliefs["P2"].wolf_probability == 1
+
+
+def test_private_check_is_restored_from_verified_full_history_when_loading_old_memory():
+    check = _event(
+        1, event_type="PRIVATE_INFO", visibility="private", kind="seer_result", target_id="P3", is_wolf=False
+    )
+    old = _memory(check).to_dict()
+    old["beliefs"]["P3"].pop("private_result", None)
+    old["beliefs"]["P3"]["wolf_probability"] = 0.41
+    state = ActorMemoryState.from_dict(old)
+    reducer = CognitiveMemoryReducer()
+    speech = _event(2, actor_id="P2", speech="丙是查杀。")
+    request = _request(events=(check, speech))
+    reducer.update(state, request)
+    assert state.beliefs["P3"] == _memory(check).beliefs["P3"]
+    assert state.last_delta_event_count == 1
+    assert len(state.episodic) == 2
+
+
+def test_explicit_retraction_without_new_target_cancels_pending_pledge():
+    state = _memory(
+        _event(1, actor_id="P2", speech="我投丙。"), _event(2, actor_id="P2", speech="我收回刚才的票。"), _vote(3, "P1")
+    )
+    assert not any(c.kind == "contradiction" for c in state.claims)
+    assert next(c for c in state.claims if c.kind == "vote_commitment").retracted
+
+
+def test_new_vote_day_overrides_old_pledge_but_does_not_count_old_one_again():
+    prev = _event(1, actor_id="P2", speech="我投丙。")
+    now = dict(_event(3, actor_id="P2", speech="我投丙。"), day=2)
+    state = _memory(prev, _vote(2), now, _vote(4, "P1", day=2))
+    assert sum(c.kind == "contradiction" for c in state.claims) == 1
+    assert state.relationships["P2"].trust < 0
+
+
+def test_multiple_seat_commitments_in_one_sentence_do_not_count_as_settled():
+    request = _request(events=(_event(1, actor_id="P2", speech="我投3号。我投1号。"),))
+    for seat, player in enumerate(request.information_state.observation["players"], 1):
+        player["seat"] = seat
+    result = ActorMemoryService().prepare(request)
+    assert not any(c["kind"] == "vote_commitment" for c in result.information_state.private_memory[0]["recent_claims"])
+
+
+def test_memory_decay_depends_on_event_day_instead_of_request_batch():
+    first = (_event(1, actor_id="P2", speech="我投丙。"), _vote(2, "P1"))
+    second = dict(_event(3, actor_id="P2", speech="今天先听听。"), day=2)
+    request = _request(events=(*first, second))
+    request.information_state.observation["day"] = 2
+    fresh = ActorMemoryState(request.episode_id, "P1")
+    restored = ActorMemoryState.from_dict(_memory(*first).to_dict())
+    reducer = CognitiveMemoryReducer()
+    reducer.update(fresh, request)
+    reducer.update(restored, request)
+    assert fresh.relationships == restored.relationships
+    assert fresh.affect == restored.affect
+    assert fresh.beliefs == restored.beliefs
+
+
+def test_duplicate_vote_event_in_same_delivery_only_changes_trust_once():
+    pledge = _event(1, actor_id="P2", speech="我投丙。")
+    ballot = _vote(2)
+    assert _memory(pledge, ballot, ballot).relationships == _memory(pledge, ballot).relationships
+
+
+def test_private_or_hypothetical_role_claim_does_not_create_a_public_identity():
+    state = _memory(
+        _event(1, actor_id="P2", speech="如果我是预言家，我应该先验谁？"),
+        _event(2, actor_id="P2", visibility="private", speech="我是女巫。"),
+    )
+    assert not state.claims
+
+
+def test_withdrawing_vote_does_not_erase_a_separate_check():
+    state = _memory(
+        _event(1, actor_id="P2", speech="丙是查杀。"),
+        _event(2, actor_id="P2", speech="我投丙。"),
+        _event(3, actor_id="P2", speech="我收回刚才的票。"),
+        _vote(4, "P1"),
+    )
+    assert not next(c for c in state.claims if c.kind == "check_claim").retracted
+    assert next(c for c in state.claims if c.kind == "vote_commitment").retracted
+    assert not any(c.kind == "contradiction" for c in state.claims)
+
+
+def test_only_observer_who_can_refute_a_false_check_distrusts_the_speaker():
+    speech = _event(2, actor_id="P2", speech="丙是查杀。")
+    check = _event(
+        1, event_type="PRIVATE_INFO", visibility="private", kind="seer_result", target_id="P3", is_wolf=False
+    )
+    observer = _memory(speech)
+    seer = _memory(check, speech)
+    assert observer.relationships["P2"].trust == 0
+    assert seer.relationships["P2"].trust < 0
+    assert seer.claims == observer.claims
+    assert seer.evidence_graph == observer.evidence_graph
+    assert not any(c.kind == "contradiction" for c in seer.claims)
+    assert (
+        _memory(check, speech, _event(3, actor_id="P2", speech="丙是查杀。")).relationships["P2"]
+        == seer.relationships["P2"]
+    )
+
+
+def test_accused_villager_can_use_own_role_without_inventing_a_private_check():
+    service = ActorMemoryService()
+    req = _request(events=(_event(1, actor_id="P2", speech="甲是查杀。"),))
+    req.domain_metadata["alignment"] = "village"
+    result = service.prepare(req)
+    state = service.get_state(req.episode_id, "P1")
+    assert state.relationships["P2"].trust < 0
+    assert "P1" not in state.beliefs
+    assert not result.information_state.private_memory[0]["confirmed_private_facts"]
+
+
+def test_teammate_relationship_does_not_reset_when_no_events_arrive():
+    service = ActorMemoryService()
+    req = _request(events=(_vote(1, "P1"),))
+    req.information_state.observation["known_wolves"] = [{"id": "P2"}]
+    service.prepare(req)
+    state = service.get_state(req.episode_id, "P1")
+    prior = state.relationships["P2"].trust
+    service.prepare(req)
+    assert state.relationships["P2"].trust == prior

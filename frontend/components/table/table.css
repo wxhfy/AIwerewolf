@@ -1467,3 +1467,84 @@
 .firstChange strong {
   color: var(--accent);
 }
+
+.votePadOpen {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  margin-left: 14px;
+  font: 600 15px/2 var(--serif);
+  color: var(--red);
+}
+.votePad {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--detail);
+}
+.votePad .between {
+  margin-block: 14px 7px;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+}
+.votePad h3 {
+  font: 600 17px/1.6 var(--serif);
+  color: var(--ink);
+}
+.votePad .between button,
+.votePad em,
+.votePad tr[aria-current] {
+  color: var(--red);
+  font-style: normal;
+}
+.voteGuesses {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+  gap: 8px;
+}
+.voteGuesses label span {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  font-size: 13px;
+}
+.voteGuesses select {
+  width: 100%;
+  padding-inline: 6px;
+  background: transparent;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  min-height: 38px;
+  font-size: 16px;
+  color: var(--ink);
+}
+.votePad table {
+  width: 100%;
+  text-align: left;
+}
+.votePad :is(th, td) {
+  text-align: inherit;
+  padding: 5px 3px;
+  border-bottom: 1px solid var(--line);
+}
+.votePad :is(th, td:nth-child(2)) {
+  white-space: nowrap;
+  font-weight: 500;
+}
+.votePad tr[aria-current] {
+  background: #9e30210d;
+  font-weight: 600;
+}
+.votePad .lineBtn {
+  margin-top: 18px;
+  width: 100%;
+  min-height: 42px;
+}
+
+@media (max-width: 520px) {
+  .votePad :is(th, td) {
+    padding-block: 3px;
+  }
+  .voteGuesses {
+    row-gap: 5px;
+  }
+}

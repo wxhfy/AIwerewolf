@@ -111,8 +111,36 @@ async function play(seed, role, width) {
         await click("结束发言");
         await reach(".turnRow");
         await seat(4);
-        await confirm();
     }
+    const beforePlan = await savedGame();
+    const preview = page.getByRole("dialog", { name: "试排票型" });
+    assert.equal(await button("试排票型").count(), 1);
+    await click("试排票型");
+    await preview.waitFor();
+    const firstGuess = preview.locator("select").first();
+    const seatNo = (await firstGuess.getAttribute("aria-label")).split(" ")[0];
+    const guessChoices = await firstGuess.locator("option").evaluateAll(items => items.map(o => o.value));
+    assert(!guessChoices.includes(seatNo));
+    assert(guessChoices.includes("1"));
+    if (role === "村民") {
+        assert.equal(await preview.getByLabel("5 号假设投向").inputValue(), "4");
+        assert.equal(await preview.getByLabel("3 号假设投向").inputValue(), "0");
+    }
+    const rows = preview.locator("tbody tr");
+    const initial = await rows.allTextContents();
+    assert.equal(initial.length, await page.locator(".seat.legal").count());
+    await firstGuess.selectOption("1");
+    assert.notDeepEqual(await rows.allTextContents(), initial);
+    assert(await preview.evaluate(d => d.scrollWidth <= d.clientWidth));
+    await preview.getByRole("button", {name: "重置"}).click();
+    assert.deepEqual(await rows.allTextContents(), initial);
+    await page.keyboard.press("Escape");
+    await preview.waitFor({state: "hidden"});
+    assert.deepEqual(await savedGame(), beforePlan);
+    if (role === "村民") {
+        assert.equal(await page.locator(".seat.selected").count(), 1);
+        await confirm();
+    } else assert(await page.locator(".actionBtns .goldBtn").isDisabled());
     await click("票型");
     assert.equal(await log.locator(".voteTrial").count(), 0);
     await click("记事");

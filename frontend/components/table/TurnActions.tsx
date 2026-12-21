@@ -3,6 +3,8 @@ import { useState } from "react";
 import { PackCouncil, councilOrder } from "./PackCouncil";
 import { Option, Player, Prompt, Role, Turn, wolf } from "./model";
 import { instructions, verbs } from "./narration";
+import { VoteScratchpad } from "./VoteScratchpad";
+import type { votePlan } from "./votePlan";
 import { Icon } from "./Icon";
 
 type Props = {
@@ -13,7 +15,7 @@ type Props = {
   role?: Role;
   nightAction?: Turn;
   reply?: Turn;
-  firstVote: boolean;
+  plan?: ReturnType<typeof votePlan>;
   chosen?: Option;
   setChosen: (option?: Option) => void;
   send: (id: string, speech?: string) => void;
@@ -29,7 +31,7 @@ export function TurnActions({
   role,
   nightAction,
   reply,
-  firstVote,
+  plan,
   chosen,
   setChosen,
   send,
@@ -38,6 +40,7 @@ export function TurnActions({
 }: Props) {
   const [speech, setSpeech] = useState(() => readSession<string>(draftKey) || "");
   const [recipient, address] = useState(() => readSession<number>(draftKey + ".to"));
+  const [planning, setPlanning] = useState(false);
   const kind = prompt.kind;
   const updated = followups.findLast((e) => e.actor === reply?.actor)?.retort;
   const promise = updated ?? reply?.pledge;
@@ -241,11 +244,25 @@ export function TurnActions({
       {kind === "WOLF_TEAM_VOTE" && (
         <PackCouncil options={prompt.options} players={players} busy={busy} send={send} />
       )}
+      {planning && plan && (
+        <VoteScratchpad plan={plan} selected={chosen?.target} close={() => setPlanning(false)} />
+      )}
       <div className="turnRow">
         <div>
-          <strong>{instructions[kind]}</strong>
+          <strong>{plan?.runoff ? "加赛，选一名玩家" : instructions[kind]}</strong>
+          {plan && (
+            <button
+              type="button"
+              className="votePadOpen"
+              aria-haspopup="dialog"
+              onClick={() => setPlanning(true)}
+              disabled={busy}
+            >
+              <Icon name="pen" size={16} /> 试排票型
+            </button>
+          )}
           <small>
-            {kind === "VOTE" && firstVote && reply && !chosen
+            {plan && !plan.runoff && reply && !chosen
               ? `${statement}。你怎么选？`
               : kind === "SIGNUP"
                 ? "竞选者需要发言，未参选者投票。"

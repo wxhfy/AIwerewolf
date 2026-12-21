@@ -43,6 +43,8 @@ def test_advice_is_seen_only_by_candidate_on_eligible_turns(tmp_path, monkeypatc
     assert all(g["model_decisions"] == g["decisions"] and g["baseline_tips"] == 0 for g in (a, b))
     assert result["status"] == "needs_more_trials" and result["retained_version"] == "actor-v1"
     assert result["summary"]["pairs"] == 1
+    assert result["vote_preview"]["votes"] == sum(g["vote_preview"]["votes"] for g in (a, b)) > 0
+    assert result["vote_preview"]["unrecorded"] == 0
     # Seed 901 includes a sheriff election and a single eligible exile vote in each arm.
     votes = result["seer_votes"]
     for group in ("baseline", "prompted"):

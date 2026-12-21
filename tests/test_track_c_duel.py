@@ -287,3 +287,71 @@ def test_checkpoint_restores_scored_games_for_paired_comparison(tmp_path):
     assert comparison.mean_deltas["target_role_avg_score_delta"] == 0
     assert type(fresh) is type(restored) is GameMetrics
     assert restored.metadata["score_version"] == fresh.metadata["score_version"]
+    assert restored.metadata["decision_count"] == fresh.metadata["decision_count"] > 0
+    assert restored.metadata["llm_decision_count"] == fresh.metadata["llm_decision_count"] == 0
+
+
+def test_role_deck_overlap_is_rejected_before_any_model_call(monkeypatch):
+    from scripts.experiments import track_c_duel as duel
+
+    args = SimpleNamespace(
+        seed=32, pairs=10, stage="all", players=7, local_port=None, model_revision=None, checkpoint=None
+    )
+    # 40 与 44 号种子在七人局发出同一套牌，即使角色名称不同也不能重复计样。
+    monkeypatch.setattr(duel, "_recorded_match", lambda *args: pytest.fail("unexpected model work"))
+    with pytest.raises(ValueError, match="duplicate evaluation lineup"):
+        duel._run(args)
+
+
+def test_seer_and_wolf_holdouts_share_control_but_require_separate_adoption(monkeypatch):
+    from scripts.experiments import track_c_duel as duel
+    from tests.test_track_c_evolution import _metrics
+
+    args = SimpleNamespace(
+        seed=101,
+        pairs=10,
+        stage="all",
+        players=7,
+        local_port=8123,
+        model="test",
+        context_tokens=6000,
+        model_revision=None,
+        checkpoint=None,
+    )
+    calls = []
+
+    def run(args, seed, arm, fingerprint):
+        calls.append((seed, arm))
+        control = arm == "baseline"
+        metric = _metrics(arm, 50 if control else 70, 0.3 if control else 0.6)
+        metric.game_id = f"{seed}-{arm}"
+        metric.metadata.update(tournament_seed=seed, score_version="v5", decision_count=1, llm_decision_count=1)
+        from dataclasses import replace
+
+        metric.player_scores.append(replace(metric.player_scores[0], role="Werewolf", alignment="wolf", player_id="p2"))
+        applied = int(not control and not (missing_seer_evidence and arm == "Seer"))
+        return metric, {
+            **dict.fromkeys(duel._totals([]), 0),
+            "decisions": 1,
+            "model_decisions": 1,
+            "interventions": applied,
+            "adopted": applied,
+            "winner": arm if arm in ("village", "wolf") else "wolf",
+            "arm": arm,
+            "seed": seed,
+            "lineup": f"lineup-{seed}",
+        }
+
+    monkeypatch.setattr(duel, "_recorded_match", run)
+    for missing_seer_evidence in (True, False):
+        calls.clear()
+        report = duel._run(args)
+        assert len(calls) == len(set(calls)) == 80
+        assert report["held_out_lineups"] == 30
+        for key, role in (("regression", "Werewolf"), ("seer_regression", "Seer")):
+            result = report[key]
+            assert result["role"] == role
+            assert result["comparison"]["num_seeds"] == 20
+            assert result["policy_diagnostic_only"]["status"] == "promoted"
+            assert {g["arm"] for g in result["games"]} == {"baseline", role}
+        assert report["status"] == ("needs_more_trials" if missing_seer_evidence else "promoted")

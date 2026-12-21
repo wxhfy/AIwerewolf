@@ -166,3 +166,19 @@ def test_evaluation_lineups_must_be_distinct_and_held_out(tmp_path):
     tips, stats = build_snapshot([path], 7, evaluation_seeds=[901, 902])
     assert tips and stats["held_out_lineups"] == 2
     assert "seat" not in json.dumps(stats)
+
+
+@pytest.mark.parametrize("change", [{"seat_no": 2}, {"role": "unknown"}, {"role": "Werewolf"}])
+def test_malformed_source_cannot_masquerade_as_a_held_out_lineup(tmp_path, change):
+    path = _history(tmp_path / "bad.sqlite", 1, 2)
+    engine = create_engine(f"sqlite:///{path}")
+    with Session(engine) as db:
+        player = db.query(Player).filter(Player.game_id == "private-match-1", Player.seat_no == 1).one()
+        for key, value in change.items():
+            if key == "role" and player.role == value:
+                value = "Villager"
+            setattr(player, key, value)
+        db.commit()
+    engine.dispose()
+    tips, stats = build_snapshot([path], 7, evaluation_seeds=[901])
+    assert tips == {} and stats["source_games"] == 0

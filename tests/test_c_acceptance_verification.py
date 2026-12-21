@@ -628,7 +628,7 @@ def test_c9b_tournament_runner_runs_real_fixed_20_seed_games() -> None:
 def test_c10_acceptance_policy_promotes_or_rejects() -> None:
     policy = AcceptancePolicy()
 
-    # Should accept: clear improvement
+    # Aggregate improvement without paired evidence requires more trials.
     comparison_good = ABComparison(
         baseline_version="v1",
         candidate_version="v2",
@@ -644,7 +644,7 @@ def test_c10_acceptance_policy_promotes_or_rejects() -> None:
         invalid_action_rate=0.0,
     )
     decision_good = policy.decide(comparison_good)
-    assert decision_good.accepted
+    assert not decision_good.accepted and decision_good.status == "needs_more_trials"
     assert "no information leaks" in decision_good.satisfied_conditions
     assert "no invalid actions" in decision_good.satisfied_conditions
 

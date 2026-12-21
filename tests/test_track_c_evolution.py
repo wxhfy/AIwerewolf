@@ -611,15 +611,16 @@ def test_version_manager_promotes_and_rolls_back_candidate() -> None:
     assert manager.active_card("Seer").version == "seer_v1"
 
 
-def test_tournament_acceptance_promotes_clear_improvement() -> None:
+def test_legacy_summary_shows_improvement_but_cannot_promote() -> None:
     baseline = [_metrics("seer_v1", 60.0, 0.50, critical=True), _metrics("seer_v1", 62.0, 0.52, critical=True)]
     candidate = [_metrics("seer_v2_candidate", 72.0, 0.70), _metrics("seer_v2_candidate", 74.0, 0.72)]
 
     comparison = TournamentRunner().compare_metrics("seer_v1", "seer_v2_candidate", baseline, candidate)
     decision = AcceptancePolicy().decide(comparison)
 
-    assert comparison.accepted
-    assert decision.accepted
+    assert comparison.winner == "candidate"
+    assert not comparison.accepted
+    assert not decision.accepted and decision.status == "needs_more_trials"
     assert comparison.target_role_avg_score_delta >= 3.0
     assert comparison.role_task_score_delta >= 3.0
     assert comparison.critical_mistakes_delta < 0
@@ -658,7 +659,9 @@ def test_evolution_pipeline_exports_summary(tmp_path) -> None:
     assert summary.approved_report_count == 1
     assert summary.knowledge_doc_count > 0
     assert summary.candidate_patch_count > 0
-    assert summary.promoted_versions or summary.rolled_back_versions
+    assert not summary.promoted_versions
+    assert not summary.rolled_back_versions
+    assert summary.needs_more_trials_versions == ["seer_v2_candidate"]
     assert json.loads(path.read_text(encoding="utf-8"))
     assert payload["knowledge_doc_count"] == summary.knowledge_doc_count
 
@@ -742,6 +745,9 @@ def test_tournament_run_seed_injects_strategy_patch_into_llm_game() -> None:
     candidate_total = sum(score.adjusted_final_score for score in candidate_metric.player_scores)
     assert baseline_metric.metadata["runner_mode"] == "llm_engine"
     assert candidate_metric.metadata["runner_mode"] == "llm_engine"
+    assert baseline_metric.metadata["strategy_patch_prompt_count"] == 0
+    assert candidate_metric.metadata["strategy_patch_prompt_count"] > 0
+    assert candidate_metric.metadata["strategy_patch_wrong_role_count"] == 0
     assert candidate_metric.metadata["strategy_patch_applied"] is True
     assert candidate_metric.metadata["strategy_bias_sections"] == ["vote_policy"]
     assert "strategy_patch_perturbation" not in candidate_metric.metadata
@@ -809,7 +815,7 @@ def test_paired_computes_camp_win_delta_for_wolf_role() -> None:
         metric.player_scores[0].role = "Werewolf"
     paired = TournamentRunner().compare_paired_seed_results(baseline, candidate, target_role="Werewolf")
     assert paired.camp_win_rate_delta == 1
-    assert AcceptancePolicy().decide(evolution_comparison=paired).accepted
+    assert AcceptancePolicy().decide(evolution_comparison=paired).status == "needs_more_trials"
 
 
 def test_missing_evidence_or_missing_target_cannot_win_paired_comparison():
@@ -851,3 +857,165 @@ def test_pipeline_records_actual_rollback_and_uses_one_version_manager():
     version = pipeline.loop.version_manager.versions[summary.rolled_back_versions[0]]
     assert version.status == "rolled_back"
     assert pipeline.loop.version_manager.active_card(version.role).version == version.parent
+
+
+def _paired_samples(count=20):
+    baseline = [_metrics("before", 50, 0.3) for _ in range(count)]
+    candidate = [_metrics("after", 70 + i, 0.8) for i in range(count)]
+    for side in (baseline, candidate):
+        for seed, metric in enumerate(side):
+            metric.game_id = f"{metric.metadata['strategy_version']}-{seed}"
+            metric.metadata.update(tournament_seed=seed, score_version="v5", decision_count=1, llm_decision_count=1)
+    return baseline, candidate
+
+
+def test_paired_approval_requires_twenty_independent_explicit_seeds():
+    runner = TournamentRunner()
+    for case in (
+        "complete",
+        "short",
+        "implicit",
+        "reused_game",
+        "mixed_score",
+        "mixed_arms",
+        "simulated",
+        "unknown_source",
+    ):
+        left, right = _paired_samples(19 if case == "short" else 20)
+        if case == "implicit":
+            for metric in left + right:
+                metric.metadata.pop("tournament_seed")
+        elif case == "reused_game":
+            right[3].game_id = left[6].game_id
+        elif case == "mixed_score":
+            left[1].metadata["score_version"] = "v4"
+            right[1].metadata["score_version"] = "v4"
+        elif case == "mixed_arms":
+            right[2].metadata["strategy_version"] = "before"
+        elif case == "simulated":
+            right[4].metadata.update(runner_mode="llm_engine", llm_source_rate=0.0, llm_decision_count=0)
+        elif case == "unknown_source":
+            left[3].metadata.pop("llm_decision_count")
+        paired = runner.compare_paired_seed_results(left, right, target_role="Seer")
+        decision = AcceptancePolicy().decide(evolution_comparison=paired)
+        assert decision.status == ("promoted" if case == "complete" else "needs_more_trials"), case
+        assert decision.accepted == (case == "complete")
+
+
+def test_paired_interval_is_stable_under_reordering_and_does_not_consume_global_random():
+    import random
+
+    left, right = _paired_samples()
+    runner = TournamentRunner()
+    before = random.getstate()
+    direct = runner.compare_paired_seed_results(left, right, target_role="Seer")
+    reversed_arms = runner.compare_paired_seed_results(left[::-1], right, target_role="Seer")
+    assert random.getstate() == before
+    assert direct.bootstrap_ci == reversed_arms.bootstrap_ci
+
+
+def test_real_tournament_measures_model_provenance_for_its_simulated_calls():
+    metrics = TournamentRunner()._run_seed(seed=7, strategy_version="seer_v1", target_role="Seer")
+    assert metrics.metadata["decision_count"] > 0
+    assert metrics.metadata["llm_decision_count"] == metrics.metadata["llm_source_rate"] == 0
+    assert metrics.metadata["info_leak_count_scope"] == "Track B public speech risk flags"
+
+
+def test_version_activation_requires_evidence_for_the_candidate_under_review():
+    from backend.eval.evolution import SimpleEvolutionLoop
+
+    for correct_version in (False, True):
+        loop = SimpleEvolutionLoop()
+        patch = loop.run_cycle([_approved_report()]).candidate_patches[0]
+        left, right = _paired_samples()
+        for item in left:
+            item.metadata["strategy_version"] = patch.from_version
+        for arm in (left, right):
+            for item in arm:
+                item.metadata.update(
+                    target_role=patch.target_role,
+                    strategy_patch_prompt_count=int(arm is right),
+                    strategy_patch_wrong_role_count=0,
+                )
+        if correct_version:
+            for item in right:
+                item.metadata["strategy_version"] = patch.to_version
+        result = loop.ab_compare(
+            left,
+            right,
+            baseline_version=patch.from_version,
+            candidate_version=patch.to_version,
+            target_role=patch.target_role,
+            patch=patch,
+        )
+        assert result.accepted is correct_version
+        assert loop.version_manager.active_card(patch.target_role).version == (
+            patch.to_version if correct_version else patch.from_version
+        )
+
+
+def test_incomplete_paired_statistics_do_not_default_to_an_acceptable_interval():
+    left, right = _paired_samples()
+    for mutation in ("no_interval", "repeated_seed", "missing_pair", "invalid_interval", "missing_average"):
+        paired = TournamentRunner().compare_paired_seed_results(left, right, target_role="Seer")
+        if mutation == "no_interval":
+            paired.bootstrap_ci.clear()
+        elif mutation == "repeated_seed":
+            paired.paired_results[0].seed = paired.paired_results[1].seed
+        elif mutation == "missing_pair":
+            paired.paired_results.pop()
+        elif mutation == "invalid_interval":
+            paired.bootstrap_ci["target_role_avg_score_delta"] = [0.4, 0.3]
+        else:
+            paired.mean_deltas.pop("role_task_score_delta")
+        decision = AcceptancePolicy().decide(evolution_comparison=paired)
+        assert not decision.accepted and decision.status == "needs_more_trials", mutation
+
+
+def test_custom_runner_cannot_invent_patch_delivery_or_relabel_a_game():
+    import pytest
+
+    sample = _metrics("after", 80, 0.8)
+    runner = TournamentRunner(game_runner=lambda *_: sample)
+    ops = [PatchOperation("add", "vote_policy", "核对票型", "测试")]
+    measured = runner._run_seed(123, "after", "Seer", strategy_patch_ops=ops)
+    assert not measured.metadata.get("strategy_patch_applied")
+    assert "tournament_seed" not in measured.metadata
+    sample.metadata["tournament_seed"] = 99
+    with pytest.raises(ValueError, match="seed"):
+        runner._run_seed(123, "after", "Seer")
+    with pytest.raises(ValueError, match="version"):
+        runner._run_seed(99, "before", "Seer")
+
+
+def test_patch_promotion_needs_delivery_to_target_role_only_and_never_to_controls():
+    from backend.eval.evolution import SimpleEvolutionLoop
+
+    for missing in ("none", "one", "all", "baseline", "other_role"):
+        loop = SimpleEvolutionLoop()
+        patch = loop.run_cycle([_approved_report()]).candidate_patches[0]
+        left, right = _paired_samples()
+        for group, version in ((left, patch.from_version), (right, patch.to_version)):
+            for item in group:
+                item.metadata.update(
+                    strategy_version=version,
+                    target_role=patch.target_role,
+                    strategy_patch_prompt_count=int(group is right),
+                    strategy_patch_wrong_role_count=0,
+                )
+        if missing == "baseline":
+            left[1].metadata["strategy_patch_prompt_count"] = 1
+        elif missing == "other_role":
+            right[0].metadata["strategy_patch_wrong_role_count"] = 1
+        elif missing in ("one", "all"):
+            for item in right[: 1 if missing == "one" else 20]:
+                item.metadata.pop("strategy_patch_prompt_count")
+        result = loop.ab_compare(
+            left,
+            right,
+            baseline_version=patch.from_version,
+            candidate_version=patch.to_version,
+            target_role=patch.target_role,
+            patch=patch,
+        )
+        assert result.accepted == (missing == "none"), missing

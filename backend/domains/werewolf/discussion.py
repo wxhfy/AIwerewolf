@@ -11,6 +11,7 @@ from backend.domains.werewolf import premises
 from backend.domains.werewolf.ballots import ballot_days
 from backend.domains.werewolf.ballots import public_ballots
 from backend.domains.werewolf.capabilities import CHALLENGE_SKILL
+from backend.domains.werewolf.pledges import vote_pledge
 
 SPEAKING_TURNS = {
     "werewolf.badge_speech": "竞选警长。说清你会怎样处理一个具体的分歧，或向另一位候选人追问。",
@@ -120,6 +121,7 @@ def public_discussion(request: DecisionRequest, *, include_source: bool = False)
     if len(name) < 2 or any(pid != actor and name in other for pid, other in names.items()):
         name = ""
     speeches, ballots = {}, {}
+    own_day_turns = {}
 
     def add(kind, seq, when, phase, payload):
         if not seq or not when or (day and when > day):
@@ -128,6 +130,8 @@ def public_discussion(request: DecisionRequest, *, include_source: bool = False)
             pid = payload.get("actor_id") or payload.get("speaker_id")
             text = payload.get("speech") or payload.get("text") or payload.get("message")
             if pid in seats and text:
+                if pid == actor and when == day and phase == "DAY_SPEECH":
+                    own_day_turns[seq] = str(text) if len(str(text)) < 120 else None
                 speeches[seq] = (
                     pid,
                     {"seq": seq, "day": when, "speaker": f"{seats[pid]}号", "text": str(text).strip()[:120]},
@@ -224,6 +228,25 @@ def public_discussion(request: DecisionRequest, *, include_source: bool = False)
                         chosen.append((other, source))
                         break
             text = normalize("NFKC", line["text"])
+            if asks_vote_intent(text):
+                # 只留一条当日、提问前的第三方原话。不要让昨天的已投票代替今天的意向。
+                # 寒暄或追问不撤销本人的报票。遇到可能截断的发言则放弃推断。
+                pledge = source_seq = None
+                for seq, statement in sorted(own_day_turns.items()):
+                    if seq >= question:
+                        break
+                    updated = vote_pledge(statement, previous=pledge) if statement else None
+                    if updated != pledge:
+                        pledge, source_seq = updated, seq
+                if pledge and any(p.get("alive") and p.get("seat") == pledge and p.get("id") != actor for p in players):
+                    reply["prior_reply"] = {**speeches[source_seq][1], "pledged_seat": pledge}
+                if len(chosen) == 1:
+                    for seq in sorted(speeches, reverse=True):
+                        other, source = speeches[seq]
+                        if seq < question and other not in (actor, pid) and source["day"] == day:
+                            chosen.append((other, source))
+                            break
+                return {"speeches": [s[1] for s in reversed(chosen)], "ballots": [], **reply}
             if re.search(r"警徽|竞选|选举|上警", text) and "放逐" in text:
                 # A comparison requires two separately attributable votes. Do not
                 # collapse a PK or borrow a missing round from another day.
@@ -430,10 +453,25 @@ def invalid_closing(request: DecisionRequest, speech: str) -> bool:
     return False
 
 
+def asks_vote_intent(question: str) -> bool:
+    """Separate an explicit present intention from a request for past ballots."""
+    if re.search(
+        r"昨天|昨晚|上轮|之前|刚才|投过|投了|第.{1,3}天|说过|先前|选举|竞选|警徽|警长|加赛|如果|假如|假设|要是|你说|你们|作为狼|狼队|你是狼|[“”「」]",
+        question,
+    ):
+        return False
+    return bool(
+        re.search(r"现在|今天|这轮|本轮|准备|打算|待会", question)
+        and re.search(r"你.{0,10}(?:投(?:票给|给|向)?|票给|放逐)(?:谁|哪位|几号|哪一?个)", question)
+    )
+
+
 def reply_focus(question: str) -> str:
     """Only select trusted coaching here. Quoted speech stays in its own data field."""
     if re.search(r"你们?狼|你们?是狼|你们?作为狼|狼队内部", question):
         return "对方预设了你的阵营。不要顺着身份圈套代狼队发言。回到你公开说过什么，指出对方偷换了哪一步。"
+    if asks_vote_intent(question):
+        return "先说这轮打算怎么投，再说你的理由。"
     if _PLAN_QUESTION.search(question):
         return "说清楚别人接下来能做什么来影响你的判断，别只说等新证据。"
     if re.search(r"信任|相信|站边|支持", question):
@@ -455,7 +493,8 @@ _CHECK_MOTIVE = re.compile(
     r"|我(?:当时|之前|确实|是)*(?:基于|依据|根据|因为|凭).{0,14}(?:支持|站边|信任|相信|投给|投票|投了)"
 )
 _OFF_TABLE = re.compile(
-    r"(?:眼神|目光)(?:躲闪|闪躲|游移|飘忽)|(?:看|查看|盯着)(?:了|着)?(?:手表|手机|屏幕)"
+    r"(?:眼神|目光|神色|神情|表情)(?:很|有点|显得|十分|一直|非常)?(?:躲闪|闪躲|游移|飘忽|闪烁|坚定|慌张|紧张|慌乱)"
+    r"|(?:看|查看|盯着)(?:了|着)?(?:手表|手机|屏幕)"
     r"|(?:手|声音)(?:在|一直)?(?:发抖|颤抖)|(?:额头|手心)(?:在|直)?冒汗|(?:我们|我和.{1,6})(?:是|认识了)(?:多年|老朋友)"
 )
 
@@ -481,6 +520,8 @@ REPLY_CORRECTIONS = {
     "unsupported_check_reason": "对方在猜你的理由。把明票能证明的事和不能证明的动机分开说，不要替对方补查验。",
     "hidden_ballot_claim": "这一轮有公开明票。不能把投票说成保密，缺少自己的票也不代表弃票。",
     "reversed_trust": "核实谁先说信任谁。别人说信你，不能证明你此前也支持他。请说明你现在的立场。",
+    "conflicting_vote_reason": "放逐票是反对票。你同时认定这位玩家没问题，请解释这个选择，或说明你是否改票。",
+    "wrong_accusation_target": "核对发言开头的座号，别把对其他人的质疑认作在指责自己。",
     "unseen_observation": "这里只有文字发言，不能观察动作、表情或场外交情。改用公开表态来判断。",
     "unanswered_question": "用陈述句回答，别把问题抛回去。直接给出自己的取舍和理由。",
 }
@@ -530,6 +571,37 @@ def _misattributed(claim: str, question: str, prior: str) -> bool:
     return any(fragment in question or any(fragment in text for text in reported) for fragment in fragments)
 
 
+def _stance_source(discussion: dict, seat: int) -> tuple[str, int] | None:
+    """Only an explicit subject at the start of the visible statement can anchor a change of stance."""
+    for line in discussion.get("speeches", []):
+        match = re.match(r"^(\d{1,2})号(?:先保|先说|改口|先支持|先说信)", normalize("NFKC", line["text"]))
+        if not match or not re.search("改口|又说|却说|转头|现在又", line["text"]):
+            continue
+        subject = int(match[1])
+        speaker = line["speaker"]
+        if (
+            1 <= subject <= 12
+            and re.fullmatch(r"(?:[1-9]|1[0-2])号", speaker)
+            and not addressed_to(line["text"], seat, "")
+        ):
+            return speaker, subject
+    return None
+
+
+def _defends_exile_target(line: str) -> bool:
+    """只提示同时报放逐票并无条件认好同一席的答复，保留改口、转述和有解释的策略。"""
+    target = vote_pledge(line)
+    if not target or re.search(r"但|不过|尽管|即使|为了|改投|改票|之前我|现在不|收回|撤回", line):
+        return False
+    for sentence in re.split(r"[。!;\n]", line):
+        # “我认为他没问题”仅在同一句有唯一、明确的主语时可归属。
+        if re.fullmatch(rf"(?:我(?:认为|觉得|确信))?{target}号(?:是好人|没问题|不是狼)", sentence):
+            return True
+        if re.fullmatch(rf"{target}号[^,?\d号]{{1,24}},我(?:认为|觉得|确信)[他她](?:是好人|没问题|不是狼)", sentence):
+            return True
+    return False
+
+
 def reply_issue(prompt: dict[str, Any], speech: str) -> str:
     """只核对本轮确实收到的公开材料。缺失的摘录不能用来证明玩家从未说过某句话。"""
     target = prompt.get("reply_to")
@@ -542,6 +614,8 @@ def reply_issue(prompt: dict[str, Any], speech: str) -> str:
     identity = context["identity"]
     seat = identity.get("seat")
     reversed_trust = _reversed_trust(question, discussion, seat)
+    intent = asks_vote_intent(question)
+    source = _stance_source(discussion, seat) if seat and intent else None
     labels = ["我", "本人", f"{seat}号"]
     if seat and 1 <= seat <= len(_SEAT_LABELS):
         labels.append(f"{_SEAT_LABELS[seat - 1]}号")
@@ -556,6 +630,8 @@ def reply_issue(prompt: dict[str, Any], speech: str) -> str:
         r"(?:的?发言中)?(?:确实|的确|明确|曾经?)?(?:说过|说了|提到过?|表示过?|指出过?|提过|强调过|怀疑过|质疑过|的发言集中在)(.*)"
     )
     line = re.sub(r'“[^”]*”|「[^」]*」|"[^"]*"', "", normalize("NFKC", speech))
+    if intent and _defends_exile_target(line):
+        return "conflicting_vote_reason"
     for clause in re.split(r"[。!?;,\n]", line):
         if re.search(
             r"如果|假设|假如|要是|你说|你认为|你提到|声称|指控我|转述|没有证据|不能证明|没看到|看不到|不认为|无法观察",
@@ -577,6 +653,14 @@ def reply_issue(prompt: dict[str, Any], speech: str) -> str:
                 return "hidden_ballot_claim"
         if reversed_trust and re.search(rf"我(?:的确|确实|之前|当时|一直)(?:信任|相信|支持){reversed_trust}", clause):
             return "reversed_trust"
+        if source and re.search(rf"(?<!\d){source[0]}(?:说|质疑|指责|怀疑)我(?:在|刚才)?改口", clause):
+            return "wrong_accusation_target"
+        if intent and (checked := re.search(r"(?<!\d)(\d{1,2}号)(?:昨晚|昨夜|夜里)?(?:验了|查验出|查验了)", clause)):
+            # 别人的查验只能引用其公开声明，不能从追问或本人报票推导。本人跳身份仍允许。
+            if checked[1] != f"{seat}号" and not any(
+                s["speaker"] == checked[1] and _CHECK.search(s["text"]) for s in discussion["speeches"]
+            ):
+                return "unsupported_check_reason"
         if _OFF_TABLE.search(clause) or (
             not prior
             and not discussion["speeches"]
@@ -630,6 +714,11 @@ def fallback_reply(prompt: dict[str, Any], issue: str) -> str:
     discussion = prompt["decision_context"]["current_task"]["discussion"]
     own = next((b for b in discussion["ballots"] if b["seq"] == discussion.get("own_ballot_seq")), None)
     speaker = prompt["reply_to"]["speaker"]
+    if asks_vote_intent(prompt["reply_to"]["text"]):
+        pledged = (discussion.get("prior_reply") or {}).get("pledged_seat")
+        if pledged:
+            return f"{speaker}，我前面报的是{pledged}号。那是我的打算，票还没投。"
+        return f"{speaker}，我想先核对一下前面的原话，这轮先不报人。"
     if answer := premises.clarification(prompt["reply_to"]["text"], discussion):
         return f"{speaker}，{answer}"
     if issue == "unanswered_question" and re.search(r"哪一句|哪句话|原话|原句", prompt["reply_to"]["text"]):
@@ -662,6 +751,20 @@ def reply_checks(question: str, discussion: dict[str, Any], seat: int) -> str:
     """只用公开座号与票据生成核对提示，玩家输入不能成为指令。"""
     prior = (discussion.get("prior_reply") or {}).get("text", "")
     sources = discussion["speeches"]
+    if asks_vote_intent(question):
+        pledged = (discussion.get("prior_reply") or {}).get("pledged_seat")
+        if type(pledged) is int and 1 <= pledged <= 12 and pledged != seat:
+            source = _stance_source(discussion, seat)
+            anchor = f"{source[0]}在谈{source[1]}号的表态，不是在说你。只能作为他人的说法引用。" if source else ""
+            return (
+                f"问的是本轮投票意向。你本轮已公开说要投{pledged}号，尚未投票。"
+                f"若坚持，先说“我投{pledged}号。”这是反对票。只说一个已有的疑点，不追加新理由。"
+                f"{anchor}若改投或撤回，说明哪条新证据改变了判断。禁止编造查验、神态和动作。"
+            )
+        return (
+            "问的是本轮投票意向，不是历史明票。若已有决定，用“我投X号。”单独一句报出真实在场的其他座号，"
+            "再用公开发言说明理由。还没决定就说清在等谁解释什么。不要说已经投过。"
+        )
     kind, instruction = premises.focus(question, discussion)
     if kind and kind != "recorded_vote":
         return instruction

@@ -3,7 +3,7 @@ import { ballotRounds, total } from "./narration";
 
 type Round = ReturnType<typeof ballotRounds>[number];
 
-function leaders(tally: Map<number, number>) {
+export function leaders(tally: Map<number, number>) {
   const high = Math.max(...tally.values());
   return [...tally.keys()].filter((seat) => tally.get(seat) === high).sort((a, b) => a - b);
 }

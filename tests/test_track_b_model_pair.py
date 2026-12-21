@@ -441,3 +441,25 @@ def test_truncated_vote_reaches_real_repair_before_resolution_is_counted(repair_
     stages = {s["stage"]: s for s in calls["by_stage"]}
     assert stages["initial"]["truncated"] == stages["initial"][resolution] == 1
     assert stages["repair"]["completed"] == 1 and stages["repair"]["truncated"] == 0
+
+
+def test_vote_preview_delivery_counts_distinguish_clipped_and_missing_receipts():
+    def row(status, **flags):
+        return SimpleNamespace(
+            phase="DAY_VOTE",
+            request="VOTE",
+            fallback_used=False,
+            is_valid=True,
+            metadata={"context_budget": {"vote_preview": status}, **flags},
+        )
+
+    rows = [row("included"), row("included", policy_overridden=True), row("pruned"), row("unavailable"), row(None)]
+    rows.append(SimpleNamespace(phase="DAY_BADGE_ELECTION", request="BADGE_ELECTION"))
+    assert bench.vote_preview_counts(rows) == {
+        "votes": 5,
+        "included": 2,
+        "pruned": 1,
+        "unavailable": 1,
+        "unrecorded": 1,
+        "included_unassisted": 1,
+    }

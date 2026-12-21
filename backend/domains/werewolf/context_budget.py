@@ -78,6 +78,11 @@ class ContextTokenBudgetManager:
                 len(item["content"]) for item in decision.get("external_knowledge") or [] if self._is_phase_advice(item)
             ),
         }
+        if (decision.get("situation") or {}).get("decision_kind") == "werewolf.vote":
+            frame = decision["current_task"]["decision_frame"]
+            manifest["context_budget"]["vote_preview"] = (
+                "included" if "vote_preview" in frame else "pruned" if pruned["vote_preview"] else "unavailable"
+            )
         return result
 
     @staticmethod
@@ -114,7 +119,7 @@ class ContextTokenBudgetManager:
                 value = decision.get(key)
                 if isinstance(value, dict):
                     if key == "current_task" and isinstance(value.get("decision_frame"), dict):
-                        for name in ("last_public_position", "later_speeches"):
+                        for name in ("last_public_position", "later_speeches", "vote_preview"):
                             value["decision_frame"].pop(name, None)
                     if key == "current_task" and "discussion" in value:
                         value["discussion"] = {"speeches": [], "ballots": []}
@@ -181,6 +186,10 @@ class ContextTokenBudgetManager:
         if isinstance(task, dict):
             frame = task.get("decision_frame") or {}
             if isinstance(frame, dict):
+                if "vote_preview" in frame:
+                    candidates.append(
+                        (("decision_context", "current_task", "decision_frame", "vote_preview"), "vote_preview", 52)
+                    )
                 for key, priority in (("later_speeches", 72), ("last_public_position", 78)):
                     if key in frame:
                         candidates.append(

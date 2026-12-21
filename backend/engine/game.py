@@ -49,7 +49,9 @@ from backend.engine.rules import build_players
 from backend.engine.rules import get_role_configuration
 from backend.engine.summary import build_day_summary
 from backend.engine.visibility import Visibility
+from backend.engine.voting import day_voters
 from backend.engine.voting import top_targets
+from backend.engine.voting import vote_weight
 from backend.engine.voting import weighted_tally
 
 
@@ -1977,7 +1979,7 @@ class WerewolfGame:
         return tied[0]
 
     def _vote_weight(self, voter_id: str) -> float:
-        return 1.5 if self.state.badge.holder_id == voter_id else 1.0
+        return vote_weight(self.state, voter_id)
 
     def _weighted_tally(self, votes: dict[str, str]) -> dict[str, float]:
         return weighted_tally(votes, self._vote_weight)
@@ -1991,15 +1993,7 @@ class WerewolfGame:
         return top_targets(counts)
 
     def _eligible_day_voters(self) -> list[Player]:
-        alive = [
-            player
-            for player in self.state.alive_players
-            if not (player.role == Role.IDIOT and self.state.abilities.idiot_revealed)
-        ]
-        if not self.state.pk_targets:
-            return alive
-        pk_set = set(self.state.pk_targets)
-        return [player for player in alive if player.id not in pk_set]
+        return day_voters(self.state)
 
     def _set_phase(self, phase: Phase) -> None:
         with self._shared_lock:

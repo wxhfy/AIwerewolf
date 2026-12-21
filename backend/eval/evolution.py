@@ -106,6 +106,7 @@ class EvolutionComparison:
     total_unattributed_fallback_count: int = 0
     invalid_rate_only_games: int = 0
     incomplete_seeds: list[int] = field(default_factory=list)
+    promotion_gaps: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -454,6 +455,7 @@ class EvolutionSummary:
     promoted_versions: list[str]
     rolled_back_versions: list[str]
     leaderboard: dict[str, Any] | None = None
+    needs_more_trials_versions: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -2384,6 +2386,7 @@ class VersionManager:
 class AcceptancePolicy:
     """v2: hard safety gates + improvement conditions + needs_more_trials."""
 
+    MIN_PAIRED_SEEDS = 20
     CAMP_WIN_RATE_FLOOR_DELTA = -0.05
     ROLE_TASK_DEGRADATION_FLOOR = 0.0
     IMPROVEMENT_MIN_DELTA = 0.03
@@ -2479,47 +2482,55 @@ class AcceptancePolicy:
                 failed_conditions=failed,
             )
 
+        # 汇总分只用于展示，缺少逐种子证据时不能变成晋升结论。
+        if evolution_comparison is None:
+            return AcceptanceDecision(
+                status="needs_more_trials",
+                passed_hard_gates=True,
+                hard_gate_results=hard_results,
+                satisfied_conditions=satisfied,
+                failed_conditions=failed,
+                reason="Aggregate comparison lacks paired evidence",
+                recommended_action="Run comparable held-out pairs",
+            )
+
+        ec = evolution_comparison
+        gaps = list(ec.promotion_gaps)
+        if ec.num_seeds < self.MIN_PAIRED_SEEDS:
+            gaps.append(f"requires at least {self.MIN_PAIRED_SEEDS} paired seeds")
+        seeds = [item.seed for item in ec.paired_results]
+        if len(seeds) != ec.num_seeds or any(type(x) is not int for x in seeds) or len(set(seeds)) != len(seeds):
+            gaps.append("missing or repeated paired results")
+        md = ec.mean_deltas
+        required = ("target_role_avg_score_delta", "role_task_score_delta", "critical_mistakes_delta")
+        if not all(key in md and math.isfinite(md[key]) for key in required):
+            gaps.append("missing or invalid paired mean")
+        ci = ec.bootstrap_ci.get("target_role_avg_score_delta", [])
+        if len(ci) != 2 or not all(math.isfinite(x) for x in ci) or ci[0] > ci[1]:
+            gaps.append("missing or invalid target score interval")
+        if gaps:
+            return AcceptanceDecision(
+                status="needs_more_trials",
+                passed_hard_gates=True,
+                hard_gate_results=hard_results,
+                reason="; ".join(gaps),
+                recommended_action="Re-run comparable held-out pairs",
+            )
+
         # ----- Improvement Conditions (at least 2/4) -----
-        if evolution_comparison is not None:
-            ec = evolution_comparison
-            md = ec.mean_deltas
-            imp_results["target_role_avg_score_delta >= 0.03"] = (
-                md.get("target_role_avg_score_delta", 0.0) >= self.IMPROVEMENT_MIN_DELTA
-            )
-            imp_results["role_task_score_delta >= 0.03"] = (
-                md.get("role_task_score_delta", 0.0) >= self.IMPROVEMENT_MIN_DELTA
-            )
-            imp_results["critical_mistakes_delta <= -0.10"] = (
-                md.get("critical_mistakes_delta", 0.0) <= self.MISTAKE_MIN_DELTA
-            )
-            min_non_degraded = max(1, int(ec.num_seeds * self.NON_DEGRADED_RATIO))
-            imp_results[f"non_degraded_seeds >= {min_non_degraded}"] = (
-                ec.candidate_non_degraded_seed_count >= min_non_degraded
-            )
-        else:
-            md = {
-                "target_role_avg_score_delta": comparison.target_role_avg_score_delta / 100.0 if comparison else 0.0,
-                "role_task_score_delta": comparison.role_task_score_delta / 100.0 if comparison else 0.0,
-                "critical_mistakes_delta": comparison.critical_mistakes_delta if comparison else 0.0,
-            }
-            imp_results["target_role_avg_score_delta >= 0.03"] = (
-                md["target_role_avg_score_delta"] >= self.IMPROVEMENT_MIN_DELTA
-            )
-            imp_results["role_task_score_delta >= 0.03"] = md["role_task_score_delta"] >= self.IMPROVEMENT_MIN_DELTA
-            imp_results["critical_mistakes_delta <= -0.10"] = md["critical_mistakes_delta"] <= self.MISTAKE_MIN_DELTA
-            imp_results["non_degraded_seeds >= 60%"] = True  # unknown → assume OK
-
-        improvement_count = sum(1 for v in imp_results.values() if v)
+        imp_results["target_role_avg_score_delta >= 0.03"] = (
+            md["target_role_avg_score_delta"] >= self.IMPROVEMENT_MIN_DELTA
+        )
+        imp_results["role_task_score_delta >= 0.03"] = md["role_task_score_delta"] >= self.IMPROVEMENT_MIN_DELTA
+        imp_results["critical_mistakes_delta <= -0.10"] = md["critical_mistakes_delta"] <= self.MISTAKE_MIN_DELTA
+        min_non_degraded = max(1, math.ceil(ec.num_seeds * self.NON_DEGRADED_RATIO))
+        imp_results[f"non_degraded_seeds >= {min_non_degraded}"] = (
+            ec.candidate_non_degraded_seed_count >= min_non_degraded
+        )
+        improvement_count = sum(imp_results.values())
         passed_improvement = improvement_count >= 2
-
-        # ----- Decision -----
         if passed_hard and passed_improvement:
-            # Check CI width for stability
-            ci_lower = 0.0
-            if evolution_comparison is not None and evolution_comparison.bootstrap_ci:
-                ci = evolution_comparison.bootstrap_ci.get("target_role_avg_score_delta", [0.0, 0.0])
-                ci_lower = ci[0] if ci else 0.0
-
+            ci_lower = ci[0]
             if ci_lower >= self.BOOTSTRAP_CI_LOWER_FLOOR:
                 reason_parts.append(
                     f"All hard gates pass, {improvement_count}/4 improvements, CI lower={ci_lower:.3f} >= {self.BOOTSTRAP_CI_LOWER_FLOOR}"
@@ -2579,7 +2590,25 @@ class AcceptancePolicy:
         )
 
 
+def standard_training_lineup(seats: Sequence[tuple[int, str]]) -> bool:
+    """残缺的旧存档或非标准牌组不能证明训练与评估相互独立。"""
+    from backend.engine.rules import WOLFCHA_ROLE_CONFIGS
+
+    roles = WOLFCHA_ROLE_CONFIGS.get(len(seats))
+    return (
+        roles is not None
+        and sorted(seat for seat, _ in seats) == list(range(1, len(seats) + 1))
+        and sorted(role for _, role in seats) == sorted(role.value for role in roles)
+    )
+
+
+class InvalidHoldout(ValueError):
+    """评测牌组与训练来源或另一组评测重复。"""
+
+
 class TournamentRunner:
+    PLAYER_COUNT = 10
+
     def __init__(
         self,
         acceptance_policy: AcceptancePolicy | None = None,
@@ -2612,6 +2641,29 @@ class TournamentRunner:
         if left.keys() != right.keys():
             raise ValueError("A/B tournament seed sets differ")
         return [(seed, item, right[seed]) for seed, item in left.items()]
+
+    @staticmethod
+    def _promotion_gaps(baseline: list[GameMetrics], candidate: list[GameMetrics]) -> list[str]:
+        # 旧版无种子的记录仍可按位置做描述统计，不进入版本晋升。
+        games = [*baseline, *candidate]
+        gaps = []
+        if "tournament_seed" not in baseline[0].metadata:
+            gaps.append("missing explicit tournament seeds")
+        if len({m.game_id for m in games if m.game_id}) != len(games):
+            gaps.append("missing or repeated game id")
+        versions = {m.metadata.get("score_version") for m in games}
+        if len(versions) != 1 or not all(versions):
+            gaps.append("missing or mixed score versions")
+        sides = [{m.metadata.get("strategy_version") for m in arm} for arm in (baseline, candidate)]
+        if any(len(side) != 1 or not all(side) for side in sides) or sides[0] == sides[1]:
+            gaps.append("missing, mixed or identical strategy versions")
+        for game in games:
+            total = game.metadata.get("decision_count")
+            backed = game.metadata.get("llm_decision_count")
+            if type(total) is not int or type(backed) is not int or total <= 0 or total != backed:
+                gaps.append("unverified model decisions")
+                break
+        return gaps
 
     def compare_paired_seed_results(
         self,
@@ -2741,6 +2793,7 @@ class TournamentRunner:
             total_invalid_action_count=sum(self._metadata_int(cm, "invalid_action_count") for cm in candidate_results),
             # A rate alone can block promotion, but cannot establish an exact count.
             incomplete_seeds=incomplete_seeds,
+            promotion_gaps=self._promotion_gaps(baseline_results, candidate_results),
             invalid_rate_only_games=sum(
                 self._metadata_int(cm, "invalid_action_count") == 0
                 and float(cm.metadata.get("invalid_action_rate", 0)) != 0
@@ -2772,8 +2825,11 @@ class TournamentRunner:
             return m - 0.05, m + 0.05
         means: list[float] = []
         n = len(values)
+        # 同一批数据改序、断点续跑或并行评测时，区间和晋升结果必须一致。
+        ordered = sorted(values)
+        rng = _random.Random(947)
         for _ in range(n_bootstrap):
-            sample = [_random.choice(values) for _ in range(n)]
+            sample = [rng.choice(ordered) for _ in range(n)]
             means.append(sum(sample) / n)
         means.sort()
         lo_idx = int(n_bootstrap * alpha / 2)
@@ -2850,6 +2906,54 @@ class TournamentRunner:
             raise ValueError("Track C A/B tournament requires exactly 20 distinct integer seeds")
         return seed_list
 
+    @staticmethod
+    def validate_lineups(
+        seeds: Sequence[int],
+        *,
+        players: int,
+        training: set[tuple[tuple[int, str], ...]] | None = None,
+    ) -> int:
+        from backend.engine.rules import build_players
+        from backend.engine.rules import get_role_configuration
+
+        if training and not all(standard_training_lineup(lineup) for lineup in training):
+            raise InvalidHoldout("Incomplete or invalid training lineup")
+        # 数字种子不同也可能发出同一副牌。名称和人格变化不能替代身份座次的独立性。
+        roles = get_role_configuration(players)
+        seen = set()
+        for seed in seeds:
+            lineup = tuple((p.seat, p.role.value) for p in build_players(roles, seed=seed))
+            if training and lineup in training:
+                raise InvalidHoldout(f"Evaluation seed {seed} repeats a training lineup")
+            if lineup in seen:
+                raise InvalidHoldout(f"Evaluation seed {seed} has a duplicate evaluation lineup")
+            seen.add(lineup)
+        return len(seen)
+
+    @staticmethod
+    def verify_patch_delivery(
+        paired: EvolutionComparison,
+        baseline: Sequence[GameMetrics],
+        candidate: Sequence[GameMetrics],
+        target_role: str | None,
+    ) -> None:
+        """A configured patch is not evidence that the intended seats received it."""
+        for arm, games in (("baseline", baseline), ("candidate", candidate)):
+            for metric in games:
+                meta = metric.metadata
+                delivered = meta.get("strategy_patch_prompt_count")
+                if (
+                    not target_role
+                    or meta.get("target_role") != target_role
+                    or type(delivered) is not int
+                    or type(meta.get("decision_count")) is not int
+                    or not 0 <= delivered <= meta["decision_count"]
+                    or meta.get("strategy_patch_wrong_role_count") != 0
+                    or (delivered > 0) != (arm == "candidate")
+                ):
+                    paired.promotion_gaps.append(f"unverified patch delivery for {arm}")
+                    break
+
     def run_ab_tournament(
         self,
         *,
@@ -2870,6 +2974,8 @@ class TournamentRunner:
         than a post-hoc score edit.
         """
         seed_list = self.validate_seeds(seeds)
+        if self.game_runner is None:
+            self.validate_lineups(seed_list, players=self.PLAYER_COUNT)
 
         baseline_metrics = [self._run_seed(seed, baseline_version, target_role) for seed in seed_list]
         candidate_metrics = [
@@ -2883,6 +2989,8 @@ class TournamentRunner:
             candidate_metrics,
         )
         paired = self.compare_paired_seed_results(baseline_metrics, candidate_metrics, target_role=target_role)
+        if candidate_patch_ops is not None:
+            self.verify_patch_delivery(paired, baseline_metrics, candidate_metrics, target_role)
         decision = self.acceptance_policy.decide(evolution_comparison=paired)
         comparison.accepted = decision.accepted
         return EvolutionTournamentResult(
@@ -2909,12 +3017,25 @@ class TournamentRunner:
         if self.game_runner is not None:
             metric = self.game_runner(seed, strategy_version, target_role)
             metric.metadata.setdefault("runner_mode", "custom_runner")
+            # The callback receives no patch operations. Do not invent an application receipt or seed.
+            for key, expected in (
+                ("strategy_version", strategy_version),
+                ("tournament_seed", seed),
+                ("target_role", target_role),
+            ):
+                if key in metric.metadata and metric.metadata[key] != expected:
+                    raise ValueError(f"Custom metric {key} differs from requested {key}")
+            return metric
         else:
             from backend.application.matches.executor import build_game
+            from backend.engine.models import EventType
+            from backend.eval.provenance import model_decision
+            from backend.eval.speech_signals import speech_signals
 
             strategy_bias = self._patch_ops_to_bias(strategy_patch_ops or [])
             game = build_game(
                 seed=seed,
+                player_count=self.PLAYER_COUNT,
                 strategy_version=strategy_version,
                 strategy_bias_by_role={target_role: strategy_bias} if target_role and strategy_bias else {},
             )
@@ -2922,19 +3043,32 @@ class TournamentRunner:
             game.pace_phases = False
             game.play()
             metric = MetricsCalculator().compute(game.state)
-            fallback_count = sum(
-                1
-                for record in game.state.decision_records
-                if bool((record.parsed_action or {}).get("metadata", {}).get("fallback"))
-                or bool((record.parsed_action or {}).get("agent_fallback"))
+            rows = game.state.decision_records
+            # A witch can commit two actions from one model request. Count that prompt only once.
+            delivered = set()
+            mismatched = set()
+            for row in rows:
+                if row.metadata.get("strategy_patch_in_prompt") is not True or row.fallback_used:
+                    continue
+                request_id = row.metadata.get("harness_request_id")
+                if (
+                    not request_id
+                    or game.state.player(row.player_id).role.value != target_role
+                    or row.metadata.get("strategy_version") != strategy_version
+                ):
+                    mismatched.add(request_id)
+                else:
+                    delivered.add(request_id)
+            fallback_count = sum(row.fallback_used for row in rows)
+            llm_count = sum(model_decision(row.provider, row.metadata) and not row.fallback_used for row in rows)
+            invalid_count = sum(not row.is_valid for row in rows)
+            decision_count = max(len(rows), 1)
+            leak_risks = sum(
+                "private_info_leak_risk"
+                in speech_signals(e.payload["speech"], e.payload["actor_id"], [], [], day=e.day)["risk_flags"]
+                for e in game.state.events
+                if e.type == EventType.CHAT_MESSAGE and e.visibility == "public"
             )
-            llm_count = sum(
-                1
-                for record in game.state.decision_records
-                if str(((record.parsed_action or {}).get("metadata") or {}).get("source", "")).lower() == "llm"
-            )
-            invalid_count = sum(1 for record in game.state.decision_records if not record.is_valid)
-            decision_count = max(len(game.state.decision_records), 1)
             retrieved_count = sum(
                 1 for record in game.state.decision_records if bool((record.parsed_action or {}).get("retrieval_used"))
             )
@@ -2944,7 +3078,10 @@ class TournamentRunner:
                     "tournament_seed": seed,
                     "target_role": target_role,
                     "runner_mode": "llm_engine",
+                    "strategy_patch_prompt_count": len(delivered),
+                    "strategy_patch_wrong_role_count": len(mismatched),
                     "agent_type": "llm",
+                    "decision_count": len(rows),
                     "llm_decision_count": llm_count,
                     "llm_source_rate": llm_count / decision_count,
                     "fallback_count": fallback_count,
@@ -2952,15 +3089,13 @@ class TournamentRunner:
                     "invalid_action_rate": invalid_count / decision_count,
                     "retrieval_used_rate": retrieved_count / decision_count,
                     "knowledge_hit_rate": retrieved_count / decision_count,
-                    "info_leak_count": int(metric.metadata.get("info_leak_count", 0) or 0),
+                    "info_leak_count": leak_risks,
+                    "info_leak_count_scope": "Track B public speech risk flags",
                 }
             )
-        metric.metadata["strategy_version"] = strategy_version
-        metric.metadata["tournament_seed"] = seed
-        metric.metadata["target_role"] = target_role
         if strategy_patch_ops:
-            metric.metadata["strategy_patch_applied"] = True
-            metric.metadata["strategy_bias_sections"] = sorted(self._patch_ops_to_bias(strategy_patch_ops).keys())
+            metric.metadata["strategy_patch_applied"] = bool(delivered) and not mismatched
+            metric.metadata["strategy_bias_sections"] = sorted(strategy_bias)
         return metric
 
     @staticmethod
@@ -3437,6 +3572,21 @@ class SimpleEvolutionLoop:
             list(candidate),
             target_role=target_role,
         )
+        # 其它补丁的正向结果不能替当前版本晋升。
+        if any(
+            item.metadata.get("strategy_version") != version
+            for group, version in ((baseline, baseline_version), (candidate, candidate_version))
+            for item in group
+        ):
+            evolution_comp.promotion_gaps.append("strategy version differs from requested comparison")
+        if patch:
+            self.tournament_runner.verify_patch_delivery(evolution_comp, baseline, candidate, target_role)
+        if patch and (patch.to_version, patch.from_version, patch.target_role) != (
+            candidate_version,
+            baseline_version,
+            target_role,
+        ):
+            evolution_comp.promotion_gaps.append("patch differs from requested comparison")
         decision = self.tournament_runner.acceptance_policy.decide(
             comparison=comparison,
             evolution_comparison=evolution_comp,
@@ -3489,6 +3639,7 @@ class EvolutionPipeline:
         dream_result = self.loop.run_cycle(approved_reports)
         promoted: list[str] = []
         rolled_back: list[str] = []
+        pending: list[str] = []
         if baseline_metrics is not None and candidate_metrics is not None and dream_result.candidate_patches:
             candidate_version = dream_result.candidate_patches[0].to_version
             patch = dream_result.candidate_patches[0] if dream_result.candidate_patches else None
@@ -3506,6 +3657,8 @@ class EvolutionPipeline:
                 promoted.append(candidate_version)
             elif status == "rolled_back":
                 rolled_back.append(candidate_version)
+            elif status == "candidate":
+                pending.append(candidate_version)
         leaderboard = None
         if baseline_metrics or candidate_metrics:
             leaderboard = (
@@ -3519,6 +3672,7 @@ class EvolutionPipeline:
             candidate_patch_count=len(dream_result.candidate_patches),
             promoted_versions=promoted,
             rolled_back_versions=rolled_back,
+            needs_more_trials_versions=pending,
             leaderboard=leaderboard,
         )
         if summary_path is not None:

@@ -6,8 +6,16 @@ from typing import Any
 
 from backend.agent_memory.models import EvidenceEdge
 from backend.agent_memory.models import SpeechClaim
+from backend.domains.werewolf.pledges import vote_pledge
 
-_CLAUSE_RE = re.compile(r"[.!?;,\n\u3002\uff01\uff1f\uff1b\uff0c]+")
+_CLAUSE_RE = re.compile(r"[.!;,\n。！；，]+|(?<=[?？])")
+# 反问、假设和转述不能替发言人生成新的查验结论或投票承诺。
+_NON_ASSERTION = re.compile(
+    r"[?？]|[吗么呢]$|是否|如果|假如|要是|假设|听说|据说|声称|转述|说过|说我|说.{0,12}(?:查杀|金水)|"
+    r"(?:不是|不算|并非)(?:查杀|金水)|\b(?:if|claims?|heard)\b|(?<!i )\bsaid\b",
+    re.I,
+)
+_SEAT_NAMES = ("", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二")
 _SELF_CLAIM_RE = re.compile(
     r"(?:\u6211\u662f|\u6211\u8df3|\u6211\u8eab\u4efd(?:\u662f|:)|"
     r"(?:\u9884\u8a00\u5bb6|\u5973\u5deb|\u5b88\u536b|\u730e\u4eba|\u767d\u75f4|\u6751\u6c11|\u5e73\u6c11|\u767d\u72fc\u738b)\s*\u662f\u6211|"
@@ -20,7 +28,7 @@ _AS_ROLE_RE = re.compile(
     re.IGNORECASE,
 )
 _CHECK_RE = re.compile(
-    r"\u67e5\u9a8c|\u9a8c\u4e86|\u9a8c\u8fc7|\u67e5\u6740|\u91d1\u6c34|divin|checked|inspect",
+    r"查验|验了|验过|验出|验的|验到|查了|查杀|金水|divin|checked|inspect",
     re.IGNORECASE,
 )
 _WOLF_RESULT_RE = re.compile(r"\u67e5\u6740|\u662f\u72fc|\u72fc\u4eba|wolf", re.IGNORECASE)
@@ -36,10 +44,11 @@ _SUPPORT_RE = re.compile(
     r"\u597d\u4eba|\u91d1\u6c34|\u76f8\u4fe1|\u8ba4\u597d|\u4fdd\u4e00\u4e0b|\u7ad9\u8fb9|\u53ef\u4fe1|\u4e0d\u662f\u72fc|villager|trust",
     re.IGNORECASE,
 )
-_COMMITMENT_RE = re.compile(
-    r"(?:\u6211|\u4eca\u5929|\u8fd9\u8f6e).{0,10}(?:\u6295|\u7968|\u51fa|\u5f52)|will vote|vote for",
+_NAMED_VOTE = re.compile(
+    r"^(?:(?:今天|这轮)?我(?:今天|这轮)?(?:投给?|票给|改投)|i(?: will|’ll|'ll) vote (?:for )?)\s*(.+)$",
     re.IGNORECASE,
 )
+_DROP_VOTE = re.compile(r"^我(?:今天|这轮)?不(?:再)?投(?:给)?")
 _RETRACTION_RE = re.compile(
     r"\u6539\u53e3|\u6536\u56de|\u64a4\u56de|\u4e4b\u524d.*\u9519|\u4e0d\u518d\u8ba4\u4e3a|retract|take back",
     re.IGNORECASE,
@@ -79,12 +88,16 @@ class SpeechInterpreter:
         if not speaker_id or not speech.strip():
             return SpeechInterpretation((), ())
         claims: list[SpeechClaim] = []
-        clauses = [item.strip() for item in _CLAUSE_RE.split(speech) if item.strip()]
+        clauses = [
+            item.strip()
+            for item in _CLAUSE_RE.split(speech)
+            if item.strip() and not _NON_ASSERTION.search(item.strip())
+        ]
 
         self_claim_clause = next((clause for clause in clauses if _SELF_CLAIM_RE.search(clause)), "")
         role = self._role_in_text(self_claim_clause)
         as_role = _AS_ROLE_RE.search(speech)
-        if role is None and as_role is not None:
+        if role is None and as_role is not None and not _NON_ASSERTION.search(speech):
             role = self._role_in_text(as_role.group(0))
             self_claim_clause = as_role.group(0)
         if role:
@@ -102,25 +115,48 @@ class SpeechInterpreter:
                 )
             )
 
+        pledge = vote_pledge(speech)
         for clause in clauses:
             targets = self._targets(clause, players, exclude=speaker_id)
+            if not targets and re.fullmatch(r"我(?:收回|撤回)(?:刚才|之前)?的?(?:票|投票|报票|归票)", clause):
+                for prior in reversed(existing_claims):
+                    if prior.speaker_id == speaker_id and prior.kind == "vote_commitment":
+                        targets = [prior.target_id]
+                        break
             if not targets:
                 continue
             village_result = bool(_VILLAGE_RESULT_RE.search(clause))
-            if _CHECK_RE.search(clause):
-                value = "village" if village_result else "wolf" if _WOLF_RESULT_RE.search(clause) else "village"
-                polarity = 1.0 if value == "wolf" else -1.0
+            withdraw = _DROP_VOTE.match(clause)
+            if withdraw and not any(
+                prior.speaker_id == speaker_id and prior.kind == "vote_commitment" and prior.target_id in targets
+                for prior in reversed(existing_claims)
+            ):
+                continue
+            if withdraw or _RETRACTION_RE.search(clause):
                 for target_id in targets:
                     claims.append(
                         self._claim(
-                            event_id, event_seq, speaker_id, "check_claim", target_id, value, polarity, 0.82, clause
+                            event_id, event_seq, speaker_id, "retraction", target_id, "retracted", 0.0, 0.72, clause
                         )
                     )
-            if _COMMITMENT_RE.search(clause):
-                for target_id in targets:
+                continue
+            if len(targets) == 1 and _CHECK_RE.search(clause) and (village_result or _WOLF_RESULT_RE.search(clause)):
+                value = "village" if village_result else "wolf"
+                polarity = 1.0 if value == "wolf" else -1.0
+                claims.append(
+                    self._claim(
+                        event_id, event_seq, speaker_id, "check_claim", targets[0], value, polarity, 0.82, clause
+                    )
+                )
+            if len(targets) == 1:
+                subject = next(player for player in players if str(player.get("id")) == targets[0])
+                named = _NAMED_VOTE.fullmatch(clause)
+                if (pledge and pledge == subject.get("seat") and vote_pledge(clause) == pledge) or (
+                    named and named[1] in {subject.get("name"), targets[0]} and not named[1].isdecimal()
+                ):
                     claims.append(
                         self._claim(
-                            event_id, event_seq, speaker_id, "vote_commitment", target_id, "vote", 0.45, 0.75, clause
+                            event_id, event_seq, speaker_id, "vote_commitment", targets[0], "vote", 0.45, 0.75, clause
                         )
                     )
             if _SUSPICION_RE.search(clause) and not _CHECK_RE.search(clause) and not village_result:
@@ -134,13 +170,6 @@ class SpeechInterpreter:
                 for target_id in targets:
                     claims.append(
                         self._claim(event_id, event_seq, speaker_id, "stance", target_id, "trusted", -0.55, 0.6, clause)
-                    )
-            if _RETRACTION_RE.search(clause):
-                for target_id in targets:
-                    claims.append(
-                        self._claim(
-                            event_id, event_seq, speaker_id, "retraction", target_id, "retracted", 0.0, 0.72, clause
-                        )
                     )
 
         for prior, current in self._contradictions(existing_claims, claims):
@@ -221,10 +250,15 @@ class SpeechInterpreter:
                 continue
             name = str(player.get("name") or "").strip()
             seat = player.get("seat") or player.get("seat_no")
-            matched = bool(name and name.lower() in lowered)
+            # 数字 ID 与座号不一定相等。只从带单位的座号、完整昵称或独立的非数字 ID 辨认。
+            matched = any(
+                label and not label.isdecimal() and re.search(rf"(?<![a-z0-9]){re.escape(label)}(?![a-z0-9])", lowered)
+                for label in (name.lower(), player_id.lower())
+            )
             if seat is not None:
-                matched = matched or bool(re.search(rf"(?<!\d){int(seat)}\s*(?:\u53f7|\u865f|\u5ea7|\u4f4d)", text))
-            matched = matched or player_id.lower() in lowered
+                n = int(seat)
+                alias = f"|{_SEAT_NAMES[n]}" if 0 < n < len(_SEAT_NAMES) else ""
+                matched = matched or bool(re.search(rf"(?<![\d一二三四五六七八九十])(?:{n}{alias})\s*[号號座位]", text))
             if matched and player_id not in targets:
                 targets.append(player_id)
         return targets
@@ -258,6 +292,10 @@ class SpeechInterpreter:
                 if prior.speaker_id != retraction.speaker_id or prior.retracted:
                     continue
                 if prior.target_id != retraction.target_id:
+                    continue
+                if prior.kind != "vote_commitment" and (
+                    "票" in retraction.evidence_text or _DROP_VOTE.match(retraction.evidence_text)
+                ):
                     continue
                 if prior.kind in {"stance", "vote_commitment", "check_claim"}:
                     prior.retracted = True

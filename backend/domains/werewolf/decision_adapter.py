@@ -17,6 +17,7 @@ from backend.domains.werewolf.capabilities import CHALLENGE_SKILL
 from backend.domains.werewolf.capabilities import EVIDENCE_SKILL
 from backend.domains.werewolf.capabilities import EVIDENCE_TOOL
 from backend.domains.werewolf.capabilities import role_skill_name
+from backend.domains.werewolf.vote_preview import vote_preview
 from backend.engine.models import ActionType
 from backend.engine.models import Decision
 from backend.engine.models import GameState
@@ -124,6 +125,16 @@ class WerewolfDecisionAdapter:
             "observations": view.observations,
             "legal_targets": view.legal_targets,
         }
+        if request_kind == "VOTE" and player.id in view.day_vote_weights:
+            observation["vote_rules"] = {
+                "my_weight": view.day_vote_weights[player.id],
+                "sheriff_seat": next(
+                    (p["seat"] for p in view.players if view.day_vote_weights.get(p["id"]) == 1.5), None
+                ),
+                "is_pk_vote": view.is_pk_vote,
+            }
+            if preview := vote_preview(view, options):
+                observation["vote_preview"] = preview
         if request_kind == "WOLF_TEAM_VOTE" and view.known_wolves:
             # NIGHT_ACTION contains reasoning and provider data. Forward only the
             # seats of actual votes delivered to this actor for this decision.

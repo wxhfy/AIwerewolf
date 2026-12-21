@@ -1,4 +1,4 @@
-"""Play 10 mirrored duels and 20 disjoint, role-specific regression pairs in memory.
+"""Play 10 mirrored duels and 20 disjoint wolf/seer regressions with a shared control.
 
 Default: deterministic table bot. --local-port and --model opt into a running
 OpenAI-compatible loopback model. JSON goes to stdout; no learning store writes.
@@ -318,7 +318,14 @@ def _match(args, seed, arm):
     if args.local_port and not model_count:
         raise RuntimeError("No model-backed actions; check the local server before starting a tournament")
     effects = _pack_effects(game, changes)
-    metrics.metadata.update(tournament_seed=seed, target_role="Werewolf", **safety)
+    metrics.metadata.update(
+        tournament_seed=seed,
+        target_role=arm if arm in ("Werewolf", "Seer") else None,
+        strategy_version=CANDIDATE if arm != "baseline" else BASELINE,
+        decision_count=len(rows),
+        llm_decision_count=model_count,
+        **safety,
+    )
     if args.local_port:
         print(f"seed={seed} arm={arm} decisions={len(rows)} model={model_count}", file=sys.stderr, flush=True)
     return metrics, {
@@ -437,6 +444,9 @@ def _recorded_match(args, seed, arm, fingerprint):
             "score_version",
             "tournament_seed",
             "target_role",
+            "strategy_version",
+            "decision_count",
+            "llm_decision_count",
             "info_leak_count",
             "fallback_count",
             "invalid_action_count",
@@ -459,7 +469,7 @@ def _run(args):
     from backend.eval.evolution import TournamentRunner
 
     report = {
-        "schema_version": 2,
+        "schema_version": 3,
         "pack_target_change_unit": "night, all executed wolf overrides reverted with other ballots fixed",
         "simulated": args.local_port is None,
         "model": _config(args)["model"],
@@ -474,40 +484,50 @@ def _run(args):
     report["model_revision"] = args.model_revision
     games = []
     direct, status = None, None
-    if args.stage in {"all", "direct"}:
-        for i in range(args.pairs):
+    runner = TournamentRunner()
+    direct_seeds = range(args.seed, args.seed + args.pairs) if args.stage in {"all", "direct"} else []
+    seeds = runner.validate_seeds(range(args.seed + 10, args.seed + 30)) if args.stage in {"all", "regression"} else []
+    report["held_out_lineups"] = runner.validate_lineups([*direct_seeds, *seeds], players=args.players)
+    if direct_seeds:
+        for i, seed in enumerate(direct_seeds):
             for camp in CAMPS if i % 2 == 0 else reversed(CAMPS):
-                _, game = _recorded_match(args, args.seed + i, camp, fingerprint)
+                _, game = _recorded_match(args, seed, camp, fingerprint)
                 games.append({**game, "candidate_camp": camp})
         direct = direct_summary(games)
         report["direct"] = {"summary": direct, "totals": _totals(games), "games": list(games)}
-    if args.stage in {"all", "regression"}:
-        runner = TournamentRunner()
-        seeds = runner.validate_seeds(range(args.seed + 10, args.seed + 30))
-        by_arm = {"baseline": [], "Werewolf": []}
-        paired_games = []
+    if seeds:
+        # 同一副牌先后只改变一个角色。两份报告共享基线，不能重复累计这 20 场。
+        roles = {"regression": "Werewolf", "seer_regression": "Seer"}
+        arms = ["baseline", *roles.values()]
+        by_arm = {arm: [] for arm in arms}
+        held_out = []
         for i, seed in enumerate(seeds):
-            pair = []
-            for arm in by_arm if i % 2 == 0 else reversed(by_arm):
+            trio = []
+            offset = i % len(arms)
+            for arm in arms[offset:] + arms[:offset]:
                 metrics, game = _recorded_match(args, seed, arm, fingerprint)
                 by_arm[arm].append(metrics)
-                pair.append(game)
-            if pair[0]["lineup"] != pair[1]["lineup"]:
+                trio.append(game)
+            if len({g["lineup"] for g in trio}) != 1:
                 raise RuntimeError("Paired regression lineup changed")
-            paired_games.extend(pair)
-        games.extend(paired_games)
-        random.seed(947)  # TournamentRunner bootstrap uses Python's module generator.
-        comparison = runner.compare_paired_seed_results(by_arm["baseline"], by_arm["Werewolf"], target_role="Werewolf")
-        decision = runner.acceptance_policy.decide(evolution_comparison=comparison)
-        status = decision.status
-        report["regression"] = {
-            "role": "Werewolf",
-            "totals": _totals(paired_games),
-            "wins": {arm: sum(m.winner == "wolf" for m in group) for arm, group in by_arm.items()},
-            "comparison": comparison.to_dict(),
-            "policy_diagnostic_only": decision.to_dict(),
-            "games": paired_games,
-        }
+            held_out.extend(trio)
+        games.extend(held_out)
+        statuses = []
+        for key, role in roles.items():
+            paired_games = [g for g in held_out if g["arm"] in ("baseline", role)]
+            comparison = runner.compare_paired_seed_results(by_arm["baseline"], by_arm[role], target_role=role)
+            decision = runner.acceptance_policy.decide(evolution_comparison=comparison)
+            statuses.append(decision.status)
+            alignment = "wolf" if role == "Werewolf" else "village"
+            report[key] = {
+                "role": role,
+                "totals": _totals(paired_games),
+                "wins": {arm: sum(m.winner == alignment for m in by_arm[arm]) for arm in ("baseline", role)},
+                "comparison": comparison.to_dict(),
+                "policy_diagnostic_only": decision.to_dict(),
+                "games": paired_games,
+            }
+        status = next(s for s in ("rolled_back", "needs_more_trials", "promoted") if s in statuses)
     unsafe = any(
         g["info_leak_count"]
         or g["invalid_action_count"]
@@ -517,7 +537,11 @@ def _run(args):
         and g["model_decisions"] != g["decisions"]
         for g in games
     )
-    adopted = min((report[k]["totals"]["adopted"] for k in ("direct", "regression") if k in report), default=0)
+    report["totals"] = _totals(games)
+    # 两种干预在直接换边和各自的独立回归中都要有实际执行记录。
+    adopted_by_arm = {arm: sum(g["adopted"] for g in games if g["arm"] == arm) for arm in (*CAMPS, "Werewolf", "Seer")}
+    report["adopted_by_arm"] = adopted_by_arm
+    adopted = min(adopted_by_arm.values())
     report["status"] = verdict(direct, status, simulated=report["simulated"], adopted=adopted, unsafe=unsafe)
     return report
 

@@ -36,22 +36,25 @@ class CognitiveMemoryReducer:
         day = int(observation.get("day") or request.domain_metadata.get("day") or 0)
         phase = str(observation.get("phase") or request.domain_metadata.get("phase") or "")
         previous_phase = state.last_context_phase
-        if state.last_day and day > state.last_day:
-            self._decay_between_days(state, day - state.last_day, self.dynamics(state, request))
-        state.last_day = max(state.last_day, day)
         self._ensure_social_models(state, request)
 
-        events = sorted(
-            (
-                event
-                for event in request.information_state.visible_history
-                if int(event.get("seq") or 0) > state.last_event_seq
-            ),
-            key=lambda event: int(event.get("seq") or 0),
-        )
+        by_seq = {}
+        for event in request.information_state.visible_history:
+            seq = int(event.get("seq") or 0)
+            if seq > state.last_event_seq:
+                by_seq.setdefault(seq, event)
+            elif seq > 0 and self._is_check(event):
+                # 旧档只有估计值。只从本人可见的原始查验恢复，不从摘要反推，也不重复触发情绪。
+                target = state.beliefs.get(str(event["payload"]["target_id"]))
+                if target is not None and not target.private_result:
+                    self._remember_check(state, event)
+        events = [by_seq[seq] for seq in sorted(by_seq)]
         for event in events:
+            self._advance_day(state, request, int(event.get("day") or 0))
             self._apply_event(state, request, event, self.dynamics(state, request))
-            state.last_event_seq = max(state.last_event_seq, int(event.get("seq") or 0))
+            state.affect.normalize()
+            state.last_event_seq = int(event["seq"])
+        self._advance_day(state, request, day)
 
         self._refresh_goals(state, request)
         self._update_phase_summaries(state, events)
@@ -63,11 +66,32 @@ class CognitiveMemoryReducer:
             state.version += 1
         dynamics = self.dynamics(state, request)
         self._refresh_working_memory(state, dynamics)
-        state.episodic = state.episodic[-self.settings.limits.episodic_capacity :]
+        self._trim_episodes(state)
         evidence_capacity = self.settings.limits.episodic_capacity * 2
         state.claims = state.claims[-evidence_capacity:]
         state.evidence_graph = state.evidence_graph[-evidence_capacity:]
         state.affect.normalize()
+
+    def _advance_day(self, state: ActorMemoryState, request: DecisionRequest, day: int) -> None:
+        # 重建和增量处理都按事件日衰减。一次补发多日历史也只对每个跨日间隔生效一次。
+        if state.last_day and day > state.last_day:
+            self._decay_between_days(state, day - state.last_day, self.dynamics(state, request))
+        state.last_day = max(state.last_day, day)
+
+    def _trim_episodes(self, state: ActorMemoryState) -> None:
+        capacity = self.settings.limits.episodic_capacity
+        if len(state.episodic) <= capacity:
+            return
+        # 同一目标只保留最后一次亲验，给其余事件留出滚动窗口。
+        checks = {b.last_updated_seq for b in state.beliefs.values() if b.private_result in {"wolf", "not_wolf"}}
+        overflow = len(state.episodic) - capacity
+        retained = []
+        for item in state.episodic:
+            if overflow and not (item.event_seq in checks and "seer_result" in item.tags):
+                overflow -= 1
+            else:
+                retained.append(item)
+        state.episodic = retained[-capacity:]
 
     def retrieved(self, state: ActorMemoryState, request: DecisionRequest) -> list[EpisodicMemory]:
         query = self._query_terms(request, state)
@@ -130,6 +154,16 @@ class CognitiveMemoryReducer:
             for item in state.episodic
             if item.source == "private" and "role_assignment" not in item.tags
         ][-12:]
+        for fact in confirmed_private_facts:
+            if "seer_result" in fact["tags"] and fact["actor_ids"]:
+                target_id = fact["actor_ids"][-1]
+                belief = state.beliefs.get(target_id)
+                if (
+                    belief
+                    and belief.last_updated_seq == fact["event_seq"]
+                    and belief.private_result in {"wolf", "not_wolf"}
+                ):
+                    fact.update(target_id=target_id, result=belief.private_result)
         return {
             "working_memory": list(state.working_memory),
             "beliefs": [asdict(item) for item in beliefs[:8]],
@@ -276,7 +310,7 @@ class CognitiveMemoryReducer:
         )
         dynamics = self.dynamics(state, request)
         self._refresh_working_memory(state, dynamics)
-        state.episodic = state.episodic[-self.settings.limits.episodic_capacity :]
+        self._trim_episodes(state)
 
     def _ensure_social_models(self, state: ActorMemoryState, request: DecisionRequest) -> None:
         observation = request.information_state.observation
@@ -287,7 +321,8 @@ class CognitiveMemoryReducer:
                 continue
             belief = state.beliefs.setdefault(player_id, BeliefState(player_id=player_id))
             relation = state.relationships.setdefault(player_id, RelationshipState(player_id=player_id))
-            if player_id in known_wolves:
+            if player_id in known_wolves and belief.private_result != "teammate":
+                belief.private_result = "teammate"
                 belief.wolf_probability = 1.0
                 belief.confidence = 1.0
                 belief.evidence_for = ["Known teammate from role-private information"]
@@ -295,6 +330,35 @@ class CognitiveMemoryReducer:
                 relation.closeness = max(relation.closeness, 0.5)
                 belief.normalize()
                 relation.normalize()
+
+    @staticmethod
+    def _is_check(event: dict[str, Any]) -> bool:
+        payload = event.get("payload") or {}
+        return (
+            event.get("visibility") == "private"
+            and event.get("type") == "PRIVATE_INFO"
+            and payload.get("kind") == "seer_result"
+            and bool(payload.get("target_id"))
+            and type(payload.get("is_wolf")) is bool
+        )
+
+    def _remember_check(self, state: ActorMemoryState, event: dict[str, Any]) -> None:
+        payload = event["payload"]
+        target_id = str(payload["target_id"])
+        belief = state.beliefs.setdefault(target_id, BeliefState(player_id=target_id))
+        is_wolf = payload["is_wolf"]
+        belief.private_result = "wolf" if is_wolf else "not_wolf"
+        bound = "certainty_ceiling" if is_wolf else "certainty_floor"
+        belief.wolf_probability = self.settings.dynamics[bound]
+        belief.confidence = 1.0
+        evidence = (
+            f"Private divine result: {payload.get('target_name') or target_id} is {'wolf' if is_wolf else 'not wolf'}"
+        )
+        bucket = belief.evidence_for if is_wolf else belief.evidence_against
+        if evidence not in bucket:
+            bucket.append(evidence)
+        belief.last_updated_seq = int(event["seq"])
+        belief.normalize()
 
     def _apply_event(
         self,
@@ -309,14 +373,15 @@ class CognitiveMemoryReducer:
         day = int(event.get("day") or 0)
         phase = str(event.get("phase") or "")
         source = "private" if event.get("visibility") == "private" else "public"
-        if payload.get("kind") == "seer_result" and (
-            source != "private"
-            or event_type != "PRIVATE_INFO"
-            or not payload.get("target_id")
-            or type(payload.get("is_wolf")) is not bool
-        ):
+        if payload.get("kind") == "seer_result" and not self._is_check(event):
             return
+        if event_type in {"VOTE_CAST", "CHAT_MESSAGE"} and event.get("visibility") != "public":
+            return
+        election = phase == "DAY_BADGE_ELECTION" or payload.get("badge_election")
         content, importance, valence, actor_ids, tags = self._event_memory(event_type, payload, state.actor_id)
+        if event_type == "VOTE_CAST" and election:
+            valence = 0.0
+            tags.append("badge_election")
         if content:
             state.episodic.append(
                 EpisodicMemory(
@@ -334,25 +399,17 @@ class CognitiveMemoryReducer:
                 )
             )
 
-        if event_type == "PRIVATE_INFO" and payload.get("kind") == "seer_result":
-            target_id = str(payload.get("target_id") or "")
-            if target_id:
-                belief = state.beliefs.setdefault(target_id, BeliefState(player_id=target_id))
-                is_wolf = bool(payload.get("is_wolf"))
-                belief.wolf_probability = 0.99 if is_wolf else 0.01
-                belief.confidence = 1.0
-                evidence = f"Private divine result: {payload.get('target_name') or target_id} is {'wolf' if is_wolf else 'not wolf'}"
-                (belief.evidence_for if is_wolf else belief.evidence_against).append(evidence)
-                belief.last_updated_seq = seq
-                belief.normalize()
-                response = self.settings.dynamics["event_response_scale"] * dynamics.emotional_sensitivity
-                state.affect.confidence += response
-                state.affect.dominance += response / 2
+        if payload.get("kind") == "seer_result":
+            self._remember_check(state, event)
+            response = self.settings.dynamics["event_response_scale"] * dynamics.emotional_sensitivity
+            state.affect.confidence += response
+            state.affect.dominance += response / 2
 
-        if event_type == "VOTE_CAST":
+        if event_type == "VOTE_CAST" and phase == "DAY_VOTE" and not election:
             voter_id = str(payload.get("voter_id") or "")
             target_id = str(payload.get("target_id") or "")
-            self._check_vote_commitment(state, voter_id, target_id, seq, dynamics)
+            if not payload.get("is_pk_vote"):
+                self._check_vote_commitment(state, voter_id, target_id, day, seq, dynamics)
             if target_id == state.actor_id and voter_id and voter_id != state.actor_id:
                 relation = state.relationships.setdefault(voter_id, RelationshipState(player_id=voter_id))
                 response = self.settings.dynamics["event_response_scale"] * dynamics.social_sensitivity
@@ -378,10 +435,11 @@ class CognitiveMemoryReducer:
                 players=list(request.information_state.observation.get("players") or []),
                 existing_claims=state.claims,
             )
-            state.claims.extend(interpretation.claims)
             state.evidence_graph.extend(interpretation.edges)
+            alignment = request.domain_metadata.get("alignment")
             for claim in interpretation.claims:
-                self._apply_claim(state, claim, dynamics)
+                self._apply_claim(state, claim, dynamics, alignment)
+                state.claims.append(claim)
             self_name = str(request.information_state.observation.get("self_player", {}).get("name") or "")
             if actor_id and actor_id != state.actor_id and self_name and self_name in speech:
                 relation = state.relationships.setdefault(actor_id, RelationshipState(player_id=actor_id))
@@ -397,8 +455,10 @@ class CognitiveMemoryReducer:
             state.affect.arousal += response * 0.7
             state.affect.valence -= response * 0.6
 
-    def _apply_claim(self, state: ActorMemoryState, claim: SpeechClaim, dynamics: CognitiveDynamics) -> None:
-        if not claim.target_id:
+    def _apply_claim(
+        self, state: ActorMemoryState, claim: SpeechClaim, dynamics: CognitiveDynamics, alignment: str | None = None
+    ) -> None:
+        if not claim.target_id or claim.speaker_id == state.actor_id:
             return
         if claim.kind == "contradiction":
             speaker_belief = state.beliefs.setdefault(claim.speaker_id, BeliefState(player_id=claim.speaker_id))
@@ -414,8 +474,33 @@ class CognitiveMemoryReducer:
             return
         if claim.kind not in {"check_claim", "stance", "vote_commitment"}:
             return
-        target = state.beliefs.setdefault(claim.target_id, BeliefState(player_id=claim.target_id))
+        # 同一人重复相同判断仍保留原话，但不能按多名独立证人累加。
+        if any(
+            prior.speaker_id == claim.speaker_id
+            and prior.target_id == claim.target_id
+            and prior.kind == claim.kind
+            and prior.value == claim.value
+            and not prior.retracted
+            and not prior.contradicted
+            for prior in reversed(state.claims)
+        ):
+            return
+        target = state.beliefs.get(claim.target_id)
         speaker_relation = state.relationships.get(claim.speaker_id)
+        if claim.target_id == state.actor_id or (target and target.private_result):
+            # 只有本席知道这份报验与自己的身份或私验冲突，不能把冲突写成公开事实。
+            known = alignment if claim.target_id == state.actor_id else target.private_result
+            if known and claim.kind == "check_claim" and speaker_relation:
+                expected = "wolf" if known in {"wolf", "teammate"} else "village"
+                if claim.value != expected:
+                    speaker_relation.trust -= (
+                        self.settings.dynamics["event_response_scale"] * dynamics.social_sensitivity
+                    )
+                    speaker_relation.last_updated_seq = claim.event_seq
+                    speaker_relation.normalize()
+            return
+        if target is None:
+            return
         trust = speaker_relation.trust if speaker_relation is not None else 0.0
         credibility = max(0.35, min(1.35, 0.8 + trust * 0.35))
         kind_weight = {"check_claim": 1.05, "stance": 0.5, "vote_commitment": 0.22}[claim.kind]
@@ -430,6 +515,8 @@ class CognitiveMemoryReducer:
         evidence: str,
         event_seq: int,
     ) -> None:
+        if belief.private_result:
+            return
         probability = max(0.01, min(0.99, belief.wolf_probability))
         log_odds = math.log(probability / (1.0 - probability)) + evidence_strength
         belief.wolf_probability = 1.0 / (1.0 + math.exp(-log_odds))
@@ -444,20 +531,37 @@ class CognitiveMemoryReducer:
         state: ActorMemoryState,
         voter_id: str,
         target_id: str,
+        day: int,
         seq: int,
         dynamics: CognitiveDynamics,
     ) -> None:
-        if not voter_id or not target_id:
+        if not voter_id or voter_id == state.actor_id or not target_id or not day:
             return
         commitment = next(
             (
                 claim
                 for claim in reversed(state.claims)
-                if claim.speaker_id == voter_id and claim.kind == "vote_commitment" and not claim.contradicted
+                if claim.speaker_id == voter_id and claim.kind == "vote_commitment"
             ),
             None,
         )
-        if commitment is None or commitment.target_id == target_id:
+        if commitment is None or commitment.retracted or commitment.contradicted:
+            return
+        # 旧存档的发言也有日次和阶段。原始发言已移出记忆时，不猜测承诺属于哪轮。
+        if not any(
+            item.event_seq == commitment.event_seq
+            and item.day == day
+            and item.kind == "chat_message"
+            and item.source == "public"
+            and item.phase in {"DAY_SPEECH", "DAY_SHERIFF_CLOSING"}
+            for item in reversed(state.episodic)
+        ):
+            return
+        if commitment.target_id == target_id:
+            relation = state.relationships.setdefault(voter_id, RelationshipState(player_id=voter_id))
+            relation.trust += self.settings.dynamics["event_response_scale"] * dynamics.social_sensitivity * 0.5
+            relation.last_updated_seq = seq
+            relation.normalize()
             return
         commitment.contradicted = True
         evidence = f"Vote contradicted prior commitment to {commitment.target_id}: actual target {target_id}"

@@ -82,9 +82,7 @@ def _respect_seer_results(
     target_id: str | None,
 ) -> tuple[ActionOption | None, str]:
     results = _confirmed_seer_results(request)
-    if not target_id or target_id not in results:
-        return None, ""
-    if kind == "werewolf.vote" and results[target_id] is False:
+    if kind == "werewolf.vote" and results.get(target_id) is False:
         candidates = [
             option
             for option in request.action_space.options
@@ -92,7 +90,15 @@ def _respect_seer_results(
         ]
         return _best(request, candidates), "seer_vote_targeted_a_privately_confirmed_non_wolf"
     if kind == "werewolf.divine":
-        candidates = [option for option in request.action_space.options if _target(option) not in results]
+        # 旧记忆只保留了已查验的目标，仍可防止重复查验。绝不从自然语言摘要猜阵营。
+        checked = set(results)
+        memory = (request.information_state.private_memory or ({},))[0]
+        for fact in memory.get("confirmed_private_facts") or []:
+            if (target := _check_target(fact)) and "result" not in fact and "target_id" not in fact:
+                checked.add(target)
+        if target_id not in checked:
+            return None, ""
+        candidates = [option for option in request.action_space.options if _target(option) not in checked]
         return _best(request, candidates), "seer_attempted_to_repeat_a_completed_check"
     return None, ""
 
@@ -108,6 +114,34 @@ def _protect_credible_gold_seer(
     return _best(request, candidates), "hunter_shot_targeted_the_uncontested_seer_who_publicly_cleared_hunter"
 
 
+def _check_target(fact: dict[str, Any]) -> str | None:
+    ids = fact.get("actor_ids")
+    if (
+        fact.get("tags") == ["private", "seer_result"]
+        and type(fact.get("event_seq")) is int
+        and fact["event_seq"] > 0
+        and isinstance(ids, list)
+        and ids
+        and isinstance(ids[-1], str)
+        and ids[-1]
+    ):
+        return ids[-1]
+    return None
+
+
+def remembered_seer_check(fact: dict[str, Any]) -> tuple[str, str] | None:
+    target = _check_target(fact)
+    if (
+        target
+        and target == fact.get("target_id")
+        and fact.get("kind") == "private_info"
+        and fact.get("certainty") == "confirmed"
+        and fact.get("result") in ("wolf", "not_wolf")
+    ):
+        return target, fact["result"]
+    return None
+
+
 def _confirmed_seer_results(request: DecisionRequest) -> dict[str, bool]:
     results: dict[str, bool] = {}
     for event in request.information_state.visible_history:
@@ -118,17 +152,9 @@ def _confirmed_seer_results(request: DecisionRequest) -> dict[str, bool]:
                 results[target_id] = payload["is_wolf"]
     memory = (request.information_state.private_memory or ({},))[0]
     for fact in memory.get("confirmed_private_facts") or []:
-        tags = {str(tag) for tag in fact.get("tags") or []}
-        if "seer_result" not in tags:
-            continue
-        actor_ids = [str(item) for item in fact.get("actor_ids") or [] if item]
-        if not actor_ids:
-            continue
-        summary = str(fact.get("summary") or "").lower()
-        if summary.endswith((" is not wolf", "好人", "非狼")):
-            results.setdefault(actor_ids[-1], False)
-        elif summary.endswith((" is wolf", "是狼人")):
-            results.setdefault(actor_ids[-1], True)
+        if check := remembered_seer_check(fact):
+            target_id, result = check
+            results.setdefault(target_id, result == "wolf")
     return results
 
 

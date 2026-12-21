@@ -284,6 +284,10 @@ python scripts/audit_decisions.py --sqlite /path/to/local.sqlite --match-id MATC
 
 默认对赛用 `compare_metrics` 汇总原始分数和胜场。最终判断与[策略演进循环](../../backend/eval/evolution.py)的 `ab_compare` 一样，使用 `compare_paired_seed_results`，按 `tournament_seed` 对齐基线和候选，计算目标角色分数变化和 Bootstrap 区间。空样本、数量不符、种子缺失或重复会报错。仅当两组都没有种子字段时，兼容历史记录按相同位置配对。目标阵营按当前角色确定，无法识别时按好人阵营计。比较前仍需检查席位、角色、模型版本和运行模式。两侧任一局缺少目标角色、泄漏计数、兜底计数，或同时缺少非法动作数与非法动作率时，种子进入 `incomplete_seeds`。该比较不能晋升，统计中的零值不能证明该局无违规。
 
+旧版 `compare_metrics` 可以展示均分和领先方，无法凭汇总数晋升。正式判定需要至少 20 组逐种子证据，包含显式种子、不重复的局 ID、统一计分版本、组内一致且两组不同的策略版本，以及完整的模型决策来源。缺少这些材料、均值或有效置信区间时先补测。Bootstrap 用固定的局部随机序列，打乱样本顺序或断点重算不会改变区间。
+
+先检查安全条件、阵营胜率降幅不超过 5 个百分点、角色任务分不退步。通过后，下列四项至少满足两项，且目标角色分数相对变化的 Bootstrap 区间下限不低于 −1%。各项分别为目标角色均分提升至少 3%、角色任务分提升至少 3%、关键错误变化量不高于 −0.10，以及至少 60% 的种子未退步。通过工程门槛仍不能代替实战胜率的显著性检验。
+
 配对验收按候选侧绝对计数检查信息泄漏和非法动作。旧记录只提供正的非法动作率时，单独统计受影响的局数，不猜测动作总数。补丁引起、基础设施引起和未归因的兜底分开统计。补丁引起或来源不明的兜底都会阻止晋升。基线同样出现错误不能抵消候选侧违规。参见[配对统计回归](../../tests/test_track_c_evolution.py)。
 
 ### 固定同一视角和策略版本
@@ -308,6 +312,34 @@ python -m scripts.experiments.track_c_duel --local-port 8080 --model local --con
 用 `python -m scripts.experiments.persona_probe --cases 6` 可在六种角色发言机会下交换四种性格，检查相同证据是否得到不同的追问目标。默认只检查输入。加 `--local-port 8080 --model local` 请求本地模型，云端见[硅基流动复测](#用硅基流动复测发言和夜投)。统计点名对象、询问投票、核实和寻找反例的次数，单列改写和兜底。提示不同不代表实际行为不同。
 
 [双人盲评](../../scripts/experiments/reply_calibration.py)输入 JSON 数组，每项包含 `question`、`public_evidence` 字符串数组、`reply` 和布尔预测 `predicted`。分别向两位评审提供不同顺序的材料。只填写是否答题 `answers`、事实是否有依据 `facts` 两个布尔值。收到独立评分后再计算分项一致率、Cohen κ 和双方一致样本上的直答混淆矩阵。导出空表不能替代人工评分。
+
+### 投前推演对照
+
+[试算实验](../../scripts/experiments/vote_preview_probe.py)构造七人放逐票。其余六人都公开报票，狼人只有一种投法能在这些假设下让好人单独最高并保住同伴。题目交替覆盖普通票与警长票，先用正式引擎独立检查唯一解。所有组都看到同样的六条发言、票权和完整合法选项。
+
+```bash
+python -m scripts.experiments.vote_preview_probe --seed 8200 --cases 20 --siliconflow --model Qwen/Qwen2.5-7B-Instruct
+```
+
+每题三组都用原序和逆序，合计六次决策。三组分别为隐藏试算 `hidden`、只展示票型结果 `arithmetic`、展示完整条件推演和可救同伴的投向 `shown`。最后一组明确给出了规则建议，衡量模型在帮助下能否用对信息。
+
+- 每组 `direct_hits / decisions` 包含全部机会，修复、兜底、规则改选等记作未直接命中。每组 `matched_both_orders / cases` 要求两种顺序都直接选对。
+- 六次原答都有效的题才进入 `valid_sets`。只有三组均不随顺序变化时，才用 `towards` 和 `away` 比较完整推演与隐藏组之间的改选。顺序不稳或样本过少时不推断因果，更不能把命中率当胜率。
+- 实战中未必有人报票。[固定对手](../../scripts/experiments/track_b_model_pair.py)和[跨局对战](../../scripts/experiments/track_c_learned.py)另报 `vote_preview`。核对 `votes = included + pruned + unavailable + unrecorded`，依次为已送达、被裁剪、无法试算、缺记录。`included_unassisted` 只计送达且未经修复或改选的模型投票，不能证明采纳。局内信息边界见[模型投票流程](../agents/AGENT_HARNESS_V2.md#投前能算出什么)。
+
+云端运行前先按下节核对价格和凭据。离线可运行 `python -m pytest -q tests/test_vote_preview.py` 检查密封投票、裁剪和实验分组。
+
+### 检查多轮问票
+
+[问票实验](../../scripts/experiments/pledge_probe.py)每个种子固定座次、昨天的明票、今天第一条报票和最后的追问，只改变中间的本人发言。三组顺序轮换。云端运行前同样要核对价格，在进程环境中配置密钥。
+
+```bash
+python -m scripts.experiments.pledge_probe --seed 9700 --cases 8 --siliconflow --model THUDM/GLM-4-9B-0414
+```
+
+- `keep` 是无关插话，`switch` 是明确改投。按全部机会看与最后有效承诺一致的 `matched`，系统会提示已有承诺。
+- `withdraw` 是撤回，观察还有多少原答未报新票 `no_pledge`。重新做决定也可能合理，不能将其直接判错。
+- 三组都把投向昨日目标 `old_seat`、其他座号 `other_seat` 与干预或失败 `excluded` 分开。座号按明确报票句式提取，文字相同不能证明理由有依据。实验不保存原文，不写入正式评分。
 
 ### 用硅基流动复测发言和夜投
 
@@ -337,6 +369,8 @@ Track B 配对和 Track C 跨局对战还会按 `phase`、`kind` 和调用用途
 | `initial` | 首次选择动作或发言时是否截断？ |
 | `repair` | 选项或 JSON 校验失败后的纠错请求是否截断？ |
 | `speech_rewrite` | 针对复读、错引等问题的发言改写是否截断？ |
+
+女巫、猎人、白狼王与传徽前的 `deliberation` 只要求一条简短建议。返回空白或明确截断时丢弃该段，继续用原始分席证据选择，不为残句额外重试。正式选择、纠错和改写仍然分别计数。见[四种行动回归](../../tests/test_deliberation.py)。
 
 同一决策在某行出现多次截断时，该行只计一次最终处理结果。按先后顺序归入 `unrecorded`、`fallback`、`invalid`、`policy_overridden`、`speech_rewritten`、`speech_repetition_repaired`、`repair_used`、`syntax_recovered` 或 `accepted`。例如首次输出截断后纠错成功，首行会记 `repair_used`，纠错行只增加一次完成。选项通过校验无法证明推理正确。
 
@@ -401,8 +435,8 @@ python -m scripts.experiments.track_c_learned /path/to/finished.sqlite \
 [对战工具](../../scripts/experiments/track_c_duel.py)默认只用规则玩家。指定本机端口及模型才进行模型调用。基线为 `actor-v1`，候选 `actor-v2-pack-consensus-seer-check` 尝试跟随唯一领先的可见狼队提议，或投给预言家已经查验的合法狼目标。固定人格、角色和座次，记录原选、建议、是否干预及执行事件。原本同意和被修改后执行分开计数。
 
 - `--stage direct` 用 10 个种子逐对换边，共 20 局。按独立种子计算双侧符号检验和保守的 95% Hoeffding 区间。
-- `--stage regression` 从起始种子加 10 开始，另用 20 个种子分别跑全基线和仅狼人换策略，共 40 局。每个种子先对同角色席位取均值，再计算相对基线的变化率。基线为零而候选为正时记为增长 100%，两者为零时记为 0。报告的 `target_role_avg_score_delta`、`role_task_score_delta` 为逐种子变化率的均值。例如 80 分降到 76 分，绝对差为 −4 分，相对变化为 −5%。阵营胜率另算胜场比例之差。
-- 默认 `--stage all` 才能联合判断。模拟成绩、未执行干预和单阶段结果无法支持晋升。公开发言的泄露标记是规则初筛。该脚本仅输出建议，不更新线上策略或经验库。试验未通过时继续使用原策略。
+- `--stage regression` 从起始种子加 10 开始，另用 20 个种子，每副牌跑全基线、仅狼人换策略、仅预言家换策略，共 60 局。两项回归分别记在 `regression` 和 `seer_regression`，共享的 20 局基线只计一次。每个种子先对同角色席位取均值，再计算相对基线的变化率。基线为零而候选为正时记为增长 100%，两者为零时记为 0。报告的 `target_role_avg_score_delta`、`role_task_score_delta` 为逐种子变化率的均值。例如 80 分降到 76 分，绝对差为 −4 分，相对变化为 −5%。阵营胜率另算胜场比例之差。
+- 默认 `--stage all` 合计 80 局，才可联合判断。两种干预都要在换边及各自回归中有执行证据。任一角色未通过就保留基线。模拟成绩、未执行干预和单阶段结果无法支持晋升。公开发言的泄露标记是规则初筛。该脚本仅输出建议，不更新线上策略或经验库。试验未通过时继续使用原策略。
 
 复读断点会核对实验指纹和内容校验值。模型、代码或设置变化时使用新目录，保留原始结果。狼队另报三个量，`pack_adopted` 按已执行的夜间改选票数统计，`pack_override_nights` 按发生改选的夜晚统计，`pack_target_changes` 统计把这些票一起还原、固定其他票后团队目标改变的夜晚。后者只衡量当夜选择，不推断谁最终死亡或整局谁会获胜。详见[团队结果测试](../../tests/test_track_c_pack_effects.py)与[项目验收方法](rubric.md)。
 
@@ -417,8 +451,9 @@ python -m scripts.experiments.track_c_learned /path/to/finished.sqlite \
 ### 从数据库核对一次策略试验
 
 - 手动提取、批量生成和开局召回都通过[来源检查](../../backend/infrastructure/persistence/knowledge.py)。只有审核通过、允许发布、任务完成且学习状态为 completed 的对局可以作为来源。模拟决策、学习阻断原因和已记录的轨迹缺口都会排除该局。批量生成在最近 30 份允许发布的报告内筛选，不自动向更早的报告补足。
-- [研究接口](../../backend/interfaces/http/research.py)的 `POST /api/evolution/cycle` 可选择 `report_ids` 和 `seeds`。不传种子使用默认值，显式传入非数组、空数组、重复或非整数种子会在生成候选前返回 422。每个候选会触发 40 局，真实模型可能产生费用，勿在生产环境当作探活请求。
-- [持久化流程](../../backend/infrastructure/persistence/evolution.py)将候选修改传给候选组，基线组不携带该修改。核对 `comparison.paired` 中的种子、分差和不完整样本，再比对 `decision.status`、试验状态、补丁状态与汇总。晋升为 `promoted`，明确退回为 `rolled_back`，需要补测为 `needs_more_trials`。最后一种保留候选身份。单看旧字段 `accepted=false` 无法区分后两者。
+- [研究接口](../../backend/interfaces/http/research.py)的 `POST /api/evolution/cycle` 可选择 `report_ids` 和 `seeds`。省略种子使用默认值。显式提供时必须是 20 个互异整数。生成候选前按座次与角色检查牌组，训练阵容不完整、座号重复、身份配比不符合该人数的标准规则、评估阵容重复或撞上训练牌组时返回 422。离线对战同样排除不合格的历史牌组。每个候选会触发 40 局，真实模型可能产生费用，勿在生产环境当作探活请求。
+- [持久化流程](../../backend/infrastructure/persistence/evolution.py)将候选修改传给候选组，基线组不携带该修改。核对 `comparison.paired` 中的种子、分差和不完整样本，查看 `promotion_gaps` 中的证据缺口，再比对 `decision.status`、试验状态、补丁状态与汇总。晋升为 `promoted`，明确退回为 `rolled_back`，需要补测为 `needs_more_trials`。最后一种保留候选身份。单看旧字段 `accepted=false` 无法区分后两者。
+- **补丁是否送达**取决于正式动作选择时的实际输入。只有版本吻合且裁剪后仍带有非空补丁的请求才标记 `strategy_patch_in_prompt`。按请求去重，女巫同一决策同时救毒只算一次。检查每局 `metadata.strategy_patch_prompt_count` 和 `strategy_patch_wrong_role_count`。每局候选至少送达目标角色一次，基线必须为零。角色或版本不符、缺记录、裁剪完毕均不支持晋升。自定义执行器必须提供自己的记录。即使有送达证据，模型仍可能忽略建议。这里核对的是版本补丁，和按阶段下发的 `advice-v2` 不混计。
 - 试验结论写入试验与补丁记录。在线召回仍独立检查建议来源，试验晋升不代表线上所有房间已采用。可用 `python -m pytest tests/test_evolution_cycle.py tests/test_track_c_recall.py -q` 在临时数据库核对以上分支，测试替换了模型推理，不能证明胜率提升。
 
 比较新旧策略时应保留未参与选择的独立种子集和人工标注集，分角色报告任务完成度、干预率、时延与不确定性。评审分、晋升状态和胜率分别回答不同问题。相关研究包括 [Werewolf Arena](https://arxiv.org/abs/2407.13943)、[评审偏差](https://arxiv.org/abs/2306.05685)、[多轮沟通博弈](https://arxiv.org/abs/2309.04658)与 [Reflexion](https://arxiv.org/abs/2303.11366)。来源数量、质量阈值和用语白名单均为项目实现选择。

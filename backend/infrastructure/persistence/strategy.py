@@ -8,6 +8,7 @@ from typing import Any
 from backend.db.database import SessionLocal
 from backend.db.database import init_db
 from backend.db.models import KnowledgeUsageFeedback
+from backend.db.models import Player
 from backend.db.models import PublishedReview
 from backend.db.models import RoleStrategyCard
 from backend.db.models import StrategyKnowledgeDoc
@@ -16,6 +17,7 @@ from backend.eval.evolution import DreamJob
 from backend.eval.evolution import StrategyKnowledgeDoc as StrategyKnowledgeDocData
 from backend.eval.evolution import StrategyKnowledgeStore
 from backend.eval.evolution import StrategyRetrievalQuery
+from backend.eval.evolution import TournamentRunner
 from backend.eval.track_b import reconstruct_review_report
 from backend.infrastructure.persistence.common import _clean
 from backend.infrastructure.persistence.history import get_review_reports
@@ -209,7 +211,9 @@ def record_knowledge_usage(payload: dict[str, Any]) -> dict[str, Any]:
         db.close()
 
 
-def run_dream_job(report_ids: list[str] | None = None, *, from_version: str = "v1") -> dict[str, Any]:
+def run_dream_job(
+    report_ids: list[str] | None = None, *, from_version: str = "v1", evaluation_seeds: list[int] | None = None
+) -> dict[str, Any]:
     init_db()
     db = SessionLocal()
     try:
@@ -232,6 +236,18 @@ def run_dream_job(report_ids: list[str] | None = None, *, from_version: str = "v
             reports.append(report)
         job = DreamJob()
         result = job.run(reports)
+        if evaluation_seeds is not None:
+            # 补丁只引用入选的来源局。老档可能没有种子，按实际座次和身份核对，写入前拒绝串局。
+            sources = {mid: [] for patch in result.candidate_patches for mid in patch.source_report_ids}
+            for mid, seat, role in db.query(Player.game_id, Player.seat_no, Player.role).filter(
+                Player.game_id.in_(sources)
+            ):
+                sources[mid].append((seat, role))
+            TournamentRunner.validate_lineups(
+                evaluation_seeds,
+                players=TournamentRunner.PLAYER_COUNT,
+                training={tuple(sorted(seats)) for seats in sources.values()},
+            )
         saved_docs = _upsert_strategy_knowledge_rows(db, result.knowledge_docs)
         saved_patches: list[dict[str, Any]] = []
         for patch in result.candidate_patches:

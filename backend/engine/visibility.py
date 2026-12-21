@@ -8,6 +8,8 @@ from backend.engine.models import Alignment
 from backend.engine.models import GameState
 from backend.engine.models import Phase
 from backend.engine.models import Player
+from backend.engine.voting import day_voters
+from backend.engine.voting import vote_weight
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,8 @@ class PlayerView:
     observations: list[str]
     legal_targets: list[dict[str, Any]] = field(default_factory=list)
     game_id: str = ""
+    day_vote_weights: dict[str, float] = field(default_factory=dict)
+    is_pk_vote: bool = False
 
 
 class Visibility:
@@ -47,6 +51,10 @@ class Visibility:
             observations=self._observations(private_events),
             legal_targets=self._legal_targets(state, player),
             game_id=state.id,
+            day_vote_weights={p.id: vote_weight(state, p.id) for p in day_voters(state)}
+            if state.phase == Phase.DAY_VOTE
+            else {},
+            is_pk_vote=state.phase == Phase.DAY_VOTE and bool(state.pk_targets),
         )
         self._assert_safe(view, player)
         return view

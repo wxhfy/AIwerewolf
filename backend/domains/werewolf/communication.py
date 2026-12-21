@@ -180,10 +180,15 @@ def _replace_internal_player_ids(request: DecisionRequest, speech: str) -> str:
     self_player = observation.get("self_player") or {}
     if self_player:
         players.append(self_player)
-    result = speech
+    # 实验里用座号作 ID。日期、票权和「10 号」中的数字不能替换成玩家名。
+    names = {}
     for player in players:
         player_id = str(player.get("id") or "").strip()
         name = str(player.get("name") or "").strip()
-        if player_id and name and player_id != name:
-            result = result.replace(player_id, name)
-    return result
+        if player_id and not player_id.isdecimal() and name and player_id != name:
+            names[player_id] = name
+    if not names:
+        return speech
+    # 一次替换，避免短 ID 命中长 ID 的前缀或再次改写已替换的名字。
+    pattern = "|".join(re.escape(key) for key in sorted(names, key=len, reverse=True))
+    return re.sub(pattern, lambda m: names[m[0]], speech)

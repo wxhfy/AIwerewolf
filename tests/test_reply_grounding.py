@@ -531,3 +531,63 @@ def test_editorial_instruction_cannot_be_spoken_in_a_turn_or_its_repair():
         assert chosen.metadata["speech_rewritten"]
         assert "去掉附和与复述" not in str(calls[-1])
         assert _intervention(SimpleNamespace(is_valid=True), {"metadata": chosen.metadata}) == "speech_rewritten"
+
+
+@pytest.mark.parametrize(
+    "bad, issue",
+    [
+        ("我投4号。3号质疑我改口。", "wrong_accusation_target"),
+        ("我投4号。他说话时眼神闪烁。", "unseen_observation"),
+        ("我投4号。他的目光很坚定。", "unseen_observation"),
+        ("我投4号。因为4号昨晚验了3号，结果对不上。", "unsupported_check_reason"),
+        ("我投4号。4号昨晚查验出的3号是好人。", "unsupported_check_reason"),
+        ("我投4号。当时他神色慌张。", "unseen_observation"),
+    ],
+)
+def test_pledge_does_not_validate_misattributed_or_invisible_reasons(bad, issue):
+    req = request(
+        talk(1, "id3", "4号先保2号，现在又说不信他。", day=2),
+        talk(2, "id1", "我投4号。3号提的改口，这一点我没听到解释。", day=2),
+        talk(3, "id2", "1号，现在就落票，你投谁？", day=2),
+    )
+    chosen, calls = play(req, bad, "我投4号。3号质疑4号改口，这一点还没解释。")
+    assert len(calls) == 2
+    assert chosen.metadata["speech_reply_issue"] == issue
+    assert chosen.response["speech"] == "我投4号。3号质疑4号改口，这一点还没解释。"
+    assert "3号" in calls[0][0]["content"] and "4号" in calls[0][0]["content"]
+
+
+def test_accusation_against_me_and_disclaimer_remain_legal():
+    req = request(
+        talk(1, "id3", "1号先保2号，现在又说不信他。", day=2),
+        talk(2, "id1", "我投4号。", day=2),
+        talk(3, "id2", "1号，现在就落票，你投谁？", day=2),
+    )
+    reply = "3号质疑我改口。我看不到4号的眼神是否坚定。我投4号。"
+    chosen, calls = play(req, reply)
+    assert len(calls) == 1 and chosen.response["speech"] == reply
+
+
+@pytest.mark.parametrize(
+    "answer,conflict",
+    [
+        ("我投4号。4号之前的发言很一致，我认为他没问题。", True),
+        ("我投4号。我认为4号是好人。", True),
+        ("我投4号。我认为3号是好人。", False),
+        ("我投4号。3号认为4号是好人。", False),
+        ("我投4号。我之前认为4号是好人，现在不信了。", False),
+        ("我投4号。你说4号是好人，我可没这么说。", False),
+        ("我投4号。4号是好人吗？", False),
+        ("我投4号。我认为4号是好人才怪。", False),
+        ("我投4号。4号是好人，但我想逼他翻牌。", False),
+        ("我投4号。我认为14号是好人。", False),
+    ],
+)
+def test_detect_unqualified_defense_of_own_exile_target_only(answer, conflict):
+    req = request(talk(1, "id2", "1号，现在就落票，你投谁？", day=2))
+    chosen, calls = play(req, answer, "我投4号。我还在等他回应。")
+    assert len(calls) == 1 + int(conflict)
+    if conflict:
+        assert chosen.metadata["speech_reply_issue"] == "conflicting_vote_reason"
+    else:
+        assert chosen.response["speech"] == answer

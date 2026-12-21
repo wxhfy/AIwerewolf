@@ -34,7 +34,7 @@ def run_evolution_cycle(report_ids: list[str] | None = None, *, seeds: list[int]
 
     seeds = TournamentRunner.validate_seeds(seeds)
     init_db()
-    dream = run_dream_job(report_ids, from_version="v1")
+    dream = run_dream_job(report_ids, from_version="v1", evaluation_seeds=seeds)
     manager = VersionManager()
     runner = TournamentRunner()
     patch_results: list[dict[str, Any]] = []
