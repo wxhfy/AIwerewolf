@@ -17,13 +17,13 @@ const assets = new Map(
 );
 // The build hashes the entire byte sequence and supplies its ordered slice lengths.
 // Store each slice at its original URL, so offline pages use the same asset paths.
-async function fetchPack() {
-  const response = await fetch(new URL("art.pack", self.registration.scope), {
-    integrity: PACK.integrity, priority: "low", cache: "no-store",
+async function fetchPack(pack) {
+  const response = await fetch(new URL(pack.path, self.registration.scope), {
+    integrity: pack.integrity, priority: "low", cache: "no-store",
   });
   if (!response.ok) return;
   const blob = await response.blob();
-  if (blob.size === PACK.files.reduce((sum, [, size]) => sum + size, 0)) return blob;
+  if (blob.size === pack.files.reduce((sum, [, size]) => sum + size, 0)) return blob;
 }
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -37,11 +37,10 @@ self.addEventListener("install", (event) => {
       const previous = await Promise.all(names.map((key) => caches.open(key)));
       const queue = new Map(assets);
       // Updates reuse verified files instead of downloading unchanged artwork.
-      const packed = previous.length ? [] : PACK.files.map(([path, size]) => {
-        const url = new URL(path, self.registration.scope).href;
-        queue.delete(url);
-        return [url, size];
-      });
+      const packs = previous.length ? [] : PACKS;
+      for (const pack of packs) {
+        for (const [path] of pack.files) queue.delete(new URL(path, self.registration.scope).href);
+      }
       const pending = [...queue];
       const tabs = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       let saved = 0;
@@ -80,24 +79,25 @@ self.addEventListener("install", (event) => {
           report();
         }
       }
-      async function installArt() {
-        if (!packed.length) return populate();
-        const blob = await fetchPack().catch(() => undefined);
-        if (!blob) {
-          // A stale or unavailable pack must not prevent a verified file-by-file install.
-          for (const [url] of packed) pending.push([url, assets.get(url)]);
-          return populate();
-        }
+      async function installArt(pack) {
+        const blob = await fetchPack(pack).catch(() => undefined);
         let offset = 0;
-        for (const [url, size] of packed) {
-          const type = url.endsWith(".woff2") ? "font/woff2" : "image/webp";
+        for (const [path, size] of pack.files) {
+          const url = new URL(path, self.registration.scope).href;
+          if (!blob) {
+            // 只把失败组放回逐项校验队列，已通过的组无需重传。
+            pending.push([url, assets.get(url)]);
+            continue;
+          }
+          const type = url.endsWith(".txt") ? "text/plain;charset=utf-8" : url.endsWith(".woff2") ? "font/woff2" : "image/webp";
           await cache.put(url, new Response(blob.slice(offset, offset + size, type)));
           offset += size;
           report();
         }
         return populate();
       }
-      await Promise.all([installArt(), populate(), populate(), populate()]);
+      // 每个包占用一个下载位置，结束后继续处理散件。升级时仍然只取变更的文件。
+      await Promise.all([...packs.map(installArt), ...Array.from({ length: 4 - packs.length }, populate)]);
     })(),
   );
 });

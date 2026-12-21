@@ -11,14 +11,17 @@ async function verifyCache(page) {
         const name = (await caches.keys()).find(key => key.startsWith("moon-pages:"));
         const cache = await caches.open(name);
         return Promise.all((await cache.keys()).map(async request => {
-            const bytes = await (await cache.match(request)).arrayBuffer();
+            const response = await cache.match(request);
+            if (request.url.endsWith(".txt") && !response.headers.get("Content-Type")?.startsWith("text/plain"))
+                throw new Error("离线许可文件应为纯文本");
+            const bytes = await response.arrayBuffer();
             const digest = await crypto.subtle.digest("SHA-256", bytes);
             return [request.url, btoa(String.fromCharCode(...new Uint8Array(digest)))];
         }));
     });
     for (const [url, digest] of cached) {
         const file = url.slice(base.length);
-        assert.notEqual(file, "art.pack", "拆包后不应再保存整包");
+        assert(!file.endsWith(".pack"), "拆包后不应再保存整包");
         assert.equal(digest, createHash("sha256").update(readFileSync(new URL(file, dist))).digest("base64"), file);
     }
     return cached.map(([url]) => url).sort();
@@ -60,7 +63,9 @@ try {
     assert.deepEqual(runtimeRequests, [], "Pages must not load a Python runtime");
     assert(installRequests.includes(base), "离线安装应复用首次导航地址");
     assert(installRequests.length <= 14, "离线安装最多 14 个请求，实际 " + installRequests.length);
-    assert.equal(installRequests.filter(url => url.endsWith("/art.pack")).length, 1);
+    const packs = installRequests.filter(url => url.endsWith(".pack")).sort();
+    assert.deepEqual(packs, ["cast.pack", "seats.pack", "sky.pack"].map(name => base + name));
+    for (const url of packs) assert(readFileSync(new URL(url.slice(base.length), dist)).length <= 400 * 1024);
     assert(!installRequests.some(url => /\/(portraits|cast)\//.test(url)), "头像应由资源包提供");
     await page.waitForFunction(() => {
         const [saved, total] = (document.documentElement.dataset.offlineProgress || "").split("/");
@@ -90,17 +95,50 @@ try {
     console.log("PASS 无需 Python 运行时，关闭 HTTP 缓存后断网重开可用");
     await context.close();
 
+    // 一个包尚未到达时，其余包可以分别入缓存，不能提前宣布离线可用。
+    const slow = await browser.newContext();
+    let release;
+    const paused = new Promise(resolve => { release = resolve; });
+    await slow.route("**/cast.pack", async route => {
+        await paused;
+        await route.continue();
+    });
+    const waiting = await slow.newPage();
+    try {
+        await waiting.goto(base);
+        await waiting.waitForFunction(async () => {
+            const [key] = await caches.keys();
+            if (!key) return false;
+            const cache = await caches.open(key);
+            return !!(await cache.match("./moon/portraits/1.webp")) && !!(await cache.match("./moon/sunrise.webp"));
+        });
+        await waiting.waitForFunction(() => parseInt(document.documentElement.dataset.offlineProgress, 10) > 11);
+        const state = await waiting.evaluate(() => ({ ...document.documentElement.dataset }));
+        assert.notEqual(state.offlineReady, "yes");
+        const [n, total] = state.offlineProgress.split("/").map(Number);
+        assert(n > 11 && n < total);
+        await waiting.getByRole("button", { name: "旁观", exact: true }).click();
+        await waiting.locator(".seat").first().waitFor();
+    } finally {
+        release();
+    }
+    await waiting.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes");
+    assert.deepEqual(await verifyCache(waiting), assets);
+    await slow.close();
+    console.log("PASS 单包慢传时其他资源先保存，可继续开局，全部校验后才报告就绪");
+
     // Corrupt one byte without changing the length. A size-only check must not suffice.
     const stale = await browser.newContext();
-    const corrupt = readFileSync(new URL("art.pack", dist));
+    const corrupt = readFileSync(new URL("seats.pack", dist));
     corrupt[0] ^= 1;
     const transfers = [];
     stale.on("request", request => { if (request.serviceWorker()) transfers.push(request.url()); });
-    await stale.route("**/art.pack", route => route.fulfill({ body: corrupt }));
+    await stale.route("**/seats.pack", route => route.fulfill({ body: corrupt }));
     const repaired = await stale.newPage();
     await repaired.goto(base);
     await repaired.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes");
-    assert(transfers.includes(base + "art.pack") && transfers.includes(base + "moon/portraits/1.webp"));
+    assert(transfers.includes(base + "seats.pack") && transfers.includes(base + "moon/portraits/1.webp"));
+    assert(!transfers.some(url => url.includes("/cast/") || url.endsWith("/sunrise.webp")));
     assert.deepEqual(await verifyCache(repaired), assets);
     await stale.close();
 
@@ -116,14 +154,14 @@ try {
     upgrade.on("request", request => { if (request.serviceWorker()) updates.push(request.url()); });
     await upgraded.goto(base);
     await upgraded.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes");
-    assert(!updates.includes(base + "art.pack") && !updates.includes(base + "moon/portraits/1.webp"));
+    assert(!updates.some(url => url.endsWith(".pack")) && !updates.includes(base + "moon/portraits/1.webp"));
     assert(updates.includes(base + "moon/portraits/2.webp"));
     assert.deepEqual(await verifyCache(upgraded), assets);
     await upgrade.close();
-    console.log("PASS 整包同长度损坏后逐项补齐，升级只复用已校验的旧文件，每项与构建产物一致");
+    console.log("PASS 单包同长度损坏只补该组，升级只复用已校验的旧文件，每项与构建产物一致");
 
     const partial = await browser.newContext();
-    await partial.route("**/art.pack", route => route.abort());
+    await partial.route("**/cast.pack", route => route.abort());
     await partial.route("**/moon/cast/*.webp", route => route.abort());
     const interrupted = await partial.newPage();
     await interrupted.goto(base);

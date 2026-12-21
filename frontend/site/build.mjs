@@ -101,23 +101,30 @@ const files = readdirSync("dist", { recursive: true })
     .filter((f) => statSync("dist/" + f).isFile())
     .sort();
 const integrity = Object.fromEntries(files.map(file => [file, digest(file)]));
-// One transfer for cold offline installs only. The lobby already fetches its own
-// images and font. Keep all standalone URLs for direct play and incremental updates.
+// 大厅已有的图片和字体直接复用。首次安装把其余资源分三组，慢包不会阻塞其他组。
 const lobby = new Set(["ink.webp", "title.webp", "paper.webp", "menu.woff2", "paint.webp", "edge.webp"]);
-const packed = files.filter(file => file.startsWith("moon/") && /\.(webp|woff2)$/.test(file)
-    && !lobby.has(file.slice("moon/".length)));
-writeFileSync("dist/art.pack", Buffer.concat(packed.map(file => readFileSync("dist/" + file))));
-const pack = {
-    integrity: digest("art.pack"),
-    files: packed.map(file => [file, statSync("dist/" + file).size]),
-};
-const hash = createHash("sha256").update(JSON.stringify([integrity, pack]));
+const packed = files.filter(file => file === "licenses.txt" || file === "moon/OFL.txt" ||
+    (file.startsWith("moon/") && /\.(webp|woff2)$/.test(file) && !lobby.has(file.slice("moon/".length))));
+function group(file) {
+    if (file.includes("/portraits/") || file === "moon/dawn.webp") return "seats.pack";
+    if (file === "licenses.txt" || file.includes("/cast/") || ["moon/nightfall.webp", "moon/nocturne.webp"].includes(file)) return "cast.pack";
+    return "sky.pack";
+}
+const packs = Object.entries(Object.groupBy(packed, group)).map(([path, items]) => {
+    writeFileSync("dist/" + path, Buffer.concat(items.map(file => readFileSync("dist/" + file))));
+    return {
+        path,
+        integrity: digest(path),
+        files: items.map(file => [file, statSync("dist/" + file).size]),
+    };
+});
+const hash = createHash("sha256").update(JSON.stringify([integrity, packs]));
 const worker = read("sw.js");
 const version = hash.update(worker).digest("hex").slice(0, 16);
 writeFileSync(
     "dist/sw.js",
     "const VERSION=" + JSON.stringify(version) + ", FILES=" + JSON.stringify(integrity) + ";\n" +
-    "const PACK=" + JSON.stringify(pack) + ";\n" + worker,
+    "const PACKS=" + JSON.stringify(packs) + ";\n" + worker,
 );
 console.log("Pages", version, files.length, "assets");
 
