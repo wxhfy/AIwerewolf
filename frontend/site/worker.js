@@ -5,7 +5,7 @@ self.onmessage = ({ data }) => {
     try {
         const { id, game, branch } = data;
         const result = branch
-            ? compareBranches(game, branch.table, branch.vote_seq, branch.target)
+            ? compareBranches(game, branch.table, branch.vote_seq, branch.target, branch.night_plan)
             : playTurn(game);
         postMessage({ id, result });
     } catch {

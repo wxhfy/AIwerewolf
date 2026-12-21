@@ -31,6 +31,8 @@
 .atTable:has(> .byNight) :is(.identity, .moonDialog) {
   color-scheme: light;
   --ink: #1c342f;
+  --detail: #43554b;
+  --accent: #24504b;
   --red: #9e3021;
   --line: #293d3433;
   color: var(--ink);
@@ -1546,5 +1548,77 @@
   }
   .voteGuesses {
     row-gap: 5px;
+  }
+}
+
+.nightOpen {
+  margin-top: 9px;
+}
+.nightReplay {
+  font: 14px/1.7 "PingFang SC", sans-serif;
+  color: var(--detail);
+}
+.nightReplay > p:first-child,
+.nightReplay .nightSteps {
+  margin-block: 8px;
+  color: var(--accent);
+  font: 600 16px/1.6 var(--serif);
+}
+.nightSteps li {
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+  margin-top: 6px;
+}
+.nightSteps span {
+  display: block;
+  font: 14px/1.6 "PingFang SC", sans-serif;
+  color: var(--detail);
+}
+.nightOutcome {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  column-gap: 8px;
+}
+.nightOutcome strong {
+  grid-area: 1 / 2 / 3 / 3;
+  color: var(--red);
+  font: 600 18px/1.3 var(--serif);
+}
+.nightInputs,
+.nightControls {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0 6px;
+  flex-wrap: wrap;
+}
+.nightInputs label {
+  flex: 1 0 150px;
+  font-size: 13px;
+}
+.nightInputs label:first-child {
+  flex-grow: 2;
+  flex-basis: 210px;
+}
+.nightInputs select {
+  display: block;
+  width: 100%;
+  margin-top: 3px;
+}
+.atTable .nightControls button {
+  flex: 1;
+  padding-inline: 6px;
+  font: 600 16px var(--serif);
+  min-height: 42px;
+}
+.atTable .nightControls .goldBtn {
+  color: #fff3d6;
+}
+@media (max-width: 360px) {
+  .nightOutcome {
+    font-size: 13px;
+  }
+  .nightOutcome strong {
+    font-size: 16px;
   }
 }

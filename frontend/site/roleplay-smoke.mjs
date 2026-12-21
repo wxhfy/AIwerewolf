@@ -194,6 +194,42 @@ async function play(seed, role, width) {
         assert.doesNotMatch(await trial.locator(".branchLog").innerText(), /狼队决定夜袭|查验结果 ·/);
         await fit();
     }
+    await paths.first().click();
+    const take = trial.getByRole("button", { name: "接手夜晚" });
+    assert(await take.count(), "推演进入黑夜后可以接手");
+    await take.click();
+    const night = page.getByRole("dialog", { name: "接手夜晚" });
+    await night.waitFor();
+    // A night ending keeps the dark game palette underneath a light paper dialog.
+    assert.equal(await night.locator(".nightReplay").evaluate(el => getComputedStyle(el).color), "rgb(67, 85, 75)");
+    const seatChoice = night.getByLabel("夜间身份");
+    assert.match(await seatChoice.locator("option").first().textContent(), /第 \d+ 夜.*号.*(狼人|白狼王|女巫|守卫|预言家)/);
+    const action = night.getByLabel("改用行动");
+    const run = night.getByRole("button", { name: "演到终局" });
+    assert(await run.isDisabled());
+    await action.selectOption({ index: 1 });
+    await run.click();
+    await night.locator(".nightSteps li").waitFor();
+    assert.match(await night.getByRole("status").innerText(), /胜负逆转|胜方不变/);
+    assert(await night.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await night.locator(".branchLog summary").click();
+    assert(await night.locator(".branchLog li").count());
+    assert.doesNotMatch(await night.locator(".branchLog").innerText(), /狼队决定夜袭|查验结果 ·/);
+    const undo = night.getByRole("button", { name: "撤回上一步" });
+    if (role === "狼人") {
+        const first = await night.getByRole("status").innerText();
+        assert.match(await seatChoice.locator("option").first().textContent(), /第 3 夜/);
+        await action.selectOption({ index: 1 });
+        await run.click();
+        await night.locator(".nightSteps li").nth(1).waitFor();
+        await undo.click();
+        assert.equal(await night.getByRole("status").innerText(), first);
+    }
+    await undo.click();
+    assert.equal(await night.locator(".nightSteps li").count(), 0);
+    await page.keyboard.press("Escape");
+    await night.waitFor({ state: "hidden" });
+    await trial.locator(".nightOpen:focus").waitFor({ timeout: 3000 });
     assert.deepEqual(await savedGame(), saved);
     await target.selectOption("");
     assert.equal(await paths.count(), 0);

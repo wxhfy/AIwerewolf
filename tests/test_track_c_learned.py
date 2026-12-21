@@ -48,6 +48,11 @@ def test_advice_is_seen_only_by_candidate_on_eligible_turns(tmp_path, monkeypatc
     # Seed 901 includes a sheriff election and a single eligible exile vote in each arm.
     votes = result["seer_votes"]
     for group in ("baseline", "prompted"):
+        proxy = result["advice_alignment"]["checked_vote"][group]
+        assert proxy["eligible"] == proxy["aligned"] == 1
+        assert proxy["alignment_rate"] == 1.0
+        assert sum(g["advice_alignment"]["checked_vote"][group]["aligned"] for g in (a, b)) == 1
+    for group in ("baseline", "prompted"):
         assert votes[group]["opportunities"] == votes[group]["hit"] == 1
         assert sum(g["seer_votes"][group]["hit"] for g in (a, b)) == 1
     assert not result["adoption_verified"] and not result["regression_completed"]

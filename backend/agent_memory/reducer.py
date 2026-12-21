@@ -12,10 +12,12 @@ from backend.agent_memory.config import load_memory_settings
 from backend.agent_memory.models import ActorMemoryState
 from backend.agent_memory.models import BeliefState
 from backend.agent_memory.models import EpisodicMemory
+from backend.agent_memory.models import EvidenceEdge
 from backend.agent_memory.models import GoalState
 from backend.agent_memory.models import RelationshipState
 from backend.agent_memory.models import SpeechClaim
 from backend.agent_memory.speech import SpeechInterpreter
+from backend.agent_memory.speech import is_seer_report
 
 _WORD_RE = re.compile(r"[\w\u4e00-\u9fff]+", re.UNICODE)
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
@@ -171,6 +173,7 @@ class CognitiveMemoryReducer:
             "affect": asdict(state.affect),
             "active_goals": [asdict(item) for item in state.goals if item.status == "active"][:4],
             "recent_claims": [asdict(item) for item in state.claims[-12:]],
+            "public_seer_reports": self._public_seer_reports(state),
             "confirmed_private_facts": confirmed_private_facts,
             "evidence_graph": [asdict(item) for item in state.evidence_graph[-16:]],
             "retrieved_episodes": [asdict(item) for item in retrieved],
@@ -195,6 +198,69 @@ class CognitiveMemoryReducer:
             },
             "decision_kind": request.decision_point.kind,
         }
+
+    @staticmethod
+    def _public_seer_reports(state: ActorMemoryState) -> list[dict[str, Any]]:
+        # Derive from existing attributed claims, never summaries, belief scores or private results.
+        reports = {}
+        for claim in state.claims:
+            if claim.retracted or not is_seer_report(claim):
+                continue
+            key = (claim.speaker_id, claim.target_id)
+            prior = reports.get(key)
+            reports[key] = {
+                "speaker_id": claim.speaker_id,
+                "target_id": claim.target_id,
+                "seq": claim.event_seq,
+                "value": claim.value,
+                "conflict": claim.contradicted or bool(prior and (prior["conflict"] or prior["value"] != claim.value)),
+            }
+        reviews = {
+            edge.source_player_id: edge
+            for edge in state.evidence_graph
+            if edge.relation in {"report_supported", "report_refuted"}
+        }
+        for report in reports.values():
+            if review := reviews.get(report["speaker_id"]):
+                report.update(prior_reveal=review.relation, reveal_seq=review.event_seq)
+        return list(reports.values())
+
+    def _review_public_exile(
+        self, state: ActorMemoryState, target: str, camp: str, seq: int, dynamics: CognitiveDynamics
+    ) -> None:
+        for report in self._public_seer_reports(state):
+            if report["target_id"] != target or report["conflict"]:
+                continue
+            speaker = report["speaker_id"]
+            if any(
+                edge.target_player_id == target
+                and edge.source_player_id == speaker
+                and edge.relation in {"report_supported", "report_refuted"}
+                for edge in state.evidence_graph
+            ):
+                continue
+            matched = report["value"] == camp
+            # A correct public check could be a lucky guess. A mismatch is stronger evidence.
+            delta = (
+                self.settings.dynamics["event_response_scale"] * dynamics.social_sensitivity * (0.5 if matched else -1)
+            )
+            relation = state.relationships.get(speaker)
+            if relation:
+                relation.trust += delta
+                relation.last_updated_seq = seq
+                relation.normalize()
+            state.evidence_graph.append(
+                EvidenceEdge(
+                    edge_id=f"exile:{seq}:{speaker}",
+                    event_seq=seq,
+                    source_player_id=speaker,
+                    target_player_id=target,
+                    relation="report_supported" if matched else "report_refuted",
+                    weight=0.5 if matched else -1.0,
+                    confidence=1.0,
+                    evidence_text=f"Public exile revealed {camp} for the target of report #{report['seq']}",
+                )
+            )
 
     def _update_phase_summaries(self, state: ActorMemoryState, events: list[dict[str, Any]]) -> None:
         """Build compact public phase summaries from only actor-visible deltas."""
@@ -450,6 +516,13 @@ class CognitiveMemoryReducer:
                 state.affect.social_pressure += response * dynamics.emotional_sensitivity * 0.25
 
         if event_type == "PLAYER_DIED":
+            if (
+                event.get("visibility") == "public"
+                and payload.get("reason") == "vote"
+                and payload.get("revealed_camp") in ("wolf", "village")
+                and payload.get("player_id")
+            ):
+                self._review_public_exile(state, payload["player_id"], payload["revealed_camp"], seq, dynamics)
             response = self.settings.dynamics["event_response_scale"] * dynamics.emotional_sensitivity
             state.affect.fear += response
             state.affect.arousal += response * 0.7

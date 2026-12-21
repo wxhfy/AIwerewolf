@@ -176,6 +176,11 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
     pressure = Counter()
     claims = set()
     votes = {}
+    ballot = None
+    ballots = {}
+    witnesses: dict[str, set[str]] = {}
+    disproved = set()
+    previous_attack = None
     cleared = set()
     suspects = set()
     evidence = Counter()
@@ -189,18 +194,31 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
     revealed = None if legacy else request.domain_metadata.get("revealed_idiot")
     for event in info.visible_history:
         data = event["payload"]
+        if data.get("kind") == "wolf_attack_tally" and event["day"] == day - 1:
+            previous_attack = data.get("target_id")
         if data.get("kind") == "seer_result":
             checks[data["target_id"]] = data["is_wolf"]
         if event["type"] == "VOTE_CAST" and event["phase"] == "DAY_VOTE":
             voter, candidate = data["voter_id"], data["target_id"]
             votes[voter] = candidate
+            if version >= 7:
+                key = event["day"], bool(data.get("is_pk_vote"))
+                if ballot != key:
+                    ballot = key
+                    ballots.clear()
+                ballots[voter] = candidate
             if debate and not data.get("is_pk_vote"):
                 debate.check_vote(event["day"], voter, candidate)
         if data.get("revealed_camp"):
             exiled = data["player_id"]
             if debate:
                 debate.reveal(exiled, data["revealed_camp"])
-            for voter, candidate in votes.items():
+            if version >= 7 and data["revealed_camp"] == "wolf":
+                disproved.add(exiled)
+                disproved.update(witnesses.get(exiled, ()))
+            # Keep last spoken-about votes, but score only the decisive ballot.
+            decided = ballots if ballot and ballot[0] == event["day"] else {}
+            for voter, candidate in (decided if version >= 7 else votes).items():
                 if candidate == exiled:
                     evidence[voter] += -2.5 if data["revealed_camp"] == "wolf" else 0.55
                 elif data["revealed_camp"] == "wolf":
@@ -233,7 +251,11 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
         if claims_seer:
             claims.add(speaker)
             for seat in re.findall(r"验了\s*(\d{1,2})\s*号[，,]\s*是好人", text):
-                cleared.add(by_seat.get(int(seat)))
+                named = by_seat.get(int(seat))
+                if version < 7:
+                    cleared.add(named)
+                elif named and named != speaker:
+                    witnesses.setdefault(named, set()).add(speaker)
         for verb, number in _STANCE.findall(text):
             accused = by_seat.get(int(number))
             if accused not in seats or speaker == accused:
@@ -261,7 +283,11 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
                 promised = accused
     if debate:
         # A disproved public claim no longer protects its author or condemns another player.
-        suspects = {pid for pid, authors in debate.accusers.items() if authors - debate.refuted.keys()}
+        disproved.update(debate.refuted)
+        suspects = {pid for pid, authors in debate.accusers.items() if authors - disproved}
+        if version >= 7:
+            cleared = {pid for pid, authors in witnesses.items() if authors - disproved}
+            claims.difference_update(disproved)
     scores = {pid: rng.random() * 2.5 + min(pressure[pid], 3) * rng.uniform(0.25, 1.25) for pid in others}
     for pid in others:
         if not pack:
@@ -377,7 +403,13 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
             agreement = next((o for o in targets if o.parameters["target_id"] == proposal), None)
             if agreement:
                 return agreement, ""
-        if rng.random() < 0.55:
+        if version >= 7 and day > 1 and len(seats) in {8, 10, 12}:
+            # Public setup includes a guard. A previous miss can warrant a repeat
+            # attack; wolves never see whether the guard or the witch intervened.
+            safe = [o for o in targets if o.parameters["target_id"] not in claims - {previous_attack}]
+            pool = safe or targets
+            targets = [o for o in pool if o.parameters["target_id"] in cleared | {previous_attack}] or pool
+        elif rng.random() < 0.55:
             targets = [o for o in targets if o.parameters["target_id"] in claims] or targets
         return rng.choice(targets), ""
     elif kind == "BOOM":

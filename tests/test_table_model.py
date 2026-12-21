@@ -149,6 +149,15 @@ def test_exchange_replay_and_visible_information(client, monkeypatch):
     result = client.post(path + "/branches", json={"vote_seq": vote["seq"], "target": target})
     assert result.status_code == 200
     assert len(calls) == 2 and "model_log" not in result.text and "PRIVATE_REASON" not in result.text
+    plan = {"path": "control", "edits": []}
+    edit = {"vote_seq": vote["seq"], "target": target, "night_plan": plan}
+    preview = client.post(path + "/branches", json=edit).json()
+    choice = preview["control"]["night_choices"][0]
+    option = next(o for o in choice["options"] if o != choice["base"])
+    plan["edits"].append({"day": choice["day"], "seat": choice["seat"], "option": option})
+    replay = client.post(path + "/branches", json=edit)
+    assert replay.status_code == 200 and replay.json()["control"]["winner"]
+    assert len(calls) == 2 and "model_log" not in replay.text and "PRIVATE_REASON" not in replay.text
     with SessionLocal() as db:
         after = db.get(TableSession, row_id)
         assert (after.setup, after.moves, after.projection) == (before.setup, before.moves, before.projection)

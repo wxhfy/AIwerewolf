@@ -70,7 +70,7 @@ class _LocalAdapter(WerewolfDecisionAdapter):
         return self.public + self._reasoning_events(view.private_events)
 
 
-CURRENT_BOT_VERSION = 6
+CURRENT_BOT_VERSION = 7
 
 
 class QuickTable(WerewolfGame):
@@ -361,6 +361,9 @@ class QuickTable(WerewolfGame):
             )
         return replace(request, domain_metadata=metadata)
 
+    def _local_choice(self, decision, view, options):
+        return choose_move(self._strategy(decision, view), options, self.entropy)
+
     def _ask(self, player, request, *, many=False):
         view = self.visibility.for_player(self.state, player.id)
         if request == "BOOM":
@@ -372,7 +375,7 @@ class QuickTable(WerewolfGame):
         options = [o for o in decision.action_space.options if o.action_type != "witch_save_and_poison"]
         origin = {"source": player.agent_type}
         if player.is_ai:
-            chosen, speech = choose_move(self._strategy(decision, view), options, self.entropy)
+            chosen, speech = self._local_choice(decision, view, options)
             if request == "VOTE" and self.citation and not self.state.pk_targets:
                 chosen = self._consider_citation(view, player, chosen, options)
             if self.bot_version >= 5 and request == "WOLF_TEAM_VOTE":

@@ -47,7 +47,7 @@ def games(seeds):
     for seed in seeds if seeds is not None else [None]:
         for count in (8, 9, 10, 12):
             roles = dict.fromkeys(role.value for role in get_role_configuration(count))
-            for version in (1, 2, 3, 4, 5, 6):
+            for version in (1, 2, 3, 4, 5, 6, 7):
                 for choice in ("watch", None, *roles):
                     watch = choice == "watch"
                     yield {
@@ -117,6 +117,21 @@ def write_case(stream, game, table, flips=()):
             and e["actor"] == voter
         )
         case["branches"].append([seq, target, compare_branches(game, table, seq, target)])
+    # 在第一次可改票的分支上，按每夜当时的合法选项逐次改动，重算所有后续行动。
+    if case["branches"]:
+        seq, target, _ = case["branches"][0]
+        path = "control" if game["seed"] % 2 else "changed"
+        edits = []
+        for _ in range(2):
+            preview = compare_branches(game, table, seq, target, {"path": path, "edits": edits})
+            remaining = [c for c in preview[path]["night_choices"] if not edits or c["day"] > edits[-1]["day"]]
+            if not remaining:
+                break
+            choice = remaining[game["seed"] % len(remaining)]
+            option = next(o for o in choice["options"] if o != choice["base"])
+            edits.append({"day": choice["day"], "seat": choice["seat"], "option": option})
+        plan = {"path": path, "edits": edits}
+        case["night_branch"] = [seq, target, plan, compare_branches(game, table, seq, target, plan)]
     stream.write(json.dumps(case, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 

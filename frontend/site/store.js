@@ -125,9 +125,9 @@ function required(record) {
 export async function load(id) {
   return required(await (await database()).get("tables", id)).table;
 }
-export async function compareBranches(id, vote_seq, target) {
+export async function compareBranches(id, vote_seq, target, night_plan) {
   const { game, table } = required(await (await database()).get("tables", id));
-  return simulate(game, { table, vote_seq, target });
+  return simulate(game, { table, vote_seq, target, night_plan });
 }
 function alreadyApplied(record, command) {
   if (required(record).table.revision === command.revision) return false;
@@ -145,7 +145,7 @@ export async function post(path, payload) {
       count,
       role,
       seed: crypto.getRandomValues(new Uint32Array(1))[0],
-      bot_version: 6,
+      bot_version: 7,
       moves: [],
     };
     const table = await simulate(game);

@@ -964,7 +964,9 @@ class LLMActionPlanner:
             else:
                 cue = "用自己的话表态，不要替别人回答问题。"
             move = ""
-            if (
+            if not question and not discussion.get("mentioned_by") and "village" in task["decision_frame"]:
+                cue = "若有 village，优先考虑其中的报验与核实建议，自主表态。缺少线索时只说自己的打算。"
+            elif (
                 skilled
                 and not question
                 and not discussion.get("mentioned_by")
@@ -1297,25 +1299,11 @@ class LLMActionPlanner:
             for item in observation.get("players") or []
         }
 
-        if role == "Seer":
-            for event in reversed(request.information_state.visible_history):
-                payload = dict(event.get("payload") or {})
-                if (
-                    event.get("type") != "PRIVATE_INFO"
-                    or event.get("visibility") != "private"
-                    or payload.get("kind") != "seer_result"
-                    or type(payload.get("is_wolf")) is not bool
-                    or not payload.get("target_id")
-                ):
-                    continue
-                target_id = str(payload.get("target_id") or "")
-                target_name = str(payload.get("target_name") or names.get(target_id) or "该玩家")
-                result = "狼人" if payload.get("is_wolf") else "好人"
-                return f"我是预言家，昨晚查验了{target_name}，结果是{result}。请结合后续发言和票型验证我的信息。"
-
+        # Provider failure is not the actor's decision to go public. A seer's
+        # suspect ranking also contains their checks, so do not quote it here.
         beliefs = list(memory.get("beliefs") or [])
         public_beliefs = [item for item in beliefs if str(item.get("player_id") or "") not in known_wolves]
-        if public_beliefs:
+        if public_beliefs and role != "Seer":
             suspect = max(
                 public_beliefs,
                 key=lambda item: (

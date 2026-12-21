@@ -31,6 +31,19 @@ _CHECK_RE = re.compile(
     r"查验|验了|验过|验出|验的|验到|查了|查杀|金水|divin|checked|inspect",
     re.IGNORECASE,
 )
+# "我验了5号，是查杀" is one declaration even with a comma before the result.
+_SEER = r"我(?:是|跳)预言家[，、,:：。！!\s]*我?(?:昨晚|昨夜|首夜|第[一二三四五六七八九十\d]+夜)?我?"
+_SEAT = r"\s*(?P<seat>\d{1,2}|[一二三四五六七八九十]{1,2})\s*[号號]"
+_END = r"(?=[，,。！!；;]|$)"
+_REPORT = re.compile(
+    _SEER
+    + r"(?P<verb>查验|查|验)?(?:了|过|出|到)?"
+    + _SEAT
+    + r"[，,\s]*(?:他|她|结果)?(?:是|为)?(?:我的|个)?"
+    + r"(?P<result>查杀|金水|好人|不是狼(?:人)?|非狼人|狼人?)"
+    + _END
+)
+_RESULT_FIRST = re.compile(_SEER + r"(?P<result>查杀|金水)" + _SEAT + _END)
 _WOLF_RESULT_RE = re.compile(r"\u67e5\u6740|\u662f\u72fc|\u72fc\u4eba|wolf", re.IGNORECASE)
 _VILLAGE_RESULT_RE = re.compile(
     r"\u4e0d(?:\u662f|\u50cf)?\u72fc|\u597d\u4eba|\u91d1\u6c34|not\s+(?:a\s+)?wolf|villager",
@@ -66,6 +79,21 @@ _ROLES = {
 }
 
 
+def _declared_report(text: str) -> re.Match[str] | None:
+    report = _REPORT.match(text)
+    if report and not report["verb"] and report["result"] not in {"查杀", "金水"}:
+        # A seer's bare "5号是狼" is still a read unless they explicitly report checking.
+        return None
+    report = report or _RESULT_FIRST.match(text)
+    if report and not _CHECK_RE.search(text[report.end() :]):
+        return report
+    return None
+
+
+def is_seer_report(claim: SpeechClaim) -> bool:
+    return claim.kind == "check_claim" and bool(_declared_report(claim.evidence_text))
+
+
 @dataclass(frozen=True)
 class SpeechInterpretation:
     claims: tuple[SpeechClaim, ...]
@@ -88,11 +116,15 @@ class SpeechInterpreter:
         if not speaker_id or not speech.strip():
             return SpeechInterpretation((), ())
         claims: list[SpeechClaim] = []
-        clauses = [
-            item.strip()
-            for item in _CLAUSE_RE.split(speech)
-            if item.strip() and not _NON_ASSERTION.search(item.strip())
-        ]
+
+        def assertions(text: str) -> list[str]:
+            return [
+                item.strip()
+                for item in _CLAUSE_RE.split(text)
+                if item.strip() and not _NON_ASSERTION.search(item.strip())
+            ]
+
+        clauses = assertions(speech)
 
         self_claim_clause = next((clause for clause in clauses if _SELF_CLAIM_RE.search(clause)), "")
         role = self._role_in_text(self_claim_clause)
@@ -114,6 +146,33 @@ class SpeechInterpreter:
                     self_claim_clause,
                 )
             )
+
+        line = speech.strip()
+        if role == "Seer" and (report := _declared_report(line)):
+            # A nickname that looks like another player's seat cannot override the roster.
+            seat = report["seat"]
+            number = int(seat) if seat.isdecimal() else _SEAT_NAMES.index(seat) if seat in _SEAT_NAMES else None
+            targets = [
+                str(p["id"])
+                for p in players
+                if number and p.get("seat") == number and p.get("id") and p["id"] != speaker_id
+            ]
+            clauses = assertions(line[report.end() :])
+            if len(targets) == 1:
+                wolf = report["result"] in {"狼", "狼人", "查杀"}
+                claims.append(
+                    self._claim(
+                        event_id,
+                        event_seq,
+                        speaker_id,
+                        "check_claim",
+                        targets[0],
+                        "wolf" if wolf else "village",
+                        1.0 if wolf else -1.0,
+                        0.82,
+                        report[0],
+                    )
+                )
 
         pledge = vote_pledge(speech)
         for clause in clauses:
@@ -273,6 +332,15 @@ class SpeechInterpreter:
             for prior in reversed(existing):
                 if prior.speaker_id != claim.speaker_id or prior.contradicted or prior.retracted:
                     continue
+                if (
+                    claim.kind == prior.kind == "check_claim"
+                    and claim.target_id == prior.target_id
+                    and claim.value != prior.value
+                    and is_seer_report(prior)
+                    and is_seer_report(claim)
+                ):
+                    contradictions.append((prior, claim))
+                    break
                 if claim.kind == prior.kind == "role_claim" and claim.value != prior.value:
                     contradictions.append((prior, claim))
                     break
@@ -298,5 +366,8 @@ class SpeechInterpreter:
                 ):
                     continue
                 if prior.kind in {"stance", "vote_commitment", "check_claim"}:
+                    if _CHECK_RE.search(retraction.evidence_text) and prior.kind != "check_claim":
+                        continue
                     prior.retracted = True
-                    break
+                    if prior.kind != "check_claim":
+                        break

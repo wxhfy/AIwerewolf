@@ -200,6 +200,7 @@ class WerewolfGame:
             players=players,
             max_days=max_days,
         )
+        self._badge_seed = seed if seed is not None else self.state.id
         self.visibility = Visibility()
         self.validator = ActionValidator()
         self.decision_adapter = WerewolfDecisionAdapter()
@@ -1888,19 +1889,14 @@ class WerewolfGame:
         return False
 
     def _pick_badge_candidates(self, alive: list[Player]) -> list[Player]:
-        priority_roles = {Role.SEER, Role.HUNTER, Role.WEREWOLF, Role.WHITE_WOLF_KING, Role.WITCH}
-        candidates = [player for player in alive if player.role in priority_roles]
-        if len(candidates) < 2:
-            remaining = [player for player in alive if player not in candidates]
-            candidates.extend(remaining[: 2 - len(candidates)])
-        if len(candidates) > 3:
-            candidates = sorted(candidates, key=lambda player: (player.seat, player.name))[:3]
-        return candidates
+        # Use a separate stream from role assignment and other player decisions.
+        # The public roster must not expose roles through eligibility or order.
+        draw = Random(f"signup:{self._badge_seed}")
+        return self._seat_sorted(draw.sample(self._seat_sorted(alive), min(3, len(alive))))
 
     def _pick_badge_successor(self, alive: list[Player]) -> Player:
-        preferred = [player for player in alive if player.alignment == Alignment.VILLAGE]
-        pool = preferred or alive
-        return sorted(pool, key=lambda player: (player.seat, player.name))[0]
+        draw = Random(f"transfer:{self._badge_seed}:{self.state.day}")
+        return draw.choice(self._seat_sorted(alive))
 
     def _requires_strict_llm_decision(self, player: Player, decision: Decision | None = None) -> bool:
         if not player.is_ai:

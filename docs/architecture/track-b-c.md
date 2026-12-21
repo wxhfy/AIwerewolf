@@ -430,6 +430,17 @@ python -m scripts.experiments.track_c_learned /path/to/finished.sqlite \
 
 两种工具每局完成后原子写入校验文件，按原参数和原目录重跑可以续测。修改模型、代码、来源或预算后请新建目录。离线规则演练只验证流程。可运行 `python -m pytest -q tests/test_track_b_model_pair.py tests/test_learned_snapshot.py tests/test_track_c_learned.py` 检查版本隔离和恢复。
 
+### 怎样核对协作与采纳
+
+| 问题 | 字段 | 口径 |
+| --- | --- | --- |
+| 哪个阵营赢了 | `balance` | 好人胜、狼胜、终局原因和同牌同胜方的副数。与拿建议的阵营分开统计。 |
+| 查杀有没有传出来 | `balance.village_exchange` | `live_red_days` 只计预言家有白天发言且已验出在场狼的天数。`red_report_days` 要求有可解析的公开查杀且符合此前本人查验。只核对目标和结果，不能证明夜次、动机或说服关系。 |
+| 旁人有没有跟 | `matching_ballots / other_good_ballots` | 当天公开查杀后，其他好人的首轮实投，排除兜底、警长竞选和加赛。重复报验不增加分母。 |
+| 是否自然做出建议动作 | `advice_alignment` | 按预言家投亲验狼、查新目标、狼人兑现报票、同刀、被问后直答拆开。先看可核实机会数，再比较一致与相反的次数。无机会时比例为空。裁剪、修复、干预和缺证据均不能计作自主采纳。 |
+
+[报验审计](../../backend/eval/village_exchange.py)和[行动核对](../../backend/eval/advice_alignment.py)仅在赛后读取事件，不把身份真值返给模型。未识别的隐晦说法不会自动算作错误。对局内只允许本人使用私验，旁人拿到的始终是可以被质疑的公开说法。
+
 ### 手写策略对战
 
 [对战工具](../../scripts/experiments/track_c_duel.py)默认只用规则玩家。指定本机端口及模型才进行模型调用。基线为 `actor-v1`，候选 `actor-v2-pack-consensus-seer-check` 尝试跟随唯一领先的可见狼队提议，或投给预言家已经查验的合法狼目标。固定人格、角色和座次，记录原选、建议、是否干预及执行事件。原本同意和被修改后执行分开计数。

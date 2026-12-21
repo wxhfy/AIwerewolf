@@ -32,10 +32,24 @@ class Move(BaseModel):
     speech: str = Field(default="", max_length=140)
 
 
+class NightEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    day: int = Field(ge=2, le=10)
+    seat: int = Field(ge=1, le=12)
+    option: str = Field(min_length=1, max_length=32)
+
+
+class NightPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    path: Literal["control", "changed"]
+    edits: list[NightEdit] = Field(max_length=9)
+
+
 class BranchEdit(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     vote_seq: int = Field(gt=0)
     target: int = Field(ge=1, le=12)
+    night_plan: NightPlan | None = None
 
 
 def _owner(request: Request, actor: CurrentActor, response: Response | None = None) -> str:
@@ -88,4 +102,4 @@ def stream(table_id: str, request: Request, actor: CurrentActor):
 @router.post("/{table_id}/branches")
 def branches(table_id: str, edit: BranchEdit, request: Request, response: Response, actor: CurrentActor):
     response.headers["Cache-Control"] = "private, no-store"
-    return table_service.branches(table_id, _owner(request, actor), edit.vote_seq, edit.target)
+    return table_service.branches(table_id, _owner(request, actor), **edit.model_dump())

@@ -10,6 +10,7 @@ from backend.domains.werewolf.discussion import SPEAKING_TURNS
 from backend.domains.werewolf.discussion import public_discussion
 from backend.domains.werewolf.night_council import night_council
 from backend.domains.werewolf.strategy import build_strategy_snapshot
+from backend.domains.werewolf.village import village_coordination
 
 
 def build_decision_context_v1(
@@ -74,6 +75,10 @@ def build_decision_context_v1(
         }
         for item in list(request.knowledge_context)[: limits["external_knowledge"]]
     ]
+    facts = _private_facts(request, private_events, memory, names, limits["private_facts"])
+    frame = _decision_frame(request)
+    if village := village_coordination(request, facts):
+        frame["village"] = village
     return {
         "schema": "werewolf.decision_context.v1",
         "epistemic_contract": {
@@ -105,13 +110,7 @@ def build_decision_context_v1(
             "roster": [_public_player(player) for player in players],
             **({"vote_rules": observation["vote_rules"]} if "vote_rules" in observation else {}),
         },
-        "confirmed_private_facts": _private_facts(
-            request,
-            private_events,
-            memory,
-            names,
-            limits["private_facts"],
-        ),
+        "confirmed_private_facts": facts,
         "public_timeline": timeline,
         "public_phase_summaries": [
             dict(item) for item in list(memory.get("public_phase_summaries") or [])[-limits.get("phase_summaries", 4) :]
@@ -121,7 +120,7 @@ def build_decision_context_v1(
         "agent_state": agent_state,
         "external_knowledge": external_knowledge,
         "current_task": {
-            "decision_frame": _decision_frame(request),
+            "decision_frame": frame,
             **(
                 {
                     "discussion": public_discussion(
@@ -765,7 +764,10 @@ def focus_discussion_context(context: dict[str, Any], profile: dict[str, Any]) -
                 "werewolf.badge_speech": "竞选警长。回应质疑，给出一条大家可以核实的判断标准。",
                 "werewolf.talk": "正面回答质疑，澄清你的立场。",
             }.get(kind, SPEAKING_TURNS[kind])
+            own_check = task["decision_frame"].get("village", {}).get("own_check")
             task["decision_frame"] = {"objective": objective}
+            if own_check:
+                task["decision_frame"]["village"] = {"own_check": own_check}
             # 回应时保留人物语气，但不要让“压力下反问”的偏好覆盖这一轮的任务。
             persona = profile["persona"]
             if any(word in str(persona.get("pressure_style", "")) for word in ("反问", "追问", "质问", "提问")):

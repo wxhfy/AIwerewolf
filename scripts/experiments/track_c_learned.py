@@ -35,7 +35,7 @@ def _empty_seer_votes():
 
 def _seer_vote_outcome(row, scored, events):
     """Match the committed ballot to the actor's own checks and legal choices at decision time."""
-    from backend.engine.models import EventType
+    from backend.eval.advice_alignment import prior_checks
 
     reason = scored.get("learning_block_reason")
     if reason and reason != "policy_overridden":
@@ -46,25 +46,10 @@ def _seer_vote_outcome(row, scored, events):
     legal = {p["id"] for p in view.get("legal_targets", ()) if p.get("alive") is True}
     if vote.payload.get("badge_election") or vote.payload.get("agent_fallback") or scored["target_id"] not in legal:
         return "unverified"
-    if not isinstance(view.get("private_events"), list):
+    checks = prior_checks(row, view, events.values(), vote.seq)
+    if checks is None:
         return "unverified"
-    checks = [
-        e.to_dict()
-        for e in events.values()
-        if e.type == EventType.PRIVATE_INFO
-        and e.visibility == "private"
-        and e.visible_to == [row.player_id]
-        and 0 < e.seq < vote.seq
-        and e.payload.get("kind") == "seer_result"
-    ]
-    shown = [
-        item
-        for item in view["private_events"]
-        if item["type"] == "PRIVATE_INFO" and item["payload"].get("kind") == "seer_result"
-    ]
-    if shown != checks or any(type(item["payload"].get("is_wolf")) is not bool for item in checks):
-        return "unverified"
-    wolves = legal.intersection(item["payload"].get("target_id") for item in checks if item["payload"]["is_wolf"])
+    wolves = legal.intersection(item.get("target_id") for item in checks if item["is_wolf"])
     if not wolves:
         return "no_target"
     if reason == "policy_overridden" or row.metadata.get("policy_overridden"):
@@ -108,8 +93,10 @@ def _game(args, seed, camp, tips):
     from backend.engine.models import EventType
     from backend.engine.rules import build_players
     from backend.engine.rules import get_role_configuration
+    from backend.eval.advice_alignment import advice_alignment
     from backend.eval.duel import BASELINE
     from backend.eval.speech_signals import speech_signals
+    from backend.eval.village_exchange import village_exchange
 
     players = build_players(get_role_configuration(args.players), seed=seed)
     for p in players:
@@ -166,6 +153,10 @@ def _game(args, seed, camp, tips):
         "camp": camp,
         "candidate_camp": camp,
         "winner": state.winner.value,
+        "ending": end.payload["reason"],
+        "days": end.day,
+        "village_exchange": village_exchange(state),
+        "village_votes": paired.village_votes(state),
         "lineup": lineup,
         "cloud_calls": paired.cloud_game_report(observers, rows),
         "decisions": len(rows),
@@ -176,6 +167,7 @@ def _game(args, seed, camp, tips):
         "baseline_tips": counts["baseline_tips"],
         "prompted_decisions_by_phase": dict(by_phase),
         "seer_votes": _seer_votes(state, config["model"]),
+        "advice_alignment": advice_alignment(state, config["model"], tips),
         "vote_preview": paired.vote_preview_counts(rows),
         "invalid_action_count": sum(not r.is_valid for r in rows),
         "fallback_count": sum(r.fallback_used for r in rows),
@@ -192,8 +184,32 @@ def _game(args, seed, camp, tips):
     }
 
 
+def balance_summary(games):
+    """One terminal outcome per game. An advice win does not identify the winning camp."""
+    winners = {}
+    for game in games:
+        winners.setdefault(game["seed"], set()).add(game["winner"])
+    return {
+        "endings": dict(Counter(g["ending"] for g in games)),
+        "village_exchange": {
+            key: sum(g["village_exchange"][key] for g in games) for key in games[0]["village_exchange"]
+        }
+        if games
+        else {},
+        "wolf_wins": sum(g["winner"] == "wolf" for g in games),
+        "village_wins": sum(g["winner"] == "village" for g in games),
+        "days": sum(g["days"] for g in games),
+        "same_winner_pairs": sum(len(camps) == 1 for camps in winners.values()),
+        "by_advice_camp": {
+            camp: paired.summarize_village_votes({g["seed"]: g["village_votes"] for g in games if g["camp"] == camp})
+            for camp in ("wolf", "village")
+        },
+    }
+
+
 def run(args, tips, stats):
     from backend.domains.werewolf.lessons import allowed_advice
+    from backend.eval.advice_alignment import summarize_alignment
     from backend.eval.duel import BASELINE
     from backend.eval.duel import direct_summary
     from backend.eval.duel import verdict
@@ -293,7 +309,9 @@ def run(args, tips, stats):
         "totals": totals,
         "cloud_calls": calls,
         "summary": summary,
+        "balance": balance_summary(games),
         "seer_votes": seer_votes,
+        "advice_alignment": summarize_alignment(games),
         "vote_preview": {key: sum(g["vote_preview"][key] for g in games) for key in paired.vote_preview_counts([])},
         "status": verdict(summary, None, simulated=simulated, adopted=0, unsafe=unsafe),
         "retained_version": BASELINE,

@@ -70,11 +70,11 @@ def test_inconsistent_visible_or_committed_votes_block_attribution(monkeypatch, 
 
 
 def test_the_team_result_can_change_with_full_evidence(monkeypatch):
-    _, report = run(monkeypatch, seed=105)
+    _, report = run(monkeypatch, seed=117)
     (effect,) = report["pack_effects"]
     assert report["pack_target_changes"] == report["pack_override_nights"] == 1
-    assert (effect["without_overrides"], effect["target"]) == ("5", "7")
-    assert effect["vote_seqs"]["2"] < effect["vote_seqs"]["4"] < effect["tally_seq"]
+    assert (effect["without_overrides"], effect["target"]) == ("4", "5")
+    assert effect["vote_seqs"]["2"] < effect["vote_seqs"]["7"] < effect["tally_seq"]
     assert report["pack_adopted"] == 1
 
 

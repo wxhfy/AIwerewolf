@@ -52,9 +52,9 @@ function firstDifference(expected, actual, path = "table") {
 }
 
 const input = process.argv[2] ? createReadStream(process.argv[2]) : process.stdin;
-let turns = 0, games = 0, flips = 0, pairs = 0;
+let turns = 0, games = 0, flips = 0, pairs = 0, nights = 0;
 for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-  const { game, expected, flips: cases = [], branches = [] } = JSON.parse(line);
+  const { game, expected, flips: cases = [], branches = [], night_branch } = JSON.parse(line);
   turns++;
   try {
     const actual = playTurn(game);
@@ -72,6 +72,12 @@ for await (const line of createInterface({ input, crlfDelay: Infinity })) {
         if (!isDeepStrictEqual(pair, result)) throw new Error(firstDifference(pair, result, "branches." + seq));
         pairs++;
       }
+      if (night_branch) {
+        const [seq, target, plan, expected] = night_branch;
+        const result = compareBranches(game, actual, seq, target, plan);
+        if (!isDeepStrictEqual(expected, result)) throw new Error(firstDifference(expected, result, "night_branch"));
+        nights += plan.edits.length;
+      }
       games++;
     }
   } catch (error) {
@@ -81,4 +87,4 @@ for await (const line of createInterface({ input, crlfDelay: Infinity })) {
   }
 }
 if (!turns) throw new Error("Empty parity corpus");
-console.log("JS matched " + turns + " snapshots, " + games + " complete games, " + flips + " ballot edits, " + pairs + " paired continuations");
+console.log("JS matched " + turns + " snapshots, " + games + " complete games, " + flips + " ballot edits, " + pairs + " paired continuations, " + nights + " night edits");

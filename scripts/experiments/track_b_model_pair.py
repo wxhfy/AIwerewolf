@@ -265,6 +265,11 @@ def village_votes(state):
 
 def _village_summary(index, eligible):
     reports = {seed: index[seed, "village"].get("village_votes") for seed in eligible}
+    return summarize_village_votes(reports)
+
+
+def summarize_village_votes(reports):
+    """Aggregate completed rounds only, retaining missing or unverified observations."""
     recorded = [r for r in reports.values() if r is not None]
     rows = [row for report in recorded for row in report["rounds"]]
     return {

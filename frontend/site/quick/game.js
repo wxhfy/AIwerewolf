@@ -106,12 +106,23 @@ class Table {
 
     bot(kind, player, options) {
         // The strategy never sees the moderator's roster, seed or hidden night actions.
-        return chooseMove({
+        const base = chooseMove({
             kind, options, phase: this.state.phase, me: { seat: player.seat, role: player.role }, day: this.state.day,
             players: this.players.map(({ seat, alive }) => ({ seat, alive })),
             pack: wolf(player) ? this.players.filter(wolf).map(seatOf) : [],
             events: this.visible(player.seat), rng: this.rng, version: this.version, revealed: this.state.revealed,
         });
+        if (!this.boundary || !this.edits || options.length < 2 ||
+            !["GUARD", "WOLF_TEAM_VOTE", "DIVINE", "WITCH"].includes(kind)) return base;
+        const { day } = this.state;
+        const { seat } = player;
+        this.nightChoices.push({ day, seat, base: base.option.id, options: options.map(o => o.id) });
+        const edit = this.edits[this.applied];
+        if (edit?.day !== day || edit.seat !== seat) return base;
+        const option = options.find(o => o.id === edit.option);
+        if (!option || option === base.option) throw new Error("Invalid night move");
+        this.applied++;
+        return { option, speech: "" };
     }
 
     discussionTurn(options) {
@@ -457,25 +468,40 @@ export function playTurn(game) {
     return table.snapshot();
 }
 
-export function compareBranches(game, table, seq, target) {
+export function compareBranches(game, table, seq, target, nightPlan) {
     const vote = table.events[seq - 1];
     if (!table.winner || vote?.kind !== "vote" || vote.phase !== "DAY_VOTE" ||
         !["放逐", "加赛"].includes(vote.text) || vote.target === target) throw new Error("Invalid edit");
 
-    function simulate(choice) {
+    if (nightPlan) {
+        let last = vote.day;
+        if (!["control", "changed"].includes(nightPlan.path)) throw new Error("Invalid path");
+        for (const edit of nightPlan.edits) {
+            if (edit.day <= last) throw new Error("Expected one change per later night");
+            last = edit.day;
+        }
+    }
+    function simulate(choice, path) {
         const branch = new Table(game);
         const viewer = branch.human;
         branch.fork = { vote, target: choice };
+        if (nightPlan?.path === path) {
+            branch.edits = nightPlan.edits;
+            branch.applied = 0;
+            branch.nightChoices = [];
+        }
         branch.run();
         const events = branch.visible(viewer);
         const expected = table.events.slice(0, branch.boundary);
         expected[seq - 1] = { ...vote, target: choice };
         if (!branch.boundary || !branch.winner ||
             JSON.stringify(events.slice(0, branch.boundary)) !== JSON.stringify(expected)) throw new Error("Replay mismatch");
+        if (branch.edits && branch.applied !== branch.edits.length) throw new Error("Night not reached");
         return {
+            ...(branch.edits ? { night_choices: branch.nightChoices } : {}),
             winner: branch.winner,
             events: events.slice(branch.boundary).filter(e => !e.private).map((e, i) => ({ ...e, seq: i + 1 })),
         };
     }
-    return { control: simulate(vote.target), changed: simulate(target) };
+    return { control: simulate(vote.target, "control"), changed: simulate(target, "changed") };
 }

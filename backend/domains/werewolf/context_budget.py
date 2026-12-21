@@ -119,7 +119,7 @@ class ContextTokenBudgetManager:
                 value = decision.get(key)
                 if isinstance(value, dict):
                     if key == "current_task" and isinstance(value.get("decision_frame"), dict):
-                        for name in ("last_public_position", "later_speeches", "vote_preview"):
+                        for name in ("last_public_position", "later_speeches", "vote_preview", "village"):
                             value["decision_frame"].pop(name, None)
                     if key == "current_task" and "discussion" in value:
                         value["discussion"] = {"speeches": [], "ballots": []}
@@ -186,6 +186,10 @@ class ContextTokenBudgetManager:
         if isinstance(task, dict):
             frame = task.get("decision_frame") or {}
             if isinstance(frame, dict):
+                if "village" in frame:
+                    candidates.append(
+                        (("decision_context", "current_task", "decision_frame", "village"), "village", 76)
+                    )
                 if "vote_preview" in frame:
                     candidates.append(
                         (("decision_context", "current_task", "decision_frame", "vote_preview"), "vote_preview", 52)

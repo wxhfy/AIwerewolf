@@ -100,3 +100,102 @@ def test_sheriff_vote_can_change_the_winner_without_changing_the_exile():
     end = max(e["seq"] for e in table["events"] if e["day"] == 3 and e["kind"] == "vote")
     remaining = [e for e in table["events"][end:] if not e["private"]]
     assert pair["control"]["events"] == [dict(e, seq=i) for i, e in enumerate(remaining, 1)]
+
+
+def test_night_plan_only_changes_legal_simulated_moves_after_the_ballot():
+    from backend.application.matches.quick import IllegalMove
+    from backend.application.matches.table_branches import compare_branches
+
+    game, table = finish()
+    original = deepcopy((game, table))
+    pair = compare_branches(game, table, 35, 2)
+
+    def plan(*edits):
+        return compare_branches(game, table, 35, 2, {"path": "changed", "edits": list(edits)})
+
+    preview = plan()
+    assert preview["control"] == pair["control"]
+    choices = preview["changed"].pop("night_choices")
+    assert preview == pair and choices
+    roles = {p["seat"]: p["role"] for p in table["players"]}
+    for choice in choices:
+        assert set(choice) == {"day", "seat", "base", "options"}
+        assert choice["day"] > table["events"][34]["day"]
+        assert choice["base"] in choice["options"] and len(choice["options"]) >= 2
+        assert roles[choice["seat"]] in {"Seer", "Werewolf", "Witch", "Guard", "WhiteWolfKing"}
+        if roles[choice["seat"]] == "Werewolf":
+            assert all(roles[int(o.split(":")[1])] != "Werewolf" for o in choice["options"])
+    choice = choices[0]
+    edit = {
+        "seat": choice["seat"],
+        "day": choice["day"],
+        "option": next(o for o in choice["options"] if o != choice["base"]),
+    }
+    result = plan(edit)
+    assert result["control"] == pair["control"]
+    assert result == plan(edit)
+    assert all(not e["private"] for e in result["changed"]["events"])
+    assert result["changed"]["events"][-1]["kind"] == "end"
+    assert (game, table) == original
+    for bad in ({"seat": 12}, {"day": 1}, {"day": 10}, {"option": choice["base"]}, {"option": "invalid"}):
+        with pytest.raises(IllegalMove):
+            plan({**edit, **bad})
+    with pytest.raises(IllegalMove):
+        plan(edit, edit)
+
+
+def test_night_plan_is_owner_only_and_the_server_owns_all_candidates(monkeypatch):
+    monkeypatch.setattr(table_service.secrets, "randbits", lambda _: 1274836067)
+    with TestClient(app) as client:
+        path = ROOT + "/" + client.post(ROOT, json={"mode": "watch"}).json()["id"]
+        url = path + "/branches"
+        edit = {"vote_seq": 35, "target": 2, "night_plan": {"path": "control", "edits": []}}
+        assert client.post(url, json=edit).status_code == 409
+        for n in range(10):
+            before = read_table(client, path)
+            if before["winner"]:
+                break
+            assert client.post(path + "/moves", json={"revision": n, "option": "next"}).status_code == 200
+        assert before["winner"]
+        assert TestClient(app).post(url, json=edit).status_code == 404
+        response = client.post(url, json=edit)
+        assert response.status_code == 200
+        assert "no-store" in response.headers["cache-control"]
+        assert "night_choices" not in response.json()["changed"]
+        choice = response.json()["control"]["night_choices"][0]
+        option = next(o for o in choice["options"] if o != choice["base"])
+        action = {"day": choice["day"], "seat": choice["seat"], "option": option}
+        edit["night_plan"]["edits"] = [action]
+        assert client.post(url, json=edit).status_code == 200
+        for bad in ({"seat": True}, {"day": 1}, {"option": "witch:poison:13"}, {"role": "Seer"}):
+            edit["night_plan"]["edits"] = [{**action, **bad}]
+            assert client.post(url, json=edit).status_code == 422
+        assert read_table(client, path) == before
+
+
+def test_two_nights_recompute_guard_options_and_can_reverse_the_winner():
+    from backend.application.matches.quick import IllegalMove
+    from backend.application.matches.table_branches import compare_branches
+
+    game, table = finish(1866542167, count=10)
+    original = deepcopy((game, table))
+
+    def play(*edits):
+        return compare_branches(game, table, 38, 10, {"path": "control", "edits": list(edits)})
+
+    def fourth_night(pair):
+        return next(c for c in pair["control"]["night_choices"] if c["day"] == 4 and c["seat"] == 3)
+
+    baseline = play()
+    assert "guard:3" in fourth_night(baseline)["options"]
+    guard_self = {"day": 3, "seat": 3, "option": "guard:3"}
+    once = play(guard_self)
+    assert "guard:3" not in fourth_night(once)["options"]
+    assert "guard:8" in fourth_night(once)["options"]
+    with pytest.raises(IllegalMove):
+        play(guard_self, {**guard_self, "day": 4})
+    twice = play(guard_self, {"day": 4, "seat": 3, "option": "guard:8"})
+    assert baseline["control"]["winner"] == once["control"]["winner"] == "village"
+    assert twice["control"]["winner"] == "wolf"
+    assert baseline["changed"] == once["changed"] == twice["changed"]
+    assert (game, table) == original

@@ -55,9 +55,16 @@ export async function load(id: string): Promise<Table> {
   return JSON.parse(data.slice(6));
 }
 
-type Branch = { winner: NonNullable<Table["winner"]>; events: Table["events"] };
+export type NightEdit = { day: number; seat: number; option: string };
+export type NightChoice = { day: number; seat: number; base: string; options: string[] };
+export type Branch = { winner: NonNullable<Table["winner"]>; events: Table["events"]; night_choices?: NightChoice[] };
 export type BranchPair = { control: Branch; changed: Branch };
 
-export function compareBranches(id: string, voteSeq: number, target: number): Promise<BranchPair> {
-  return post("/" + id + "/branches", { vote_seq: voteSeq, target });
+export function compareBranches(
+  id: string,
+  voteSeq: number,
+  target: number,
+  nightPlan?: { path: keyof BranchPair; edits: NightEdit[] },
+): Promise<BranchPair> {
+  return post("/" + id + "/branches", { vote_seq: voteSeq, target, night_plan: nightPlan });
 }
