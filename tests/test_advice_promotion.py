@@ -410,3 +410,70 @@ def test_wolf_arm_cannot_supply_a_seer_check(two_batches):
         source["checked_vote"] = source.pop("kept_pledge")
     with pytest.raises(ValueError):
         assess(trial, holdout)
+
+
+def test_optional_diagnostics_keep_failures_in_the_gate_and_exclude_both_arms_from_subsets(tmp_path, two_batches):
+    from scripts.experiments.track_c_review import review
+
+    trial, holdout = deepcopy(two_batches)
+    arms = {(g["seed"], g["camp"]): g for g in trial[1]}
+    arms[1301, "wolf"]["fallback_count"] = 1
+    arms[1301, "wolf"]["model_decisions"] = 19
+    arms[1302, "village"]["advice_shadow"]["arm_issues"] = {"repair": 1}
+    arms[1303, "wolf"]["cloud_calls"]["errors"] = {"rate_limit": 1}
+    arms[1304, "wolf"]["prompted_decisions_by_phase"] = {}
+    trial[1].remove(arms[1305, "village"])
+    a, b = tmp_path / "trial", tmp_path / "holdout"
+    _write(a, trial)
+    _write(b, holdout)
+    original = review(a, b)
+    report = review(a, b, diagnostics=True)
+    assert report["status"] == "rolled_back" and report["trial"]["summary"]["pairs"] == 9
+    raw = report["trial"].pop("diagnostics")
+    assert report["holdout"].pop("diagnostics")["with_replays"]["pairs"] == 10
+    assert report == original
+    assert raw["excluded"] == {
+        "1301": ["unsafe_game", "unverified_model"],
+        "1302": ["unverified_shadow"],
+        "1303": ["unverified_model"],
+        "1304": ["missing_delivery", "unverified_shadow"],
+        "1305": ["missing_arms"],
+    }
+    assert raw["model_only"] == {"pairs": 7, "games": 14, "village_wins": 7, "advised_wins": 14}
+    assert raw["with_replays"] == {
+        "pairs": 5,
+        "games": 10,
+        "village_wins": 5,
+        "advised_wins": 10,
+        "stable": 10,
+        "stable_changed": 10,
+        "towards": 10,
+        "away": 0,
+    }
+
+
+def test_diagnostics_without_full_evidence_never_invent_controlled_replays(tmp_path):
+    from scripts.experiments.track_c_review import review
+
+    trial = _batch(1301, pairs=1)
+    for game in trial[1]:
+        game.pop("advice_shadow")
+    _write(tmp_path / "a", trial)
+    details = review(tmp_path / "a", diagnostics=True)["trial"]["diagnostics"]
+    assert details["model_only"]["games"] == 2
+    assert details["with_replays"] is None
+    assert details["excluded"] == {"1301": ["missing_shadow"]}
+
+
+def test_zero_opportunity_is_not_a_controlled_sample():
+    from backend.eval.advice_promotion import assess
+
+    trial = _batch(1301, pairs=1)
+    shadow = trial[1][0]["advice_shadow"]
+    shadow.update(by_role={}, by_check={}, totals=_rates(Counter()))
+    shadow["cloud_calls"].update(requests=0, completed=0)
+    shadow["vote_futures"] = dict.fromkeys(shadow["vote_futures"], 0)
+    result = assess(trial, diagnostics=True)["trial"]["diagnostics"]
+    assert result["model_only"]["games"] == 2
+    assert result["with_replays"] is None
+    assert result["excluded"] == {"1301": ["no_replay_opportunity"]}

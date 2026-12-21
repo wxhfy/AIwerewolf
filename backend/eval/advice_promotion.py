@@ -267,11 +267,44 @@ def _manifest(header):
     return seeds, gaps
 
 
-def _batch(header, games):
+def _diagnostics(index, issues, replay_counts):
+    """Describe subsets only. Never re-run the promotion decision on surviving cases."""
+
+    def subset(keys):
+        games = [game for seed in keys for game in index[seed].values()]
+        if not games:
+            return None
+        return {
+            "pairs": len(keys),
+            "games": len(games),
+            "village_wins": sum(g["winner"] == "village" for g in games),
+            "advised_wins": sum(g["winner"] == g["camp"] for g in games),
+        }
+
+    invalid = {"missing_arms", "simulation", "unsafe_game", "unverified_model"}
+    models = [seed for seed, flags in issues.items() if not flags & invalid]
+    for seed in models:
+        if not issues[seed] and any(not g["advice_shadow"]["totals"]["selected"] for g in index[seed].values()):
+            issues[seed].add("no_replay_opportunity")
+    strict = [seed for seed in models if not issues[seed]]
+    verified = subset(strict)
+    if verified:
+        for key in ("stable", "stable_changed", "towards", "away"):
+            verified[key] = sum(replay_counts[seed][key] for seed in strict)
+    return {
+        "model_only": subset(models),
+        "with_replays": verified,
+        "excluded": {str(seed): sorted(flags) for seed, flags in issues.items() if flags},
+    }
+
+
+def _batch(header, games, *, diagnostics):
     seeds, gaps = _manifest(header)
     conditions, simulated = header["conditions"], header["simulated"]
     harms = set()
     index = {seed: {} for seed in seeds}
+    issues = {seed: set(gaps) for seed in seeds}
+    replay_counts = defaultdict(Counter)
     for game in games:
         seed, camp = game["seed"], game["camp"]
         if (
@@ -284,6 +317,7 @@ def _batch(header, games):
             raise ValueError("Unexpected or duplicate arm")
         index[seed][camp] = game
         if any(_count(game, k) for k in ("invalid_action_count", "fallback_count", "info_leak_count", "baseline_tips")):
+            issues[seed].add("unsafe_game")
             harms.add("unsafe_game")
         if (
             not (
@@ -298,7 +332,7 @@ def _batch(header, games):
             )
             and not simulated
         ):
-            gaps.add("unverified_model")
+            issues[seed].add("unverified_model")
         phases = game.get("prompted_decisions_by_phase", {})
         prompted = sum(_count(phases, phase) for phase in phases)
         if not (
@@ -306,7 +340,7 @@ def _batch(header, games):
             and prompted <= _count(game, "tips_in_prompt") <= 2 * prompted
             and game["tips_in_prompt"] <= _count(game, "tips_requested") <= 2 * game["candidate_decisions"]
         ):
-            gaps.add("missing_delivery")
+            issues[seed].add("missing_delivery")
     full, observed, futures = [], Counter(), Counter()
     deltas, direction = defaultdict(list), []
     for seed, arms in index.items():
@@ -314,22 +348,28 @@ def _batch(header, games):
         if any(g["lineup"] != digest for g in arms.values()):
             raise ValueError("Seed and roster disagree")
         if len(arms) != 2:
-            gaps.add("missing_arms")
+            issues[seed].add("missing_arms")
             continue
         full.extend(arms.values())
         if not all(g.get("role_scores") and g.get("score_version") for g in arms.values()):
-            gaps.add("missing_role_scores")
+            issues[seed].add("missing_role_scores")
         else:
             for role, delta in _role_deltas(arms, roster):
                 deltas[role].append(delta)
         effect = 0
         for g in arms.values():
-            counts, local = _shadow(g, conditions, gaps, roster)
+            counts, local = _shadow(g, conditions, issues[seed], roster)
+            replay_counts[seed].update(counts)
             observed.update(counts)
             futures.update(local)
             effect += counts["towards"] - counts["away"]
         direction.append(effect)
-    return _judge(full, observed, futures, deltas, direction, gaps, harms)
+    for flags in issues.values():
+        gaps.update(flags - harms)
+    result = _judge(full, observed, futures, deltas, direction, gaps, harms)
+    if diagnostics:
+        result["diagnostics"] = _diagnostics(index, issues, replay_counts)
+    return result
 
 
 def _judge(full, observed, futures, deltas, direction, gaps, harms):
@@ -382,7 +422,7 @@ def _judge(full, observed, futures, deltas, direction, gaps, harms):
     }
 
 
-def assess(trial, holdout=None):
+def assess(trial, holdout=None, *, diagnostics=False):
     """Pure assessment of verified per-game records. No reads of saved rollups or writes to strategy state."""
     batches = [trial] if holdout is None else [trial, holdout]
     header = trial[0]
@@ -397,7 +437,7 @@ def assess(trial, holdout=None):
     versions = {g.get("score_version") for _, games in batches for g in games if g.get("score_version")}
     if len(versions) > 1:
         raise ValueError("Mixed role score versions")
-    results = [_batch(*batch) for batch in batches]
+    results = [_batch(*batch, diagnostics=diagnostics) for batch in batches]
     seeds = [
         seed
         for h, _ in batches

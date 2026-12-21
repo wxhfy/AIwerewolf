@@ -25,20 +25,23 @@ def _load(folder):
     return header, games
 
 
-def review(trial, holdout=None):
+def review(trial, holdout=None, *, diagnostics=False):
     from backend.eval.advice_promotion import assess
 
-    return assess(_load(trial), _load(holdout) if holdout else None)
+    return assess(_load(trial), _load(holdout) if holdout else None, diagnostics=diagnostics)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trial", type=Path, required=True)
     parser.add_argument("--holdout", type=Path)
+    parser.add_argument(
+        "--diagnostics", action="store_true", help="Report paired evidence subsets without changing the verdict"
+    )
     args = parser.parse_args(argv)
     os.environ["AIWEREWOLF_SKIP_DOTENV"] = "true"
     try:
-        result = review(args.trial, args.holdout)
+        result = review(args.trial, args.holdout, diagnostics=args.diagnostics)
     except (OSError, KeyError, TypeError, ValueError, AttributeError):
         parser.error("Invalid evidence or incompatible trial directories")
     print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2))
