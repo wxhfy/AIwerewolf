@@ -1499,3 +1499,44 @@ def test_sheriff_restarts_from_local_evidence_after_truncation(truncated_twice):
         assert "public_timeline" not in messages[1]["content"]
     if not truncated_twice:
         assert result.response["speech"] == line
+
+
+@pytest.mark.parametrize("second_truncated", [False, True])
+def test_truncated_last_words_restart_with_public_evidence_only(second_truncated):
+    req = ActorMemoryService().prepare(
+        request(
+            ballot(1, "id3", "id2"),
+            talk(2, "id4", "3号没说明为什么选2号。", day=2),
+            talk(3, "id2", "这条私聊不能复述", visibility="private"),
+            kind="last_words",
+        )
+    )
+    calls = []
+    line = "我只提醒一句，3号选择2号的理由还没讲清楚。"
+
+    class Client:
+        def complete(self, messages, **kwargs):
+            calls.append((messages, kwargs))
+            if len(calls) == 1 or second_truncated:
+                return {
+                    "choices": [{"finish_reason": "length", "message": {"content": '{"speech":"未完成的遗言' * 50}}]
+                }
+            return {
+                "choices": [{"message": {"content": json.dumps({"option_id": "talk", "response": {"speech": line}})}}]
+            }
+
+    result = LLMActionPlanner(Client()).next_step(req, CTX).action_selection
+    assert len(calls) == 2
+    retry, limits = calls[-1]
+    assert "遗言" in retry[0]["content"] and "未完成的遗言" not in str(retry)
+    payload = json.loads(retry[1]["content"])
+    assert set(payload) == {"speaker_seat", "discussion"}
+    original = json.loads(calls[0][0][1]["content"].split("\n", 1)[1])
+    assert payload["discussion"] == original["decision_context"]["current_task"]["discussion"]
+    assert "3号没说明为什么选2号" in str(payload) and "3号投给了2号" in str(payload)
+    assert payload["speaker_seat"] == 1 and "这条私聊" not in str(payload)
+    assert limits["temperature"] == 0 and limits["max_tokens"] <= req.budget.max_output_tokens
+    assert result.metadata["repair_used"] and result.metadata["fallback_used"] == second_truncated
+    assert "未完成的遗言" not in result.response["speech"]
+    if not second_truncated:
+        assert result.response["speech"] == line
