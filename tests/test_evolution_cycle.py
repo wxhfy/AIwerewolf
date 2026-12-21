@@ -18,6 +18,7 @@ from backend.infrastructure.persistence import evolution
 from backend.infrastructure.persistence import strategy
 from backend.interfaces.http import research
 from tests.test_track_c_evolution import _metrics
+from tests.test_track_c_evolution import patch_receipt
 
 
 @pytest.fixture
@@ -51,6 +52,7 @@ def test_cycle_persists_paired_result_and_passes_patch_only_to_candidate(session
     seen = []
 
     def simulate(self, seed, version, role, *, strategy_patch_ops=None):
+        assert self.shadow_decisions == 1
         seen.append((version, strategy_patch_ops))
         gain = version == "candidate" and expected != "needs_more_trials"
         metric = _metrics(version, 85 if gain else 50, 0.8 if gain else 0.4)
@@ -64,19 +66,22 @@ def test_cycle_persists_paired_result_and_passes_patch_only_to_candidate(session
             strategy_patch_prompt_count=int(bool(strategy_patch_ops)),
             strategy_patch_wrong_role_count=0,
         )
+        if strategy_patch_ops:
+            metric.metadata["patch_shadow"] = patch_receipt(strategy_patch_ops, metric)
         if gain and expected == "rolled_back":
             metric.metadata.update(fallback_count=1)
         return metric
 
     monkeypatch.setattr(TournamentRunner, "_run_seed", simulate)
-    result = evolution.run_evolution_cycle()
+    result = research.run_evolution_cycle({"shadow_decisions": 1})
     assert seen == [("base", None)] * 20 + [("candidate", [change])] * 20
     assert result["summary"][expected] == 1
     assert result["patch_results"][0]["tournament"]["decision"]["status"] == expected
     dashboard = evolution.get_evolution_dashboard()
     assert dashboard["patches"][0]["status"] == expected
     assert dashboard["tournaments"][0]["status"] == expected
-    assert dashboard["tournaments"][0]["comparison"]["paired"]["num_seeds"] == 20
+    paired = dashboard["tournaments"][0]["comparison"]["paired"]
+    assert paired["num_seeds"] == paired["patch_effect"]["positive_seeds"] == 20
 
 
 def test_bad_seeds_do_not_start_dream_or_model_work(monkeypatch):

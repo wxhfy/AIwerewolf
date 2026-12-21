@@ -7,6 +7,31 @@ from backend.engine.voting import top_targets
 from backend.engine.voting import weighted_tally
 
 
+def public_pledges(view: PlayerView) -> dict[str, str]:
+    """The sheriff and primary voters hear the same live, revocable declarations."""
+    seats = {p["id"]: p["seat"] for p in view.players if p.get("alive")}
+    by_seat = {seat: pid for pid, seat in seats.items()}
+    pledges = {}
+    for event in view.public_events:
+        if (
+            event["visibility"] != "public"
+            or event["day"] != view.day
+            or event["type"] != "CHAT_MESSAGE"
+            or event["phase"] not in {"DAY_SPEECH", "DAY_SHERIFF_CLOSING"}
+        ):
+            continue
+        data = event["payload"]
+        voter = data.get("actor_id")
+        if voter not in seats or voter == view.player_id:
+            continue
+        seat = vote_pledge(data.get("speech") or "", previous=seats.get(pledges.get(voter)))
+        if seat in by_seat and seat != seats[voter]:
+            pledges[voter] = by_seat[seat]
+        else:
+            pledges.pop(voter, None)
+    return pledges
+
+
 def vote_preview(view: PlayerView, options: list[ActionOption]) -> dict | None:
     weights = view.day_vote_weights
     me = view.player_id
@@ -17,30 +42,25 @@ def vote_preview(view: PlayerView, options: list[ActionOption]) -> dict | None:
     if len(targets) != len(options) or not targets <= seats.keys():
         return None
     by_seat = {seat: pid for pid, seat in seats.items()}
-    assumed = {}
-    for event in view.public_events:
-        if event["visibility"] != "public" or event["day"] != view.day:
-            continue
-        data = event["payload"]
-        if view.is_pk_vote:
-            # 加赛只沿用首轮仍然合法的明票，台上答辩的候选人没有加赛投票权。
+    if view.is_pk_vote:
+        # 加赛只沿用首轮仍然合法的明票，台上答辩的候选人没有加赛投票权。
+        assumed = {}
+        for event in view.public_events:
+            if event["visibility"] != "public" or event["day"] != view.day:
+                continue
+            data = event["payload"]
             if event["type"] != "VOTE_CAST" or event["phase"] != "DAY_VOTE" or data.get("is_pk_vote"):
                 continue
             voter, target = data.get("voter_id"), data.get("target_id")
-        else:
-            if event["type"] != "CHAT_MESSAGE" or event["phase"] not in {"DAY_SPEECH", "DAY_SHERIFF_CLOSING"}:
+            if voter not in weights or voter == me:
                 continue
-            voter = data.get("actor_id")
-            text = data.get("speech") or ""
-            seat = vote_pledge(text, previous=seats.get(assumed.get(voter)))
-            target = by_seat.get(seat)
+            if target != voter and target in targets:
+                assumed[voter] = target
+            else:
+                assumed.pop(voter, None)
+    else:
         # 自己不能投自己，但别人可以投给我。
-        if voter not in weights or voter == me:
-            continue
-        if target != voter and (target in targets or (not view.is_pk_vote and target == me)):
-            assumed[voter] = target
-        else:
-            assumed.pop(voter, None)
+        assumed = {v: t for v, t in public_pledges(view).items() if v in weights and (t in targets or t == me)}
     if not assumed:
         return None
     pending = {v: weight for v, weight in weights.items() if v != me and v not in assumed}

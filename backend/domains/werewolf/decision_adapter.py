@@ -17,6 +17,7 @@ from backend.domains.werewolf.capabilities import CHALLENGE_SKILL
 from backend.domains.werewolf.capabilities import EVIDENCE_SKILL
 from backend.domains.werewolf.capabilities import EVIDENCE_TOOL
 from backend.domains.werewolf.capabilities import role_skill_name
+from backend.domains.werewolf.vote_preview import public_pledges
 from backend.domains.werewolf.vote_preview import vote_preview
 from backend.engine.models import ActionType
 from backend.engine.models import Decision
@@ -125,6 +126,12 @@ class WerewolfDecisionAdapter:
             "observations": view.observations,
             "legal_targets": view.legal_targets,
         }
+        if request_kind == "SHERIFF_CLOSING" and view.phase == "DAY_SHERIFF_CLOSING":
+            # Compute before the actor's recent-event window is applied, including
+            # later withdrawals even when the original pledge has been compacted.
+            if pledges := public_pledges(view):
+                seats = {p["id"]: p["seat"] for p in view.players}
+                observation["public_pledges"] = {str(seats[v]): seats[t] for v, t in pledges.items()}
         if request_kind == "VOTE" and player.id in view.day_vote_weights:
             observation["vote_rules"] = {
                 "my_weight": view.day_vote_weights[player.id],

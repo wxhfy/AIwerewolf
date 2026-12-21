@@ -154,6 +154,11 @@ def test_exchange_replay_and_visible_information(client, monkeypatch):
     preview = client.post(path + "/branches", json=edit).json()
     choice = preview["control"]["night_choices"][0]
     option = next(o for o in choice["options"] if o != choice["base"])
+    plan["explore"] = {"day": choice["day"], "seat": choice["seat"], "round": "night"}
+    options = client.post(path + "/branches", json=edit)
+    assert options.status_code == 200 and options.json()["control"]["alternatives"]
+    assert len(calls) == 2 and "model_log" not in options.text and "PRIVATE_REASON" not in options.text
+    del plan["explore"]
     plan["edits"].append({"day": choice["day"], "seat": choice["seat"], "option": option})
     replay = client.post(path + "/branches", json=edit)
     assert replay.status_code == 200 and replay.json()["control"]["winner"]

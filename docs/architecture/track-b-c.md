@@ -67,11 +67,13 @@ Track B 用已执行的事件解释本局表现。Track C 从符合条件的决�
 
 ### 快速桌的双路线推演
 
-上面的 Track B 报告只把当轮可验证的结果算作精确重算。另有[快速桌推演](../../backend/application/matches/table_branches.py)，它用本地策略模拟后续，不把结果并入评测。前端在终局播放完成后开放入口。服务端 `POST /api/v1/tables/{table_id}/branches` 仅接收原投票的显示序号 `vote_seq` 和新目标座位 `target`。按当前用户和浏览器核对归属，只读已完成的服务端存档。找不到本人的牌局返回 404，未结束或已无法复现的牌局返回 409，非法改票返回 422。开启限流时消耗开局额度。
+上面的 Track B 报告只把当轮可验证的结果算作精确重算。另有[快速桌推演](../../backend/application/matches/table_branches.py)，它用本地策略模拟后续，不把结果并入评测。前端在终局播放完成后开放入口。服务端 `POST /api/v1/tables/{table_id}/branches` 必填原投票的显示序号 `vote_seq` 和新目标座位 `target`，可附加 `plan` 继续改动后续决策。按当前用户和浏览器核对归属，只读已完成的服务端存档。找不到本人的牌局返回 404，未结束或已无法复现的牌局返回 409，非法改票返回 422。开启限流时消耗开局额度。
 
 1. [服务端](../../backend/application/matches/table_service.py)或 [Pages Worker](../../frontend/site/worker.js)分别用保存的种子、策略版本和选择重放两次。模型席只读已确认记录，缺失时拒绝重放。
 2. 同时投票先全部收齐。原投路线保持不动，改投路线验证当时的合法目标后替换指定的一票。核对直到该轮最后一票的完整可见记录，除这一个目标外应全部相同。
-3. 两路都由各席本地策略接管，按各自可见的信息继续至终局。返回 `control` 和 `changed`，每路只含胜方和从 1 重新编号的后续公开事件。界面单列实战胜方，比较两路最早不同的公开事件。推演没有写入路径，也没有新的模型请求。
+3. 两路都由各席本地策略接管，按各自可见的信息继续至终局。返回 `control` 和 `changed`，默认每路返回胜方和从 1 重新编号的后续公开事件。界面单列实战胜方，比较两路最早不同的公开事件。推演没有写入路径，也没有新的模型请求。
+4. 「接手推演」传 `plan.path`（`control` 或 `changed`）及 `edits`。每步指定 `day`、`round`（`night`、`vote` 或 `pk`）、`seat` 和 `option`，严格按先后顺序，每阶段最多改一席。只在所选路线返回可选行动和推演中的夜袭合票目标。
+5. 「比较这一手」用 `plan.explore` 指定后续时机与席位，字段同上但不填 `option`。服务端枚举该席当时可改用的行动，`alternatives` 仅包含改法、模拟胜方、模拟夜袭目标及关键公开事件。不会取出实战中当晚未公开的记录。
 
 [分支测试](../../tests/test_table_branches.py)包含十人旁观桌种子 `1866542167`，第 107 条显示事件改投 8 号。两路都放逐 4 号，传徽和胜方却不同。这组结果依赖第六版本地策略。
 
@@ -441,6 +443,10 @@ python -m scripts.experiments.track_c_learned /path/to/finished.sqlite \
 
 [报验审计](../../backend/eval/village_exchange.py)和[行动核对](../../backend/eval/advice_alignment.py)仅在赛后读取事件，不把身份真值返给模型。未识别的隐晦说法不会自动算作错误。对局内只允许本人使用私验，旁人拿到的始终是可以被质疑的公开说法。
 
+**如何读好人的投票回执。** 旁人依据公开报验、历史首轮放逐票和当下未撤销的报票独立判断。对跳、报验与投向冲突或翻牌反证优先质询。有独立支持才能建议集票。报票只是意向。真实角色只在终局审计时用于核对命中。
+
+在 `balance.village_exchange` 中，`weigh` 表示待核实，`challenge` 表示有疑点，`concentrate` 表示可考虑集票，`protect` 表示有金水证词。各模式下 `*_ballots` 是可核实的模型首轮实投，`*_hits` 是投狼票，`*_accused` 是投给报验中被指控者的票。后两项可能不同。跨日跟进看 `continued_ballots` 与 `continued_hits`，它们是上述模式的子集。加赛、模拟、干预、修复和未匹配上公开票的回执不计入成绩。预言家初答失败时按 `invalid_*` 分开查截断、格式、意图冲突、非法动作和传输错误。
+
 ### 同一行动的有无建议对照
 
 在上面的跨局对战命令加 `--shadow-decisions 6`，并换空目录。每局结束后选择至多六次可核实的决策，每次最多额外请求三次模型，不含 SDK 重试。默认关闭。查看 `advice_shadow`，它有独立的调用回执，不能合并到正式决策数。
@@ -451,7 +457,42 @@ python -m scripts.experiments.track_c_learned /path/to/finished.sqlite \
 
 [实验续演器](../../scripts/experiments/ballot_futures.py)另在每轮按公开得票选一个示例，见 `ballot_futures` 和汇总 `balance.local_futures`。两类续演都用本地座位策略，无模型请求或对局写入。每个样本有三对本地结局，不能作为三副独立实战。赛后才可读真身份。真实胜负、行动对照和模拟结局分别统计。
 
+每个示例的 `paths` 保存三条配对结果和种子。先核对当日放逐是否改变，再看两条路线都经历的夜晚和放逐轮。`later_attack_changes` 只比较共同夜晚的狼队合票目标，路线提前结束导致缺少的夜晚记入 `one_sided_nights`。`later_exile_changes` 比较共同投票日的实际放逐。`stable_pair` 表示三组胜方组合完全相同，只有三次都朝同一方向翻盘时 `unanimous_reversal` 才为真。
+
 报验诊断查看 `balance.village_exchange` 的 `delivery_*`、`initial_*`、`final_*` 与 `trace_unverified`。预言家可选择报验、保留或自行发言，只有明确选择报验时系统才按本人查验组织发言。其他玩家看到的是公开证词。被质询时优先回应，已出局者的公开证词可被核对。送达不保证报验，报验不保证被采信。
+
+### 同牌复核不同迭代
+
+对同一模型分别跑各版本，保留各自的 `track_c_learned` 断点目录，再按时间顺序传入[对照工具](../../scripts/experiments/compare_iterations.py)。命令只读磁盘，不请求模型，也没有策略写入权限。
+
+```bash
+python -m scripts.experiments.compare_iterations "$baseline" "$round1" "$round2" "$round3"
+```
+
+- 模型与版本标识、人数、上下文预算、建议来源、候选和基线须一致。程序可以不同。取共同种子，核对双方换边记录与座次人格指纹。任一版本缺局、有兜底、非法动作、隐私告警或基线收到建议，整副牌从全部版本剔除。查看 `excluded` 和每版 `outside_comparison`。旧版未采集的指标保留 `null`。
+- `village_wins` 是好人赢的局数，`advised_wins` 是收到候选建议的一方赢的局数。`wolf_to_village` 和 `village_to_wolf` 对照前一版同种子、同建议阵营的实战胜方。版本同时改变多个机制，不能据此把胜负变化归功于某一条策略。
+- 每天只统计可以核对的最终一轮放逐，包括加赛。按放逐狼、没有可投的狼、好人没有票、好人无人投中、投中一只但未放逐、投向多只但未放逐分成六类。后两类只数好人投过的不同狼目标。`one_vote_flip` 表示某个好人改一票就能当轮放逐狼，`consolidation_flip` 要求改前改后两只狼都已有好人票。这两项是子集，不能和六类相加，也不代表最终翻盘。
+- 模拟路线按改票案例和配对次数分别统计。建议是否值得晋升仍须在同一程序版本下做下面的审查，不能拿开发期间反复使用的牌组当独立回归。
+
+### 跨局建议的晋升审查
+
+[离线审查](../../scripts/experiments/track_c_review.py)只读逐局断点。它按模型、策略和实验参数分开统计，拒绝混用不同来源、不同程序或重复牌组。旧断点缺少行动证据时保留缺口。校验和用来发现损坏或混批，不能验证记录的创建者。
+
+第一次实验使用上文命令，增加 `--shadow-decisions 6`。先在原目录复核，只有 `ready_for_holdout` 为真才值得启动独立回归。保留相同的模型版本标识、人数、上下文、源库和参数，另选与训练、首批都不重叠的十副牌并写入新目录。以下命令都不会调用模型。
+
+```bash
+python -m scripts.experiments.track_c_review --trial "$trial"
+python -m scripts.experiments.track_c_review --trial "$trial" --holdout "$holdout"
+```
+
+| 要回答的问题 | 如何判定 |
+| --- | --- |
+| 这局改招了吗 | 同一决策有建议重放与原行动一致，两次无建议行动一致，两组之间确实不同。改票后投向未必符合建议。 |
+| 不同牌局都朝建议改变吗 | 按种子合并换边两局的 `towards - away`。要求顺向总数更高、双侧符号检验 p < 0.05、稳定改招数超过不稳定决策数。 |
+| 改票能改善局面吗 | 只对稳定改票做三次配对续演。全部续演的净收益和三次一致反转的案例净收益都要为正。三次模拟不增加真实局数。 |
+| 实战也变好了吗 | 两批各十个换边种子。每批候选阵营实战胜场占比的 95% Hoeffding 区间下限须高于 50%，配对符号检验 p < 0.05，且各角色任务分、过程分均值都不能退步。 |
+
+`trial` 和 `holdout` 分别保留方向、角色差值和原因。证据不足返回 `needs_more_trials`，发现有害结果或安全问题返回 `rolled_back`。两批均过关的 `promoted` 只给出推荐版本，工具不会修改线上策略。默认实验关闭复测，不能单凭送达或高分获得推荐。见[正反例](../../tests/test_advice_promotion.py)。
 
 ### 手写策略对战
 
@@ -477,6 +518,8 @@ python -m scripts.experiments.track_c_learned /path/to/finished.sqlite \
 - [研究接口](../../backend/interfaces/http/research.py)的 `POST /api/evolution/cycle` 可选择 `report_ids` 和 `seeds`。省略种子使用默认值。显式提供时必须是 20 个互异整数。生成候选前按座次与角色检查牌组，训练阵容不完整、座号重复、身份配比不符合该人数的标准规则、评估阵容重复或撞上训练牌组时返回 422。离线对战同样排除不合格的历史牌组。每个候选会触发 40 局，真实模型可能产生费用，勿在生产环境当作探活请求。
 - [持久化流程](../../backend/infrastructure/persistence/evolution.py)将候选修改传给候选组，基线组不携带该修改。核对 `comparison.paired` 中的种子、分差和不完整样本，查看 `promotion_gaps` 中的证据缺口，再比对 `decision.status`、试验状态、补丁状态与汇总。晋升为 `promoted`，明确退回为 `rolled_back`，需要补测为 `needs_more_trials`。最后一种保留候选身份。单看旧字段 `accepted=false` 无法区分后两者。
 - **补丁是否送达**取决于正式动作选择时的实际输入。只有版本吻合且裁剪后仍带有非空补丁的请求才标记 `strategy_patch_in_prompt`。按请求去重，女巫同一决策同时救毒只算一次。检查每局 `metadata.strategy_patch_prompt_count` 和 `strategy_patch_wrong_role_count`。每局候选至少送达目标角色一次，基线必须为零。角色或版本不符、缺记录、裁剪完毕均不支持晋升。自定义执行器必须提供自己的记录。即使有送达证据，模型仍可能忽略建议。这里核对的是版本补丁，和按阶段下发的 `advice-v2` 不混计。
+- **补丁改变了哪一步**可用 `shadow_decisions` 开启复测。传 0 到 3 的整数，默认 0。每个候选局最多复测指定次数，每次最多新增三个逻辑请求，供应商重试另计。复测不提交动作。逐局 `metadata.patch_shadow` 绑定补丁内容摘要、种子和局号。只有可明确核对方向的建议才能支持晋升，例如预言家公开本人验出的在场狼。无法判定意图的自由文本不计为采纳。
+- `comparison.paired.patch_effect` 按种子统计顺向、逆向和持平。需顺向显著占优、总净改招为正、稳定变化超过复测噪声，再过原有角色和安全门槛。缺复测时即使评分上升也不能晋升。显著逆向时回滚。该服务流程评估角色补丁，与上文换边检验的整套阶段建议分别判定。见[回归用例](../../tests/test_patch_effect.py)。
 - 试验结论写入试验与补丁记录。在线召回仍独立检查建议来源，试验晋升不代表线上所有房间已采用。可用 `python -m pytest tests/test_evolution_cycle.py tests/test_track_c_recall.py -q` 在临时数据库核对以上分支，测试替换了模型推理，不能证明胜率提升。
 
 比较新旧策略时应保留未参与选择的独立种子集和人工标注集，分角色报告任务完成度、干预率、时延与不确定性。评审分、晋升状态和胜率分别回答不同问题。相关研究包括 [Werewolf Arena](https://arxiv.org/abs/2407.13943)、[评审偏差](https://arxiv.org/abs/2306.05685)、[多轮沟通博弈](https://arxiv.org/abs/2309.04658)与 [Reflexion](https://arxiv.org/abs/2303.11366)。来源数量、质量阈值和用语白名单均为项目实现选择。

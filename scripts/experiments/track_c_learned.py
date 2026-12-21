@@ -96,6 +96,8 @@ def vote_future_summary(cases, camp):
         favored_advice=0,
         favored_control=0,
         same_winner=0,
+        stable_favored_advice=0,
+        stable_favored_control=0,
     )
     other = "wolf" if camp == "village" else "village"
     for case in cases:
@@ -103,7 +105,13 @@ def vote_future_summary(cases, camp):
             totals[key] += case[key]
         favored = case[f"{camp}_to_{other}"]
         opposed = case[f"{other}_to_{camp}"]
-        totals.update(favored_advice=favored, favored_control=opposed, same_winner=case["runs"] - favored - opposed)
+        totals.update(
+            favored_advice=favored,
+            favored_control=opposed,
+            same_winner=case["runs"] - favored - opposed,
+            stable_favored_advice=favored == case["runs"],
+            stable_favored_control=opposed == case["runs"],
+        )
     return totals
 
 
@@ -114,6 +122,7 @@ def _game(args, seed, camp, tips):
     from backend.engine.rules import build_players
     from backend.engine.rules import get_role_configuration
     from backend.eval.advice_alignment import advice_alignment
+    from backend.eval.advice_promotion import role_scores
     from backend.eval.duel import BASELINE
     from backend.eval.speech_signals import speech_signals
     from backend.eval.village_exchange import village_exchange
@@ -208,6 +217,7 @@ def _game(args, seed, camp, tips):
         "village_votes": paired.village_votes(state),
         "ballot_futures": game.futures(),
         "lineup": lineup,
+        **role_scores(state),
         "cloud_calls": paired.cloud_game_report(observers, rows),
         "decisions": len(rows),
         "model_decisions": counts["model_decisions"],
@@ -248,7 +258,16 @@ def balance_summary(games):
             "two_nights_or_more": sum(c["days_forward"] >= 2 for c in forecasts),
             **{
                 key: sum(c[key] for c in forecasts)
-                for key in ("runs", "changed_exile", "later_attack_changes", "village_to_wolf", "wolf_to_village")
+                for key in (
+                    "runs",
+                    "changed_exile",
+                    "later_attack_changes",
+                    "later_exile_changes",
+                    "stable_pair",
+                    "unanimous_reversal",
+                    "village_to_wolf",
+                    "wolf_to_village",
+                )
             },
         },
         "village_exchange": {
@@ -270,9 +289,8 @@ def balance_summary(games):
 def run(args, tips, stats):
     from backend.domains.werewolf.lessons import allowed_advice
     from backend.eval.advice_alignment import summarize_alignment
+    from backend.eval.advice_promotion import assess
     from backend.eval.duel import BASELINE
-    from backend.eval.duel import direct_summary
-    from backend.eval.duel import verdict
 
     lessons = [(role, phase, values) for role, phases in tips.items() for phase, values in phases.items()]
     if (
@@ -360,14 +378,6 @@ def run(args, tips, stats):
         )
     }
     calls = paired.cloud_totals(g["cloud_calls"] for g in games if g.get("cloud_calls"))
-    unsafe = bool(
-        totals["invalid_action_count"]
-        or totals["fallback_count"]
-        or totals["info_leak_count"]
-        or paired.cloud_unverified(calls, totals["decisions"])
-        or not simulated
-        and totals["model_decisions"] != totals["decisions"]
-    )
     shadow = None
     if shadow_limit:
         from backend.eval.advice_shadow import summarize_shadows
@@ -378,7 +388,7 @@ def run(args, tips, stats):
             key: sum(r["vote_futures"][key] for r in reports) for key in reports[0]["vote_futures"]
         }
         shadow["cloud_calls"] = paired.cloud_totals(r["cloud_calls"] for r in reports if r.get("cloud_calls"))
-    summary = direct_summary(games)
+    review = assess((header, games))
     seer_votes = _empty_seer_votes()
     for game in games:
         for group, counts in game["seer_votes"].items():
@@ -387,16 +397,13 @@ def run(args, tips, stats):
         **header,
         "totals": totals,
         "cloud_calls": calls,
-        "summary": summary,
+        "summary": review["trial"]["summary"],
         "balance": balance_summary(games),
         "seer_votes": seer_votes,
         "advice_alignment": summarize_alignment(games),
         "advice_shadow": shadow,
         "vote_preview": {key: sum(g["vote_preview"][key] for g in games) for key in paired.vote_preview_counts([])},
-        "status": verdict(summary, None, simulated=simulated, adopted=0, unsafe=unsafe),
-        "retained_version": BASELINE,
-        "adoption_verified": False,
-        "regression_completed": False,
+        **review,
         "games": games,
     }
 
@@ -421,10 +428,14 @@ def main(argv=None):
     if args.shadow_decisions and not (args.siliconflow or args.local_port):
         parser.error("--shadow-decisions requires --local-port or --siliconflow")
     with paired.isolated_experiment(parser, args):
+        from backend.eval.advice_promotion import held_out_fingerprint
         from scripts.experiments.learned_snapshot import build_snapshot
 
         seeds = range(args.seed, args.seed + args.pairs)
         tips, stats = build_snapshot(args.histories, args.players, evaluation_seeds=seeds)
+        stats["held_out_fingerprint"] = held_out_fingerprint(
+            stats["source_fingerprint"], f"{VERSION}-{duel._digest(tips)}", args.players, seeds
+        )
         report = run(args, tips, stats)
     print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
 

@@ -14,12 +14,14 @@ export function choicesAfter(branch: Branch, last?: ReplayEdit): ReplayChoice[] 
 // The wolf vote, its actual target and those who died can all be different.
 // Report the simulated tally and public consequences separately; never infer a kill from an attack.
 function outcomes(branch: Branch, players: Player[]) {
-  const rows = new Map<string, { time: number; value: string }>();
+  const rows = new Map<string, { time: number; entries: string[]; value: string }>();
   const seat = (n: number) => n + " 号" + (wolf(players[n - 1].role) ? "狼" : "好人");
   function record(day: number, night: boolean, kind: string, value: string) {
     const label = "第 " + day + (night ? " 夜" : " 天") + " · " + kind;
-    const earlier = rows.get(label);
-    rows.set(label, { time: day * 2 + (night ? 0 : 1), value: earlier ? earlier.value + "、" + value : value });
+    const entries = rows.get(label)?.entries ?? [];
+    entries.push(value);
+    if (kind === "出局") entries.sort((a, b) => parseInt(a) - parseInt(b));
+    rows.set(label, { time: day * 2 + (night ? 0 : 1), entries, value: entries.join("、") });
   }
   for (const [day, target] of Object.entries(branch.attacks ?? {})) {
     record(Number(day), true, "夜袭", target + " 号");

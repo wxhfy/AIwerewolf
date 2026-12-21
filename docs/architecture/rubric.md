@@ -11,6 +11,14 @@
 | 工程与完整度 30% | [分层与故障说明](README.md)、[接口测试](../../tests/test_api.py)、[页面验收](../../frontend/scripts/model-smoke.mjs)、[部署说明](../../DEPLOY.md)、[演示视频](../assets/moon-village.mp4)。验收开局、断网、重连、访客权限、结算和异步复盘 | 分别记录单机、模拟模型、真实模型及集群的环境和结果。部署配置不能证明生产容灾已验收。Pages 只提供浏览器单机体验 |
 | 进阶 B 评测与复盘 30% | [多维计分](../../backend/eval/review.py) → [关键决策与反事实](../../backend/eval/track_b.py) → [报告](../../backend/eval/report_html.py) → [跨局榜单](../../backend/infrastructure/persistence/leaderboards.py)。用下方案例验证错误定位、建议和版本区分 | 能分组只是第一步。用[配对试验](track-b-c.md#固定对手的双模型比较)固定规则、座次、角色机会、模型预算和评分版本，报告独立种子数、差值、区间及排除条件。缺少匹配数据时不排优劣 |
 
+## 三项联动验收
+
+| 验收项 | 可核查的结果 | 反例 |
+| --- | --- | --- |
+| 好人阵营协作 | [同一段公开证词](../../tests/test_village_followup.py)在对跳、撤票、跨日和警长归票时如何处理，再看[实际票据](../../backend/eval/village_exchange.py) | 交换报验者隐藏身份，旁人的提示保持一致。跟票与投中狼分开统计。 |
+| 多轮反事实 | [快速桌](../game/quick-table.md#改一票试试)能接手下一手并比较所有合法打法。[实验](../../tests/test_ballot_futures.py)用三组种子复测后续夜袭、放逐和胜方。 | 原局后续事件清空后仍能复现。模拟结果不加入真实战绩。 |
+| 跨局学习 | [先复测采纳，再独立回归](track-b-c.md#跨局建议的晋升审查)，核对候选指纹、方向、改票收益和同角色成绩。 | 仅送达、原就一致、仅靠改写、换边缺一局、重复阵容或缺角色评分时不能推荐。 |
+
 ## 三局受控样例
 
 运行 `python -m pytest -q tests/test_track_b_rubric_demo_report.py tests/test_track_b_rubric_evidence.py`。测试从当前代码构造三局，在临时目录生成报告，校验每条引用。想逐条阅读，可运行 `python -m scripts.build_rubric_demo`，打开生成的 `docs/track_b_rubric_demo_report.md`。同目录的分局 HTML 是各局原始复盘，额外的受控推演只出现在汇总演示中。

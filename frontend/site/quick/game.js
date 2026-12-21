@@ -482,22 +482,23 @@ export function compareBranches(game, table, seq, target, plan) {
     if (!table.winner || vote?.kind !== "vote" || vote.phase !== "DAY_VOTE" ||
         !["放逐", "加赛"].includes(vote.text) || vote.target === target) throw new Error("Invalid edit");
 
+    const point = plan?.explore;
     if (plan) {
         let last = 3 * vote.day + (vote.text === "加赛" ? 2 : 1);
         if (!["control", "changed"].includes(plan.path)) throw new Error("Invalid path");
-        for (const edit of plan.edits) {
+        for (const edit of point ? [...plan.edits, point] : plan.edits) {
             const stage = ["night", "vote", "pk"].indexOf(edit.round ?? "night");
             const next = 3 * edit.day + stage;
             if (stage < 0 || next <= last) throw new Error("Expected one change per later round");
             last = next;
         }
     }
-    function simulate(choice, path) {
+    function simulate(choice, path, edits = plan?.edits) {
         const branch = new Table(game);
         const viewer = branch.human;
         branch.fork = { vote, target: choice };
         if (plan?.path === path) {
-            branch.edits = plan.edits;
+            branch.edits = edits;
             branch.applied = 0;
             branch.nightChoices = [];
             branch.ballotChoices = [];
@@ -518,5 +519,18 @@ export function compareBranches(game, table, seq, target, plan) {
             events: events.slice(branch.boundary).filter(e => !e.private).map((e, i) => ({ ...e, seq: i + 1 })),
         };
     }
-    return { control: simulate(vote.target, "control"), changed: simulate(target, "changed") };
+    const pair = { control: simulate(vote.target, "control"), changed: simulate(target, "changed") };
+    if (point) {
+        const arm = pair[plan.path];
+        const pick = [...arm.night_choices, ...arm.ballot_choices].find(c =>
+            c.day === point.day && c.seat === point.seat && (c.round ?? "night") === (point.round ?? "night"));
+        if (!pick) throw new Error("Move not reached");
+        arm.alternatives = pick.options.filter(o => o !== pick.base).map(option => {
+            const { winner, events, attacks } = simulate(plan.path === "control" ? vote.target : target,
+                plan.path, [...plan.edits, { ...point, option }]);
+            return { option, winner, attacks, events: events.filter(e =>
+                ["day", "night", "death", "news", "reveal", "badge", "end"].includes(e.kind)) };
+        });
+    }
+    return pair;
 }

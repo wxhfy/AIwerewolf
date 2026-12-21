@@ -33,11 +33,14 @@ class Move(BaseModel):
     speech: str = Field(default="", max_length=140)
 
 
-class ReplayEdit(BaseModel):
+class ReplayPoint(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     day: int = Field(ge=1, le=10)
     round: Literal["night", "vote", "pk"] = "night"
     seat: int = Field(ge=1, le=12)
+
+
+class ReplayEdit(ReplayPoint):
     option: str = Field(min_length=1, max_length=32)
 
 
@@ -45,6 +48,7 @@ class ReplayPlan(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     path: Literal["control", "changed"]
     edits: list[ReplayEdit] = Field(max_length=26)
+    explore: ReplayPoint | None = None
 
 
 class BranchEdit(BaseModel):

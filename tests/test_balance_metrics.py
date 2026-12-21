@@ -79,3 +79,45 @@ def test_seer_pipeline_exports_only_fixed_counters():
     assert counts["trace_unverified"] == 2
     assert counts["rewritten"] == 1 and counts["fallback"] == 0
     assert "PRIVATE" not in str(counts)
+
+
+def test_public_vote_receipts_are_verified_against_the_actual_primary_ballot():
+    from types import SimpleNamespace
+
+    from backend.engine.models import EventType
+    from backend.engine.models import Phase
+    from backend.eval.village_exchange import village_exchange
+    from tests.test_vote_preview import table
+
+    game, p = table(9)
+    game.state.phase = Phase.DAY_VOTE
+    for seat in (1, 2, 3, 6, 9, 4, 5):
+        game._log(
+            EventType.VOTE_CAST, "public", {"voter_id": p[seat].id, "target_id": p[5].id, "is_pk_vote": seat == 9}
+        )
+
+    def receipt(seat):
+        meta = {"village_vote": {"mode": "weigh", "continued": True, "choice": "accused"}, "repair_used": seat == 2}
+        return SimpleNamespace(
+            id=str(seat),
+            player_id=p[seat].id,
+            phase="DAY_VOTE",
+            request="VOTE",
+            provider="test",
+            day=game.state.day,
+            fallback_used=False,
+            is_valid=True,
+            observation={"player_id": p[seat].id},
+            metadata=meta,
+            parsed_action={"action_type": "vote", "target_id": p[6 if seat == 3 else 5].id},
+        )
+
+    rows = [receipt(i) for i in (1, 2, 3, 6, 9, 4, 5)]
+    rows[3].metadata["village_vote"]["mode"] = "PRIVATE"
+    game.state.decision_records = rows
+    counts = village_exchange(game.state)
+    assert (
+        counts["weigh_ballots"] == counts["weigh_accused"] == counts["weigh_hits"] == counts["continued_ballots"] == 1
+    )
+    assert counts["excluded_ballots"] == 4
+    assert "PRIVATE" not in str(counts)

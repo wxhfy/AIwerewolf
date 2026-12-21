@@ -173,7 +173,7 @@ class CognitiveMemoryReducer:
             "affect": asdict(state.affect),
             "active_goals": [asdict(item) for item in state.goals if item.status == "active"][:4],
             "recent_claims": [asdict(item) for item in state.claims[-12:]],
-            "public_seer_reports": self._public_seer_reports(state),
+            "public_seer_reports": self._public_seer_reports(state, request.information_state.visible_history),
             "confirmed_private_facts": confirmed_private_facts,
             "evidence_graph": [asdict(item) for item in state.evidence_graph[-16:]],
             "retrieved_episodes": [asdict(item) for item in retrieved],
@@ -200,9 +200,14 @@ class CognitiveMemoryReducer:
         }
 
     @staticmethod
-    def _public_seer_reports(state: ActorMemoryState) -> list[dict[str, Any]]:
+    def _public_seer_reports(state: ActorMemoryState, history: tuple = ()) -> list[dict[str, Any]]:
         # Derive from existing attributed claims, never summaries, belief scores or private results.
         reports = {}
+        days = {
+            item.event_seq: item.day
+            for item in state.episodic
+            if item.source == "public" and item.kind == "chat_message"
+        }
         for claim in state.claims:
             if claim.retracted or not is_seer_report(claim):
                 continue
@@ -212,14 +217,28 @@ class CognitiveMemoryReducer:
                 "speaker_id": claim.speaker_id,
                 "target_id": claim.target_id,
                 "seq": claim.event_seq,
+                "first_seq": prior["first_seq"] if prior else claim.event_seq,
+                "first_day": prior["first_day"] if prior else days.get(claim.event_seq),
                 "value": claim.value,
                 "conflict": claim.contradicted or bool(prior and (prior["conflict"] or prior["value"] != claim.value)),
             }
-        reviews = {
-            edge.source_player_id: edge
-            for edge in state.evidence_graph
-            if edge.relation in {"report_supported", "report_refuted"}
-        }
+        # A claim can outlive the episode window. Recover only its date from the
+        # original public event, never from a model-generated summary.
+        if any(not report["first_day"] for report in reports.values()):
+            dates = {
+                e["seq"]: e.get("day")
+                for e in history
+                if e.get("seq") and e.get("visibility") == "public" and e.get("type") == "CHAT_MESSAGE"
+            }
+            for report in reports.values():
+                report["first_day"] = report["first_day"] or dates.get(report["first_seq"])
+        # A later correct guess cannot erase a prior public contradiction.
+        reviews = {}
+        for edge in state.evidence_graph:
+            if edge.relation == "report_refuted" or (
+                edge.relation == "report_supported" and edge.source_player_id not in reviews
+            ):
+                reviews[edge.source_player_id] = edge
         for report in reports.values():
             if review := reviews.get(report["speaker_id"]):
                 report.update(prior_reveal=review.relation, reveal_seq=review.event_seq)
@@ -315,7 +334,9 @@ class CognitiveMemoryReducer:
                         "target_id": str(payload.get("target_id") or ""),
                     }
                 )
-                summary["votes"] = votes[-8:]
+                # Retain primary and PK votes for the full 12-seat table. The
+                # prompt still displays at most eight per phase.
+                summary["votes"] = votes[-24:] if phase == "DAY_VOTE" else votes[-8:]
             elif event_type == "PLAYER_DIED":
                 deaths = list(summary.get("deaths") or [])
                 deaths.append(

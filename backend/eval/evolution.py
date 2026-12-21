@@ -107,6 +107,7 @@ class EvolutionComparison:
     invalid_rate_only_games: int = 0
     incomplete_seeds: list[int] = field(default_factory=list)
     promotion_gaps: list[str] = field(default_factory=list)
+    patch_effect: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -2415,6 +2416,8 @@ class AcceptancePolicy:
         # ----- Hard Safety Gates -----
         if evolution_comparison is not None:
             ec = evolution_comparison
+            if ec.patch_effect:
+                hard_results["patch_direction_safe"] = not ec.patch_effect.get("harmful")
             hard_results["complete_paired_evidence"] = not ec.incomplete_seeds
             hard_results["info_leak_count == 0"] = ec.total_info_leak_count == 0
             hard_results["invalid_action_count == 0"] = (
@@ -2614,9 +2617,17 @@ class TournamentRunner:
         acceptance_policy: AcceptancePolicy | None = None,
         *,
         game_runner: Callable[[int, str, str | None], GameMetrics] | None = None,
+        shadow_decisions: int = 0,
     ) -> None:
         self.acceptance_policy = acceptance_policy or AcceptancePolicy()
         self.game_runner = game_runner
+        self.shadow_decisions = self.validate_shadow_limit(shadow_decisions)
+
+    @staticmethod
+    def validate_shadow_limit(limit: int) -> int:
+        if type(limit) is not int or not 0 <= limit <= 3:
+            raise ValueError("shadow_decisions must be an integer from 0 to 3")
+        return limit
 
     @staticmethod
     def _paired_seeds(
@@ -2936,6 +2947,7 @@ class TournamentRunner:
         baseline: Sequence[GameMetrics],
         candidate: Sequence[GameMetrics],
         target_role: str | None,
+        operations: Sequence[PatchOperation],
     ) -> None:
         """A configured patch is not evidence that the intended seats received it."""
         for arm, games in (("baseline", baseline), ("candidate", candidate)):
@@ -2952,7 +2964,59 @@ class TournamentRunner:
                     or (delivered > 0) != (arm == "candidate")
                 ):
                     paired.promotion_gaps.append(f"unverified patch delivery for {arm}")
-                    break
+                    return
+
+        # 同一批补丁的所有决策只按种子计一次，避免多发言或长局放大采纳信号。
+        from backend.eval.advice_shadow import checked_shadow_counts
+        from backend.eval.advice_shadow import paired_sign_test
+
+        expected = TournamentRunner.patch_digest(operations)
+        deltas = []
+        noise = changed = 0
+        for metric in candidate:
+            meta = metric.metadata
+            receipt = meta.get("patch_shadow")
+            if (
+                not isinstance(receipt, dict)
+                or receipt.get("digest") != expected
+                or receipt.get("game_id") != metric.game_id
+                or receipt.get("seed") != meta.get("tournament_seed")
+            ):
+                paired.promotion_gaps.append("missing or mismatched patch replay")
+                return
+            try:
+                n = checked_shadow_counts(receipt)
+            except ValueError:
+                paired.promotion_gaps.append("invalid patch replay")
+                return
+            if (
+                n["selected"] > 3
+                or n["complete"] != n["selected"]
+                or n["calls"] != 3 * n["selected"]
+                or n["opportunities"] > meta.get("strategy_patch_prompt_count", 0)
+                or receipt.get("verified") is not True
+            ):
+                paired.promotion_gaps.append("incomplete patch replay")
+                return
+            deltas.append(n["towards"] - n["away"])
+            noise += n["complete"] - n["stable"]
+            changed += n["stable_changed"]
+        signs = paired_sign_test(deltas)
+        positive = signs["positive_seeds"] > signs["negative_seeds"]
+        significant = signs["paired_sign_p"] < 0.05
+        paired.patch_effect = {
+            **signs,
+            "stable_changes": changed,
+            "noise": noise,
+            "harmful": significant and not positive,
+        }
+        if not significant or not positive or changed <= noise or sum(deltas) <= 0:
+            paired.promotion_gaps.append("no reliable directional adoption of patch")
+
+    @staticmethod
+    def patch_digest(operations: Sequence[PatchOperation]) -> str:
+        payload = json.dumps([asdict(op) for op in operations], sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(payload.encode()).hexdigest()
 
     def run_ab_tournament(
         self,
@@ -2990,7 +3054,7 @@ class TournamentRunner:
         )
         paired = self.compare_paired_seed_results(baseline_metrics, candidate_metrics, target_role=target_role)
         if candidate_patch_ops is not None:
-            self.verify_patch_delivery(paired, baseline_metrics, candidate_metrics, target_role)
+            self.verify_patch_delivery(paired, baseline_metrics, candidate_metrics, target_role, candidate_patch_ops)
         decision = self.acceptance_policy.decide(evolution_comparison=paired)
         comparison.accepted = decision.accepted
         return EvolutionTournamentResult(
@@ -3039,6 +3103,12 @@ class TournamentRunner:
                 strategy_version=strategy_version,
                 strategy_bias_by_role={target_role: strategy_bias} if target_role and strategy_bias else {},
             )
+            recorders = {}
+            if self.shadow_decisions and strategy_bias:
+                from backend.eval.advice_shadow import record_candidates
+
+                actors = [p.id for p in game.state.players if p.role.value == target_role]
+                recorders = record_candidates(game.decision_runtime, actors, lambda client: client)
             # Offline tournaments have no viewers. Keep live match pacing unchanged.
             game.pace_phases = False
             game.play()
@@ -3096,6 +3166,27 @@ class TournamentRunner:
         if strategy_patch_ops:
             metric.metadata["strategy_patch_applied"] = bool(delivered) and not mismatched
             metric.metadata["strategy_bias_sections"] = sorted(strategy_bias)
+            if recorders:
+                from backend.eval.advice_shadow import shadow_game
+
+                report = shadow_game(
+                    game.state,
+                    recorders,
+                    None,
+                    {},
+                    self.shadow_decisions,
+                    seed,
+                    patch=strategy_bias,
+                    on_vote=lambda *_: None,
+                )
+                metric.metadata["patch_shadow"] = {
+                    "game_id": metric.game_id,
+                    "seed": seed,
+                    "digest": self.patch_digest(strategy_patch_ops),
+                    **report["totals"],
+                    "verified": not report["arm_issues"]
+                    and not any(report["excluded"].get(k) for k in ("unverified", "missing", "prompt_mismatch")),
+                }
         return metric
 
     @staticmethod
@@ -3579,8 +3670,14 @@ class SimpleEvolutionLoop:
             for item in group
         ):
             evolution_comp.promotion_gaps.append("strategy version differs from requested comparison")
+        registered = self.version_manager._patch_by_version.get(candidate_version)
+        if registered and patch and registered != patch:
+            evolution_comp.promotion_gaps.append("patch differs from registered candidate")
+        patch = registered or patch
         if patch:
-            self.tournament_runner.verify_patch_delivery(evolution_comp, baseline, candidate, target_role)
+            self.tournament_runner.verify_patch_delivery(
+                evolution_comp, baseline, candidate, target_role, patch.operations
+            )
         if patch and (patch.to_version, patch.from_version, patch.target_role) != (
             candidate_version,
             baseline_version,

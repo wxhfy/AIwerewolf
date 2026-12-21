@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { compareBranches, type Branch, type BranchPair, type ReplayChoice, type ReplayEdit } from "@/components/table/transport";
+import {
+  compareBranches, type Alternative, type Branch, type BranchPair, type ReplayChoice, type ReplayEdit, type ReplayPoint,
+} from "@/components/table/transport";
 import { choicesAfter, impact } from "./branchImpact";
 import { TableError } from "./errors";
 import { roles, type Player, type Turn } from "./model";
@@ -130,7 +132,49 @@ function roundName(move: ReplayEdit | ReplayChoice) {
   return "第 " + move.day + { night: " 夜", vote: " 天放逐", pk: " 天加赛" }[move.round];
 }
 
-type ReplayState = { edits: ReplayEdit[]; branch: Branch; choices: ReplayChoice[] };
+type ReplayState = {
+  edits: ReplayEdit[];
+  branch: Branch;
+  choices: ReplayChoice[];
+  comparison?: { index: number; alternatives: Alternative[] };
+};
+
+function Alternatives({ branch, players, choice, items, play, pending }: {
+  branch: Branch;
+  choice: ReplayChoice;
+  players: Player[];
+  items: Alternative[];
+  play: (option: string) => void;
+  pending: boolean;
+}) {
+  const flips = items.filter(item => item.winner !== branch.winner).length;
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    ref.current?.focus({ preventScroll: true });
+    ref.current?.scrollIntoView({ block: "nearest" });
+  }, []);
+  return (
+    <section ref={ref} tabIndex={-1} className="replayVariants" aria-label="这一步的其他走法">
+      <p>原定{actionName(choice.base)}，{moment(branch.events)}{camp(branch.winner)}。</p>
+      <p>另有 {items.length} 种走法，其中 {flips} 种改变胜方。</p>
+      <small>固定此前所有选择，只换这一手。点任一行接着推演。</small>
+      {items.map(item => {
+        const first = impact(branch, item, players)[0];
+        return (
+          <button
+            type="button" key={item.option} disabled={pending}
+            data-flip={item.winner !== branch.winner}
+            onClick={() => play(item.option)}
+          >
+            <strong>{actionName(item.option)}</strong>
+            <span>{moment(item.events)} · {camp(item.winner)} ›</span>
+            {first && <small>{first.key}{"　"}{first.before} → {first.after}</small>}
+          </button>
+        );
+      })}
+    </section>
+  );
+}
 
 function StepReplay({ id, vote, target, path, players }: {
   id: string;
@@ -153,21 +197,27 @@ function StepReplay({ id, vote, target, path, players }: {
 
   useEffect(() => {
     changesList.current?.lastElementChild?.scrollIntoView({ block: "nearest" });
-  }, [history]);
+  }, [history.length]);
 
-  function reset() {
-    select(0);
+  function reset(nextIndex = 0) {
+    select(nextIndex);
     change("");
     setError("");
   }
 
-  async function simulate(edits: ReplayEdit[]) {
+  async function simulate(edits: ReplayEdit[], explore?: ReplayPoint) {
     const ticket = ++generation.current;
     setPending(true);
     setError("");
     try {
-      const branch = (await compareBranches(id, vote.seq, target, { path, edits }))[path];
+      const branch = (await compareBranches(id, vote.seq, target, { path, edits, explore }))[path];
       if (ticket !== generation.current) return;
+      if (explore && latest) {
+        const alternatives = branch.alternatives;
+        if (!alternatives?.length) throw new Error("Missing alternatives");
+        setHistory([...history.slice(0, -1), { ...latest, comparison: { index, alternatives } }]);
+        return;
+      }
       const choices = choicesAfter(branch, edits.at(-1));
       setHistory([...history, { edits, branch, choices }]);
       reset();
@@ -198,6 +248,9 @@ function StepReplay({ id, vote, target, path, players }: {
 
   const { edits, branch, choices } = latest;
   const choice = choices[index];
+  const point = choice && { day: choice.day, round: choice.round, seat: choice.seat };
+  const play = (action: string) => simulate([...edits, { ...point, option: action }]);
+  const alternatives = latest.comparison?.index === index ? latest.comparison.alternatives : undefined;
   const who = (seat: number) => seat + " 号 " + roles[players[seat - 1].role!][0];
 
   return (
@@ -276,22 +329,33 @@ function StepReplay({ id, vote, target, path, players }: {
               {choice.round !== "night" && choice.weight === 1.5 && "警长这票计 1.5 票。"}
               {choice.round === "pk" && "加赛只能投给平票席。"}
             </p>
+            <button
+              className="compareStep" type="button" disabled={pending} aria-expanded={!!alternatives}
+              onClick={() => alternatives
+                ? setHistory([...history.slice(0, -1), { ...latest, comparison: undefined }])
+                : simulate(edits, point)}
+            >{alternatives ? "收起对照" : "比较这一手"}</button>
           </>
         ) : <p>这条路线已没有可改动的行动。</p>}
         {error && <p role="alert">{error}</p>}
         <div className="nightControls">
           {!!edits.length && (
             <button type="button" className="lineBtn" disabled={pending} onClick={() => {
-              reset();
+              const prior = history.at(-2)!;
+              const last = edits.at(-1)!;
+              reset(prior.choices.findIndex(c => c.day === last.day && c.round === last.round && c.seat === last.seat));
               setHistory(history.slice(0, -1));
             }}>撤回上一步</button>
           )}
-          {choice && (
-            <button type="button" className="goldBtn" disabled={!option || pending} onClick={() =>
-              simulate([...edits, { day: choice.day, round: choice.round, seat: choice.seat, option }])
-            }>{pending ? "推演中…" : "演到终局"}</button>
+          {choice && (!alternatives || option) && (
+            <button type="button" className="goldBtn" disabled={!option || pending} onClick={() => play(option)}>
+              {pending ? "推演中…" : "演到终局"}
+            </button>
           )}
         </div>
+        {alternatives && (
+          <Alternatives branch={branch} choice={choice} players={players} items={alternatives} play={play} pending={pending} />
+        )}
         {!!edits.length && <BranchLog key={edits.length} players={players} events={branch.events} label="接手" />}
       </div>
     </Modal>

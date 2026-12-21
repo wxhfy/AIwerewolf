@@ -113,7 +113,8 @@ def build_decision_context_v1(
         "confirmed_private_facts": facts,
         "public_timeline": timeline,
         "public_phase_summaries": [
-            dict(item) for item in list(memory.get("public_phase_summaries") or [])[-limits.get("phase_summaries", 4) :]
+            {**item, "votes": item["votes"][-8:]} if item.get("votes") else dict(item)
+            for item in list(memory.get("public_phase_summaries") or [])[-limits.get("phase_summaries", 4) :]
         ],
         "public_claims": claims,
         "inferences": inferences,

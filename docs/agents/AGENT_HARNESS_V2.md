@@ -73,6 +73,10 @@ sequenceDiagram
 
 非工具模式的警长归票采用精简发言上下文，保留候选座号、公开讨论、本人可见事实和已下发的策略。若首答因长度限制截断且无法解析，唯一一次格式纠错从同一份证据重新回答，不再把残句发回去。两次都失败仍记兜底。工具模式保留原有调用协议。见[归票与双截断回归](../../tests/test_public_discussion.py)。
 
+### 查验、质询和报票怎样接起来
+
+[本席协作判断](../../backend/domains/werewolf/village.py)随白天发言、警长归票和放逐进入 `decision_frame.village`。预言家的 `own_check` 来自亲验，听众的 `unverified_reports` 只来自已经公开的话。公开报票、前日首轮票和翻牌可改变核实力度。质询优先于新报验，警长与普通玩家都可改变主意。回执只记录模式、是否跨日和选择类别，不含其他人的隐藏身份。见[具体情境](WEREWOLF_STRATEGY.md#一次查验怎样影响第二天的票)。
+
 ### 投前能算出什么
 
 [分席视图](../../backend/engine/visibility.py)在白天投票时提供 `day_vote_weights` 和 `is_pk_vote`，与正式结算共用[投票资格、票权和最高票规则](../../backend/engine/voting.py)。[请求适配器](../../backend/domains/werewolf/decision_adapter.py)把本席票权、警长座号和加赛标记放入 `observation.vote_rules`。这些规则与有无试算无关。

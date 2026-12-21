@@ -27,16 +27,18 @@ from backend.infrastructure.persistence.strategy import _role_card_to_dict
 from backend.infrastructure.persistence.strategy import run_dream_job
 
 
-def run_evolution_cycle(report_ids: list[str] | None = None, *, seeds: list[int] | None = None) -> dict[str, Any]:
+def run_evolution_cycle(
+    report_ids: list[str] | None = None, *, seeds: list[int] | None = None, shadow_decisions: int = 0
+) -> dict[str, Any]:
     from backend.eval.evolution import PatchOperation
     from backend.eval.evolution import TournamentRunner
     from backend.eval.evolution import VersionManager
 
+    runner = TournamentRunner(shadow_decisions=shadow_decisions)
     seeds = TournamentRunner.validate_seeds(seeds)
     init_db()
     dream = run_dream_job(report_ids, from_version="v1", evaluation_seeds=seeds)
     manager = VersionManager()
-    runner = TournamentRunner()
     patch_results: list[dict[str, Any]] = []
     db = SessionLocal()
     try:

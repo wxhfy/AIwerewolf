@@ -61,8 +61,10 @@ from backend.domains.werewolf.seat_choices import vote_instruction
 from backend.domains.werewolf.seer import SEER_TURN
 from backend.domains.werewolf.seer import disclosure_offer
 from backend.domains.werewolf.seer import intent_selection
+from backend.domains.werewolf.seer import invalid_kind
 from backend.domains.werewolf.seer import speech_stage
 from backend.domains.werewolf.strategy import strategy_score_for_option
+from backend.domains.werewolf.village import vote_receipt
 
 _PUBLIC_SPEECH = (
     "你正在玩狼人杀。只用中文口语说一小段有自己立场的话，符合你的人物性格。"
@@ -251,7 +253,14 @@ class LLMActionPlanner:
             offered = disclosure_offer(request, wire)
             if offered:
                 speech_instruction = SEER_TURN
-                wire = {**wire, "speaking_turn": "自主选择 intent 报验或保留，也可以用 speech 自由发言。"}
+                # Keep action_options compatible with the generic harness client.
+                # The two optional shortcuts both produce the same talk action.
+                wire = {
+                    **wire,
+                    "intent_examples": [{"intent": "报验"}, {"intent": "保留"}],
+                    "speaking_turn": f"你第{offered['night']}夜亲验{offered['target_seat']}号，结果是{offered['result']}。"
+                    "活查杀可争取今天集中。用 intent_examples 任选一份，或按 action_options 自拟发言。只回一个 JSON。",
+                }
         trace = None
         if request.decision_point.kind == "werewolf.talk" and request.domain_metadata.get("role") == "Seer":
             hint = wire["decision_context"]["current_task"]["decision_frame"].get("village", {})
@@ -321,6 +330,7 @@ class LLMActionPlanner:
         fallback_used = False
         fallback_error = ""
         failure_kind: str | None = None
+        invalid = None
         try:
             selected = (
                 intent_selection(request, offered, content)
@@ -334,6 +344,8 @@ class LLMActionPlanner:
             if trace:
                 trace["initial"] = selection.metadata.get("seer_intent") or speech_stage(selection.response["speech"])
         except (RuntimeError, ValueError, json.JSONDecodeError, ActionValidationError) as exc:
+            if trace:
+                invalid = invalid_kind(content, truncated=trace["truncated"])
             repair_error = str(exc)
             repair_used = True
             try:
@@ -496,7 +508,9 @@ class LLMActionPlanner:
                 reasoning=selection.reasoning,
                 metadata={
                     "raw_text": content,
+                    **vote_receipt(request, wire, selection.option_id),
                     **({"seer_speech": trace} if trace else {}),
+                    **({"seer_invalid_kind": invalid} if invalid else {}),
                     "usage": usage if isinstance(usage, dict) else {},
                     "latency_ms": response.get("_latency_ms") if isinstance(response, dict) else None,
                     "model": str(getattr(self.client, "model", "")),
@@ -1370,7 +1384,7 @@ class LLMActionPlanner:
                 reasoning=selection.reasoning,
                 metadata={
                     "raw_text": "",
-                    **({"seer_speech": trace} if trace else {}),
+                    **({"seer_speech": trace, "seer_invalid_kind": "transport"} if trace else {}),
                     "usage": {},
                     "latency_ms": None,
                     "model": str(getattr(self.client, "model", "")),

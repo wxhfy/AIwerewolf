@@ -145,6 +145,13 @@ def write_case(stream, game, table, flips=()):
             edits.append(edit)
             pair = compare_branches(game, table, seq, target, plan)
         case["plan_branch"] = [seq, target, plan, pair]
+        if edits:
+            # 最后一步作为对照点，验证所有替代行动，也验证择一实际续演与预览一致。
+            last = edits[-1]
+            point = {"day": last["day"], "seat": last["seat"], "round": last.get("round", "night")}
+            probe = {"path": path, "edits": edits[:-1], "explore": point}
+            arm = compare_branches(game, table, seq, target, probe)[path]
+            case["alternatives"] = arm["alternatives"]
     stream.write(json.dumps(case, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 

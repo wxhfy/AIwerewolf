@@ -45,16 +45,29 @@ class _Future(QuickTable):
         later = state.events[boundary:]
         if not state.winner or any(e.payload.get("reason") == "max_days_reached" for e in later):
             raise RuntimeError("Censored continuation")
-        exile = next(
-            (
-                e.payload["player_id"]
-                for e in later
-                if e.day == point.day and e.type == EventType.PLAYER_DIED and e.payload.get("reason") == "vote"
-            ),
-            None,
-        )
+        # 平票或翻牌存活也算走到了当天投票，区别于另一条路线已在夜里结束。
+        exiles = {d: None for d in state.vote_history if d >= point.day}
+        for event in later:
+            if event.type == EventType.PLAYER_DIED and event.payload.get("reason") == "vote":
+                exiles[event.day] = event.payload["player_id"]
         attacks = {e.day: e.payload["target_id"] for e in later if e.payload.get("kind") == "wolf_attack_tally"}
-        return state.winner.value, state.day - point.day, exile, attacks
+        return state.winner.value, state.day - point.day, exiles, attacks
+
+
+def _path_effect(day, original, alternative):
+    (before, d0, e0, a0), (after, d1, e1, a1) = original, alternative
+    shared = a0.keys() & a1.keys()
+    later = (e0.keys() & e1.keys()) - {day}
+    return {
+        "outcome": f"{before}_to_{after}",
+        "days_forward": max(d0, d1),
+        "changed_exile": e0.get(day) != e1.get(day),
+        "shared_nights": len(shared),
+        "one_sided_nights": len(a0.keys() ^ a1.keys()),
+        "later_attack_changes": any(a0[k] != a1[k] for k in shared),
+        "shared_later_ballots": len(later),
+        "later_exile_changes": any(e0[k] != e1[k] for k in later),
+    }
 
 
 class BallotStudy(WerewolfGame):
@@ -80,8 +93,7 @@ class BallotStudy(WerewolfGame):
         eligible = point.pk_targets or [p.id for p in point.alive_players]
         if not old or target in {old, voter} or target not in eligible or not point.player(target).alive:
             raise ValueError("Not a legal vote change")
-        results = Counter()
-        changed_exile = changed_attack = days = 0
+        paths = []
         for trial in range(3):
             seed = self.seed * 1000 + 10 * day + trial
             arms = []
@@ -90,11 +102,8 @@ class BallotStudy(WerewolfGame):
                 branch.reveal_exile = self.reveal_exile
                 branch.day_reply_enabled = self.day_reply_enabled
                 arms.append(branch.project(point, voter, choice))
-            (before, d0, e0, a0), (after, d1, e1, a1) = arms
-            results[f"{before}_to_{after}"] += 1
-            days = max(days, d0, d1)
-            changed_exile += e0 != e1
-            changed_attack += any(a0[k] != a1[k] for k in a0.keys() & a1.keys())
+            paths.append({"seed": seed, **_path_effect(day, *arms)})
+        results = Counter(p["outcome"] for p in paths)
         return {
             "day": day,
             "pk": pk,
@@ -103,9 +112,13 @@ class BallotStudy(WerewolfGame):
             "to": int(target),
             "runs": sum(results.values()),
             "outcomes": dict(results),
-            "days_forward": days,
-            "changed_exile": changed_exile,
-            "later_attack_changes": changed_attack,
+            "paths": paths,
+            "days_forward": max(p["days_forward"] for p in paths),
+            "changed_exile": sum(p["changed_exile"] for p in paths),
+            "later_attack_changes": sum(p["later_attack_changes"] for p in paths),
+            "later_exile_changes": sum(p["later_exile_changes"] for p in paths),
+            "stable_pair": len(results) == 1,
+            "unanimous_reversal": max(results["village_to_wolf"], results["wolf_to_village"]) == len(paths),
             "village_to_wolf": results["village_to_wolf"],
             "wolf_to_village": results["wolf_to_village"],
         }

@@ -113,6 +113,35 @@ class _Continuation(QuickTable):
         return result
 
 
+def _alternatives(game, vote, target, history, branch, edits, point):
+    # 仅重放指定席位当前可改用的行动。候选和上限均来自本轮引擎，不能传入自选行动列表。
+    def address(move):
+        return move["day"], move.get("round", "night"), move["seat"]
+
+    for choice in branch["night_choices"] + branch["ballot_choices"]:
+        if address(choice) != address(point):
+            continue
+        results = []
+        for option in choice["options"]:
+            if option == choice["base"]:
+                continue
+            trial = _Continuation(game, vote, target, [*edits, {**point, "option": option}]).continuation(history)
+            results.append(
+                {
+                    "option": option,
+                    "winner": trial["winner"],
+                    "attacks": trial["attacks"],
+                    "events": [
+                        e
+                        for e in trial["events"]
+                        if e["kind"] in {"day", "night", "death", "news", "reveal", "badge", "end"}
+                    ],
+                }
+            )
+        return results
+    raise IllegalMove("请从这条路线中选择可比较的行动")
+
+
 def compare_branches(game: dict, table: dict, vote_seq: int, target: int, plan: dict | None = None) -> dict:
     history = table["events"]
     if not table["winner"] or not 1 <= vote_seq <= len(history):
@@ -126,12 +155,13 @@ def compare_branches(game: dict, table: dict, vote_seq: int, target: int, plan: 
         or not 1 <= target <= game["count"]
     ):
         raise IllegalMove("请选择另一位放逐或加赛对象")
+    point = plan.get("explore") if plan else None
     if plan is not None:
         if plan["path"] not in {"control", "changed"}:
             raise IllegalMove("请选择原投或改投路线")
         stages = {"night": 0, "vote": 1, "pk": 2}
         previous = (vote["day"], 2 if vote["text"] == "加赛" else 1)
-        for edit in plan["edits"]:
+        for edit in plan["edits"] + ([point] if point is not None else []):
             stage = stages.get(edit.get("round", "night"))
             if stage is None or (edit["day"], stage) <= previous:
                 raise IllegalMove("请按夜晚、放逐、加赛的顺序，每轮只改一手")
@@ -139,5 +169,8 @@ def compare_branches(game: dict, table: dict, vote_seq: int, target: int, plan: 
     pair = {}
     for path, choice in (("control", vote["target"]), ("changed", target)):
         edits = plan["edits"] if plan is not None and plan["path"] == path else None
-        pair[path] = _Continuation(game, vote, choice, edits).continuation(history)
+        arm = _Continuation(game, vote, choice, edits).continuation(history)
+        if edits is not None and point is not None:
+            arm["alternatives"] = _alternatives(game, vote, choice, history, arm, edits, point)
+        pair[path] = arm
     return pair

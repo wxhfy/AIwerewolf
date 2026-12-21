@@ -130,12 +130,14 @@ def run_evolution_cycle(payload: Optional[Dict[str, Any]] = None):
         raise HTTPException(status_code=422, detail="seeds must be an array of integers")
     try:
         seeds = TournamentRunner.validate_seeds(seeds)
+        limit = TournamentRunner.validate_shadow_limit(body.get("shadow_decisions", 0))
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     try:
         return run_evolution_cycle(
             report_ids=list(report_ids) if isinstance(report_ids, list) else None,
             seeds=seeds,
+            shadow_decisions=limit,
         )
     except InvalidHoldout as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

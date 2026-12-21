@@ -921,6 +921,33 @@ def test_real_tournament_measures_model_provenance_for_its_simulated_calls():
     assert metrics.metadata["info_leak_count_scope"] == "Track B public speech risk flags"
 
 
+def patch_receipt(ops, metric):
+    from collections import Counter
+
+    from backend.eval.advice_shadow import _rates
+
+    counts = _rates(
+        Counter(
+            opportunities=1,
+            selected=1,
+            calls=3,
+            complete=1,
+            changed=1,
+            stable=1,
+            stable_changed=1,
+            directional=1,
+            towards=1,
+        )
+    )
+    return {
+        "game_id": metric.game_id,
+        "seed": metric.metadata["tournament_seed"],
+        "digest": TournamentRunner.patch_digest(ops),
+        "verified": True,
+        **counts,
+    }
+
+
 def test_version_activation_requires_evidence_for_the_candidate_under_review():
     from backend.eval.evolution import SimpleEvolutionLoop
 
@@ -937,6 +964,8 @@ def test_version_activation_requires_evidence_for_the_candidate_under_review():
                     strategy_patch_prompt_count=int(arm is right),
                     strategy_patch_wrong_role_count=0,
                 )
+        for item in right:
+            item.metadata["patch_shadow"] = patch_receipt(patch.operations, item)
         if correct_version:
             for item in right:
                 item.metadata["strategy_version"] = patch.to_version
@@ -1003,6 +1032,8 @@ def test_patch_promotion_needs_delivery_to_target_role_only_and_never_to_control
                     strategy_patch_prompt_count=int(group is right),
                     strategy_patch_wrong_role_count=0,
                 )
+        for item in right:
+            item.metadata["patch_shadow"] = patch_receipt(patch.operations, item)
         if missing == "baseline":
             left[1].metadata["strategy_patch_prompt_count"] = 1
         elif missing == "other_role":

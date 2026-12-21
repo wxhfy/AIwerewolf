@@ -130,6 +130,32 @@ def alignment_basis(check, row, scored, events):
     """Return agreement and the set of outcomes supporting this proxy, using only prior evidence."""
     view = scored["observation"]
     event = events[scored["evidence_event_ids"][0]]
+    if check == "report_wolf":
+        from backend.agent_memory.speech import SpeechInterpreter
+        from backend.agent_memory.speech import is_seer_report
+
+        checks = prior_checks(row, view, events.values(), event.seq)
+        if checks is None:
+            return "unverified", None
+        players = view.get("players", [])
+        alive = {p["id"] for p in players if p.get("alive") is True}
+        targets = alive & {c["target_id"] for c in checks if c["is_wolf"]}
+        if not targets:
+            return "no_choice", None
+        claims = (
+            SpeechInterpreter()
+            .interpret(
+                event_id=event.id,
+                event_seq=event.seq,
+                speaker_id=row.player_id,
+                speech=scored["raw_text"],
+                players=players,
+                existing_claims=[],
+            )
+            .claims
+        )
+        released = any(is_seer_report(c) and c.value == "wolf" and c.target_id in targets for c in claims)
+        return ("aligned" if released else "contrary"), {"aligned"}
     if check == "direct_reply":
         if any(e.get("seq", 0) >= event.seq for e in view.get("public_events") or []):
             return "unverified", None

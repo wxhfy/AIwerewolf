@@ -84,6 +84,7 @@ def village_exchange(state: GameState) -> dict[str, int]:
     counts = Counter(r[-1] for r in reports)
     return {
         **_seer_pipeline(state, seers),
+        **_vote_pipeline(state, seers, wolves),
         "live_red_days": len(chances),
         "red_report_days": len(disclosures),
         "matched_reports": counts["matched_reports"],
@@ -103,8 +104,10 @@ def _seer_pipeline(state, seers):
         "final": ("direct_report", "check_language", "ordinary"),
     }
     flags = ("truncated", "rewritten", "fallback")
+    failures = ("truncated", "invalid_json", "ambiguous_intent", "bad_action", "transport")
     counts = {f"{key}_{value}": 0 for key, values in labels.items() for value in values}
     counts.update(dict.fromkeys((*flags, "seer_turns", "trace_unverified"), 0))
+    counts.update(dict.fromkeys((f"invalid_{name}" for name in (*failures, "unknown")), 0))
     for row in state.decision_records:
         if row.player_id not in seers or row.phase != "DAY_SPEECH" or row.request != "TALK":
             continue
@@ -117,8 +120,65 @@ def _seer_pipeline(state, seers):
         ):
             counts["trace_unverified"] += 1
             continue
+        if trace["initial"] == "invalid":
+            failure = row.metadata.get("seer_invalid_kind")
+            counts["invalid_" + (failure if failure in failures else "unknown")] += 1
         for key in labels:
             counts[f"{key}_{trace[key]}"] += 1
         for key in flags:
             counts[key] += trace[key]
+    return counts
+
+
+def _vote_pipeline(state, seers, wolves):
+    """同一玩家的首轮和加赛票先按事件配对，再排除无回执、修复、改投和模拟决策。"""
+    from backend.eval.post_game import build_scoring_inputs
+    from backend.eval.provenance import intervention_reason
+    from backend.eval.provenance import model_decision
+
+    modes = ("challenge", "weigh", "concentrate", "protect")
+    choices = ("accused", "claimant", "cleared", "other")
+    counts = {f"{mode}_{key}": 0 for mode in modes for key in ("ballots", "hits", *choices)}
+    counts.update(continued_ballots=0, continued_hits=0, excluded_ballots=0)
+    votes = [
+        r
+        for r in state.decision_records
+        if r.phase == "DAY_VOTE" and r.request == "VOTE" and r.player_id not in seers | wolves
+    ]
+    if not any("village_vote" in row.metadata for row in votes):
+        return counts
+    events = {e.id: e for e in state.events}
+    for row, scored in zip(votes, build_scoring_inputs(votes, state), strict=True):
+        meta = row.metadata
+        if "village_vote" not in meta:
+            continue
+        receipt = meta["village_vote"]
+        evidence = scored.get("evidence_event_ids") or []
+        ballot = events[evidence[0]].payload if len(evidence) == 1 else {}
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get("mode") not in modes
+            or receipt.get("choice") not in choices
+            or type(receipt.get("continued")) is not bool
+            or not ballot
+            or ballot.get("is_pk_vote")
+            or ballot.get("badge_election")
+            or ballot.get("agent_fallback")
+            or row.fallback_used
+            or not model_decision(row.provider, meta)
+            or intervention_reason(meta)
+            or meta.get("repair_used")
+            or meta.get("syntax_recovered")
+            or scored.get("learning_block_reason")
+        ):
+            counts["excluded_ballots"] += 1
+            continue
+        mode = receipt["mode"]
+        hit = ballot["target_id"] in wolves
+        counts[mode + "_ballots"] += 1
+        counts[mode + "_" + receipt["choice"]] += 1
+        counts[mode + "_hits"] += hit
+        if receipt["continued"]:
+            counts["continued_ballots"] += 1
+            counts["continued_hits"] += hit
     return counts

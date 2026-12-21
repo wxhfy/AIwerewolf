@@ -12,11 +12,16 @@ VOTE_INSTRUCTION = (
 
 def vote_instruction(wire: dict) -> str:
     pack = wire.get("pack_vote")
+    frame = wire["decision_context"]["current_task"]["decision_frame"]
     if not pack:
+        if (frame.get("village") or {}).get("unverified_reports"):
+            return (
+                "你投的是要放逐的人。核对 village 里的报验者、目标和反证。报票不证明身份，报验可信才考虑集中。"
+                + VOTE_INSTRUCTION
+            )
         return VOTE_INSTRUCTION
     # These are numeric aliases generated here, never names or text from another player.
     options = "、".join(pack["other_options"])
-    frame = wire["decision_context"]["current_task"]["decision_frame"]
     safe = (frame.get("vote_preview") or {}).get("safe_target_seats") or []
     plans = "、".join(f"vote:{seat}" for seat in safe if f"vote:{seat}" in pack["other_options"])
     comparison = f"如果其他人都不改票，能让好人独占最高票且保住队友的投法是{plans}。比较后自主选择。" if plans else ""

@@ -43,6 +43,10 @@ jobs:
           tests/test_deliberation.py tests/test_persona_intent.py tests/test_public_discussion.py tests/test_reply_grounding.py
           tests/test_track_c_evolution.py tests/test_evolution_cycle.py
           tests/test_track_c_duel.py tests/test_track_c_learned.py tests/test_learned_snapshot.py tests/test_track_b_model_pair.py
+          tests/test_village_coordination.py tests/test_village_followup.py tests/test_seer_disclosure.py
+          tests/test_ballot_futures.py tests/test_table_branches.py tests/test_balance_metrics.py
+          tests/test_advice_alignment.py tests/test_advice_shadow.py tests/test_advice_promotion.py
+          tests/test_patch_effect.py tests/test_compare_iterations.py
           -q -rs --timeout=600 --junitxml=acceptance.xml
       - uses: actions/upload-artifact@v6
         if: always()

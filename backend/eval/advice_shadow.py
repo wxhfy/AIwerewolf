@@ -7,6 +7,7 @@ from collections import Counter
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass
+from math import comb
 
 from backend.agent_harness import DecisionRequest
 from backend.agent_harness import PlannerContext
@@ -89,7 +90,8 @@ def _without_advice(messages, values, version):
         return None
     context["external_knowledge"] = []
     content = prefix + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    if any(tip in content or tip in messages[0]["content"] for tip in values):
+    texts = [text for section in values.values() for text in section] if isinstance(values, dict) else values
+    if any(tip in content or tip in messages[0]["content"] for tip in texts):
         return None
     return [dict(messages[0]), dict(messages[1], content=content)]
 
@@ -148,20 +150,43 @@ class _Opportunity:
     scored: dict
 
 
-def _eligible(row, scored, events, recorders, model, tips):
+_RELEASE = {
+    "一旦查到狼人，应在下一轮白天发言中尽快把查杀转化为公共归票压力。",
+    "Once you have a wolf result, convert it into public vote pressure in the next day speech.",
+}
+
+
+def _eligible(row, scored, events, recorders, model, tips, patch=None):
     recorder = recorders.get(row.player_id)
     role = scored["player_role"]
-    values = tips.get(role, {}).get(row.phase, [])
+    values = patch if patch is not None else tips.get(role, {}).get(row.phase, [])
     if not recorder or not values:
         return None, ""
     check = alignment_check(scored)
     is_vote = row.phase == "DAY_VOTE" and scored["action_type"] == "vote"
     if not check and not is_vote:
         return None, "unsupported"
-    if advice_for(row.phase, role, scored["action_type"], dialogue_mode="reply") not in values:
-        return None, "unsupported"
-    if (row.metadata.get("context_budget") or {}).get("cross_episode_tips_in_prompt") != len(values):
-        return None, "trimmed"
+    advice = advice_for(row.phase, role, scored["action_type"], dialogue_mode="reply")
+    if patch is not None:
+        # 版本补丁按整包送达。只对能精确识别意图的规则判定方向，不从任意文字推断。
+        rules = {text for section in patch.values() for text in section}
+        if role == "Seer" and row.phase == "DAY_SPEECH" and check == "direct_reply" and rules & _RELEASE:
+            check = "report_wolf"
+        elif (
+            check == "checked_vote"
+            and "When you have a confirmed wolf result, vote to eliminate that wolf. Do not split votes onto unconfirmed targets."
+            in rules
+        ):
+            pass
+        elif not advice or advice not in rules:
+            return None, "unsupported"
+        if row.metadata.get("strategy_patch_in_prompt") is not True:
+            return None, "trimmed"
+    else:
+        if advice not in values:
+            return None, "unsupported"
+        if (row.metadata.get("context_budget") or {}).get("cross_episode_tips_in_prompt") != len(values):
+            return None, "trimmed"
     if reason := excluded_decision(row, scored, model):
         return None, reason
     frame = recorder.frames.get(row.metadata.get("harness_request_id"))
@@ -188,7 +213,7 @@ def _eligible(row, scored, events, recorders, model, tips):
         )
     ):
         return None, "unverified"
-    if check != "direct_reply":
+    if check not in {"direct_reply", "report_wolf"}:
         legal = {p["id"] for p in scored["observation"].get("legal_targets", ()) if p.get("alive") is True}
         if (
             scored["target_id"] not in legal
@@ -204,7 +229,7 @@ def _eligible(row, scored, events, recorders, model, tips):
         check = "vote_change"
     elif outcome not in {"aligned", "contrary"}:
         return None, outcome
-    original = outcome if check == "direct_reply" else scored["target_id"]
+    original = outcome if check in {"direct_reply", "report_wolf"} else scored["target_id"]
     return _Opportunity(check, role, original, aligned, recorder, frame, masked, row, scored), ""
 
 
@@ -255,7 +280,7 @@ def _probe(item, events, offset, issues, on_vote):
         if not action:
             issues[arm][planner.issue] += 1
             continue
-        if item.check == "direct_reply":
+        if item.check in {"direct_reply", "report_wolf"}:
             # Different words alone are not a changed action. Re-score the same open question.
             scored = dict(item.scored, raw_text=action.response["speech"])
             answer, _ = alignment_basis(item.check, item.row, scored, events)
@@ -320,14 +345,17 @@ def _report(by_check, by_role, excluded, issues):
     }
 
 
-def shadow_game(state, recorders, model, tips, limit, seed, *, on_vote):
+def shadow_game(state, recorders, model, tips, limit, seed, *, on_vote, patch=None):
     events = {event.id: event for event in state.events}
     rows = state.decision_records
     eligible = []
     excluded, issues = Counter(), defaultdict(Counter)
     by_check, by_role = defaultdict(Counter), defaultdict(Counter)
     for row, scored in zip(rows, build_scoring_inputs(rows, state), strict=True):
-        item, reason = _eligible(row, scored, events, recorders, model, tips)
+        expected_model = (
+            recorders[row.player_id].client.model if patch is not None and row.player_id in recorders else model
+        )
+        item, reason = _eligible(row, scored, events, recorders, expected_model, tips, patch)
         if reason:
             excluded[reason] += 1
         if item:
@@ -352,3 +380,34 @@ def summarize_shadows(reports):
             for key, counts in report[source].items():
                 dest[key].update({field: counts[field] for field in _FIELDS})
     return _report(by_check, by_role, excluded, issues)
+
+
+def evidence_count(row, key):
+    value = row.get(key)
+    if type(value) is not int or value < 0:
+        raise ValueError(f"Invalid evidence count: {key}")
+    return value
+
+
+def checked_shadow_counts(row):
+    n = Counter({k: evidence_count(row, k) for k in _FIELDS})
+    if not (
+        n["opportunities"] >= n["selected"] >= n["complete"] >= n["stable"] >= n["stable_changed"]
+        and 3 * n["complete"] <= n["calls"] <= 3 * n["selected"]
+        and n["towards"] + n["away"] <= min(n["stable_changed"], n["directional"])
+        and n["directional"] <= n["stable"]
+        and n["stable_changed"] <= n["changed"] <= n["stable_changed"] + n["complete"] - n["stable"]
+        and max(n["control_changed"], n["replay_changed"])
+        <= n["complete"] - n["stable"]
+        <= n["control_changed"] + n["replay_changed"]
+    ):
+        raise ValueError("Inconsistent controlled replay counts")
+    return n
+
+
+def paired_sign_test(deltas):
+    good = sum(value > 0 for value in deltas)
+    bad = sum(value < 0 for value in deltas)
+    n = good + bad
+    p = min(1.0, 2 * sum(comb(n, k) for k in range(min(good, bad) + 1)) / 2**n)
+    return {"positive_seeds": good, "negative_seeds": bad, "ties": len(deltas) - n, "paired_sign_p": p}

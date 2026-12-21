@@ -59,3 +59,47 @@ export function voteTrial(round: Round, previous: Round | undefined, players: Pl
   if (!choices.length) return;
   return { choices, alternatives, original: calculate(), calculate };
 }
+
+// 完整终局才能生成题目。先遍历全部合法改法，再抽取至多一个正例和两个反例。
+// 如果没有一票能奏效，换成票差题，验算阵营能做到的最好结果。
+export function votePuzzle(trial: NonNullable<ReturnType<typeof voteTrial>>, players: Player[]) {
+  if (players.some(p => !p.role)) return;
+  const wolves = new Set(players.filter(p => p.role === "Werewolf" || p.role === "WhiteWolfKing").map(p => p.seat));
+  const top = leaders(trial.original.tally)[0];
+  const save = trial.original.resolution === "exile" && wolves.has(top) ? top : null;
+  const moves = trial.choices.filter(v => wolves.has(v.actor!) === (save !== null)).flatMap(v =>
+    trial.alternatives(v).map(target => {
+      const voter = v.actor!;
+      const { tally, resolution, result } = trial.calculate(voter, target);
+      const out = resolution === "exile" ? leaders(tally)[0] : null;
+      const works = save ? out !== save : out !== null && wolves.has(out);
+      return { voter, from: v.target!, target, weight: v.weight!, works, result, tally };
+    })
+  );
+  if (!moves.length) return;
+
+  // 明票决定展示顺序，重开复盘时不换题，不消耗对局随机数。
+  const offset = trial.choices.reduce((n, v) => n + v.actor! * v.target! + v.seq, 0);
+  const index = offset % moves.length;
+  const ordered = [...moves.slice(index), ...moves.slice(0, index)];
+  const hits = ordered.filter(m => m.works);
+  if (hits.length) {
+    const options = ordered.filter(m => !m.works).slice(0, 2);
+    options.splice(offset % (options.length + 1), 0, hits[0]);
+    return { save, possible: hits.length, total: moves.length, options, closest: null };
+  }
+
+  const seat = save ?? ordered.filter(m => wolves.has(m.target)).sort((a, b) =>
+    (trial.original.tally.get(b.target) ?? 0) - (trial.original.tally.get(a.target) ?? 0)
+  )[0]?.target;
+  if (!seat) return;
+  const closest = ordered.map(move => {
+    const votes = move.tally.get(seat) ?? 0;
+    const other = Math.max(0, ...Array.from(move.tally, ([s, n]) => s === seat ? 0 : n));
+    return { move, votes, other, gap: Math.abs(other - votes) };
+  }).sort((a, b) => a.gap - b.gap)[0];
+  const step = trial.choices.some(v => v.weight === 1.5) ? 0.5 : 1;
+  const start = Math.max(save ? step : 0, closest.gap - (offset % 3) * step);
+  const answers = [start, start + step, start + 2 * step];
+  return { save, possible: 0, total: moves.length, options: [], closest: { ...closest, seat, answers } };
+}

@@ -281,3 +281,65 @@ def test_mixed_edits_follow_live_badge_and_reject_eliminated_voters():
     with pytest.raises(IllegalMove):
         play(ballot, night)
     assert (game, table) == original
+
+
+def test_compare_all_legal_replies_from_one_turn_matches_independent_continuations():
+    from backend.application.matches.quick import IllegalMove
+    from backend.application.matches.table_branches import compare_branches
+
+    game, table = finish(1866542167, count=10)
+    night = {"day": 3, "round": "night", "seat": 3, "option": "guard:3"}
+    point = {"day": 3, "round": "vote", "seat": 4}
+    plan = {"path": "control", "edits": [night]}
+    original = deepcopy((game, table, plan))
+
+    def replay(**changes):
+        return compare_branches(game, table, 38, 10, {**plan, **changes})
+
+    base = replay()
+    variants = replay(explore=point)
+    assert variants == replay(explore=point)
+    alternatives = variants["control"].pop("alternatives")
+    assert variants == base
+    assert base["control"]["winner"] == "village"
+    assert [a["option"] for a in alternatives] == ["vote:3", "vote:5", "vote:7", "vote:8"]
+    for candidate in alternatives:
+        assert set(candidate) == {"option", "events", "attacks", "winner"}
+        assert candidate["winner"] == "wolf"
+        assert candidate["events"][-1]["text"] == "wolves_reached_parity"
+        assert not any(e["private"] or e["kind"] in {"speech", "vote", "check", "whisper"} for e in candidate["events"])
+        full = replay(edits=[night, {**point, "option": candidate["option"]}])["control"]
+        assert candidate["attacks"] == full["attacks"]
+        assert candidate["winner"] == full["winner"]
+        assert candidate["events"] == [
+            e for e in full["events"] if e["kind"] in {"day", "night", "death", "news", "reveal", "badge", "end"}
+        ]
+    for bad in ({"round": "night"}, {"day": 2}, {"round": "pk"}, {"seat": 1}, {"day": 7}):
+        with pytest.raises(IllegalMove):
+            replay(explore={**point, **bad})
+    assert (game, table, plan) == original
+
+
+def test_compare_replies_uses_only_options_at_the_current_revote(monkeypatch):
+    monkeypatch.setattr(table_service.secrets, "randbits", lambda _: 1274836067)
+    monkeypatch.setattr(table_service, "CURRENT_BOT_VERSION", 6)
+    with TestClient(app) as client:
+        path = ROOT + "/" + client.post(ROOT, json={"mode": "watch"}).json()["id"]
+        url = path + "/branches"
+        point = {"day": 1, "round": "pk", "seat": 1}
+        plan = {"path": "changed", "edits": [], "explore": point}
+        body = {"vote_seq": 35, "target": 2, "plan": plan}
+        assert client.post(url, json=body).status_code == 409
+        for n in range(2):
+            assert client.post(path + "/moves", json={"revision": n, "option": "next"}).status_code == 200
+        original = read_table(client, path)
+        assert TestClient(app).post(url, json=body).status_code == 404
+        response = client.post(url, json=body)
+        assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+        result = response.json()
+        assert "alternatives" not in result["control"]
+        assert [row["option"] for row in result["changed"]["alternatives"]] == ["vote:2"]
+        for bad in ({"seat": 5}, {"seat": True}, {"round": "vote"}, {"options": ["vote:6"]}, {"day": 11}):
+            plan["explore"] = {**point, **bad}
+            assert client.post(url, json=body).status_code == 422
+        assert read_table(client, path) == original

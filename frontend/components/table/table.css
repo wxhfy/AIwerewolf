@@ -1415,6 +1415,22 @@
 .voteTrial output strong {
   color: var(--red);
 }
+.keyVote {
+  margin-top: 6px;
+  color: var(--ink);
+}
+.keyVote small { display: block; color: var(--detail); margin: 4px 0; }
+.keyVote strong { color: var(--red); }
+.keyVote button {
+  display: block;
+  min-height: 40px;
+  color: var(--accent);
+  font-weight: 600;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+.keyVote div button { width: 100%; }
+.keyVote button:hover, .keyVote button:focus-visible { color: var(--red); }
 .branchReview {
   margin-top: 8px;
   border-top: 1px solid var(--line);
@@ -1630,4 +1646,59 @@
   .nightOutcome strong {
     font-size: 16px;
   }
+}
+
+.compareStep {
+  min-height: 38px;
+  color: var(--accent);
+  font: 600 16px var(--serif);
+  text-decoration: underline;
+  text-underline-offset: 5px;
+}
+.replayVariants {
+  margin-block: 12px;
+  padding-block: 8px;
+  border-block: 1px solid var(--line);
+}
+.replayVariants > p {
+  font: 600 16px/1.6 var(--serif);
+  color: var(--ink);
+}
+.replayVariants small {
+  display: block;
+  font: 13px/1.55 "PingFang SC", sans-serif;
+  color: var(--detail);
+}
+.replayVariants button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  width: 100%;
+  margin-top: 6px;
+  padding-top: 6px;
+  min-height: 42px;
+  text-align: left;
+  border-top: 1px dashed var(--line);
+  color: var(--accent);
+}
+.replayVariants button small {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+.replayVariants button:hover {
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.replayVariants button[data-flip="true"] span {
+  color: var(--red);
+  font-weight: 600;
+}
+.nightControls:empty {
+  display: none;
+}
+.moonDialog .modalPane:has(.nightReplay) > .between {
+  position: sticky;
+  top: 0;
+  background: var(--paper);
+  z-index: 1;
 }
