@@ -777,7 +777,7 @@ def focus_discussion_context(context: dict[str, Any], profile: dict[str, Any]) -
 
 
 def focused_speech_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """无工具调用的补答、白天讨论和竞选只发送本轮所需的字段，预算和裁剪记录留在决策日志。"""
+    """无工具调用的补答、白天讨论、警长归票和竞选只发送本轮所需的字段，预算和裁剪记录留在决策日志。"""
     context = payload["decision_context"]
     identity = context["identity"]
     task = context["current_task"]
@@ -791,7 +791,7 @@ def focused_speech_payload(payload: dict[str, Any]) -> dict[str, Any]:
             **situation,
             "roster": [{k: p[k] for k in ("seat", "name", "alive") if k in p} for p in situation["roster"]],
         }
-    elif not payload.get("reply_to"):
+    elif not payload.get("reply_to") and situation["decision_kind"] == "werewolf.badge_speech":
         # 假设议题不需要把真实姓名套进剧情。保留座号和在场状态供核对。
         who = ("seat", "role")
         situation = {
@@ -801,7 +801,7 @@ def focused_speech_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return {
         **({"reply_to": payload["reply_to"]} if payload.get("reply_to") else {}),
         "agent_profile": {"persona": {k: persona[k] for k in voice if k in persona}},
-        "capabilities": {"loaded_skills": payload["capabilities"]["loaded_skills"]},
+        "capabilities": {"loaded_skills": payload.get("capabilities", {}).get("loaded_skills", [])},
         "action_options": payload["action_options"],
         "decision_context": {
             "identity": {k: identity[k] for k in who},

@@ -71,6 +71,8 @@ sequenceDiagram
 
 “昨天你投给谁？”仍要核对明票。发言规则会标记部分张冠李戴、虚构神态、无公开依据的他人查验，以及报放逐票又无条件认好同一席的矛盾，触发一次有限改写。改写后的回答单列，不能当作模型原答。这些规则只能识别明确的说法，无法判断所有暗示与动机。见[回应证据测试](../../tests/test_reply_grounding.py)。
 
+非工具模式的警长归票采用精简发言上下文，保留候选座号、公开讨论、本人可见事实和已下发的策略。若首答因长度限制截断且无法解析，唯一一次格式纠错从同一份证据重新回答，不再把残句发回去。两次都失败仍记兜底。工具模式保留原有调用协议。见[归票与双截断回归](../../tests/test_public_discussion.py)。
+
 ### 投前能算出什么
 
 [分席视图](../../backend/engine/visibility.py)在白天投票时提供 `day_vote_weights` 和 `is_pk_vote`，与正式结算共用[投票资格、票权和最高票规则](../../backend/engine/voting.py)。[请求适配器](../../backend/domains/werewolf/decision_adapter.py)把本席票权、警长座号和加赛标记放入 `observation.vote_rules`。这些规则与有无试算无关。

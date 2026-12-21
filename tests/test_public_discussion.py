@@ -1467,3 +1467,35 @@ def test_a_copied_campaign_cannot_escape_detection_when_the_previous_speaker_rep
     prior = "作为2号，我竞选警长。" + closing * 2
     req = request(talk(1, "id2", prior, day=2), kind="badge_speech")
     assert LLMActionPlanner._is_recent_speech_duplicate(req, "作为1号，我竞选警长。" + closing)
+
+
+@pytest.mark.parametrize("truncated_twice", [False, True])
+def test_sheriff_restarts_from_local_evidence_after_truncation(truncated_twice):
+    req = ActorMemoryService().prepare(
+        request(
+            talk(1, "id4", "3号的说法变过两次。", day=2),
+            talk(2, "id3", "4号没有解释为什么跟票。", day=2),
+            kind="sheriff_closing",
+        )
+    )
+    calls = []
+    line = "我投4号。他的跟票原因还没讲清楚。"
+
+    class Client:
+        def complete(self, messages, **kwargs):
+            calls.append(messages)
+            if len(calls) == 1 or truncated_twice:
+                return {"choices": [{"finish_reason": "length", "message": {"content": '{"speech":"残句' * 80}}]}
+            return {"choices": [{"message": {"content": json.dumps({"speech": line})}}]}
+
+    result = LLMActionPlanner(Client()).next_step(req, CTX).action_selection
+    assert len(calls) == 2
+    assert result.metadata["repair_used"] and result.metadata["fallback_used"] == truncated_twice
+    assert "残句" not in str(calls[1]) and "残句" not in result.response["speech"]
+    for messages in calls:
+        assert "警长归票" in messages[0]["content"]
+        assert "4号没有解释为什么跟票" in messages[1]["content"]
+        assert "2号、3号、4号" in messages[1]["content"]
+        assert "public_timeline" not in messages[1]["content"]
+    if not truncated_twice:
+        assert result.response["speech"] == line
