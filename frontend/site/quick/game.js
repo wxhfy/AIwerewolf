@@ -113,14 +113,17 @@ class Table {
             events: this.visible(player.seat), rng: this.rng, version: this.version, revealed: this.state.revealed,
         });
         if (!this.boundary || !this.edits || options.length < 2 ||
-            !["GUARD", "WOLF_TEAM_VOTE", "DIVINE", "WITCH"].includes(kind)) return base;
-        const { day } = this.state;
+            !["GUARD", "WOLF_TEAM_VOTE", "DIVINE", "WITCH", "VOTE"].includes(kind)) return base;
+        const { day, tied, sheriff } = this.state;
         const { seat } = player;
-        this.nightChoices.push({ day, seat, base: base.option.id, options: options.map(o => o.id) });
+        const entry = { day, seat, base: base.option.id, options: options.map(o => o.id) };
+        const round = kind === "VOTE" ? (tied.length ? "pk" : "vote") : "night";
+        if (kind === "VOTE") this.ballotChoices.push({ ...entry, round, weight: seat === sheriff ? 1.5 : 1 });
+        else this.nightChoices.push(entry);
         const edit = this.edits[this.applied];
-        if (edit?.day !== day || edit.seat !== seat) return base;
+        if (edit?.day !== day || (edit.round ?? "night") !== round || edit.seat !== seat) return base;
         const option = options.find(o => o.id === edit.option);
-        if (!option || option === base.option) throw new Error("Invalid night move");
+        if (!option || option.id === base.option.id) throw new Error("Invalid replay move");
         this.applied++;
         return { option, speech: "" };
     }
@@ -194,8 +197,11 @@ class Table {
             const target = answer.option.target;
             if (target && player.seat === pack[0] && !pack.includes(this.human)) {
                 discuss("plot", pack[0], target);
-                const rival = rivals.findLast(p => p !== target);
-                if (this.state.day === 1 && rival && profile(pack[1]).counter >= 1) discuss("bluff", pack[1], rival);
+                const others = rivals.filter(p => p !== target);
+                if (this.version >= 7 && this.state.day === 1 && [8, 9].includes(this.players.length) && profile(pack[0]).resolve >= 2)
+                    discuss("gold", pack[0], pack[1]);
+                else if (this.state.day === 1 && others.length && profile(pack[1]).counter >= 1)
+                    discuss("bluff", pack[1], this.version >= 7 ? this.rng.choice(others) : others.at(-1));
                 else if (this.state.day > 1) discuss("cover", pack[0], pack[0]);
             }
             return answer;
@@ -204,13 +210,15 @@ class Table {
         let proposals = targets.map(t => action("plot", t));
         const allies = pack.slice(1);
         let tactics = allies.flatMap(p => rivals.map(t => action("bluff", p + ":" + t)));
+        if (this.version >= 7)
+            tactics.push(...allies.flatMap(p => pack.filter(t => t !== p).map(t => action("gold", p + ":" + t))));
         tactics.push(...pack.filter(p => allies.some(ally => ally !== p)).map(p => action("cover", p)));
         for (;;) {
             const move = this.select(kind, [...options, ...proposals, ...tactics]);
             const order = move.option.type;
-            if (!["plot", "bluff", "cover"].includes(order)) return move;
+            if (!["plot", "bluff", "cover", "gold"].includes(order)) return move;
             const args = move.option.id.split(":").slice(1).map(Number);
-            discuss(order, order === "bluff" ? args[0] : player.seat, args.at(-1));
+            discuss(order, ["bluff", "gold"].includes(order) ? args[0] : player.seat, args.at(-1));
             if (order === "plot") proposals = [];
             else tactics = [];
         }
@@ -243,6 +251,7 @@ class Table {
         });
         const [attacked] = leaders(attacks);
         state.attacked = attacked;
+        if (this.boundary && this.edits) this.attacks[state.day] = attacked;
         this.emit("skill", null, attacked, "狼队决定夜袭", pack);
         const seer = this.alive.find(p => p.role === "Seer");
         if (seer) {
@@ -468,27 +477,31 @@ export function playTurn(game) {
     return table.snapshot();
 }
 
-export function compareBranches(game, table, seq, target, nightPlan) {
+export function compareBranches(game, table, seq, target, plan) {
     const vote = table.events[seq - 1];
     if (!table.winner || vote?.kind !== "vote" || vote.phase !== "DAY_VOTE" ||
         !["放逐", "加赛"].includes(vote.text) || vote.target === target) throw new Error("Invalid edit");
 
-    if (nightPlan) {
-        let last = vote.day;
-        if (!["control", "changed"].includes(nightPlan.path)) throw new Error("Invalid path");
-        for (const edit of nightPlan.edits) {
-            if (edit.day <= last) throw new Error("Expected one change per later night");
-            last = edit.day;
+    if (plan) {
+        let last = 3 * vote.day + (vote.text === "加赛" ? 2 : 1);
+        if (!["control", "changed"].includes(plan.path)) throw new Error("Invalid path");
+        for (const edit of plan.edits) {
+            const stage = ["night", "vote", "pk"].indexOf(edit.round ?? "night");
+            const next = 3 * edit.day + stage;
+            if (stage < 0 || next <= last) throw new Error("Expected one change per later round");
+            last = next;
         }
     }
     function simulate(choice, path) {
         const branch = new Table(game);
         const viewer = branch.human;
         branch.fork = { vote, target: choice };
-        if (nightPlan?.path === path) {
-            branch.edits = nightPlan.edits;
+        if (plan?.path === path) {
+            branch.edits = plan.edits;
             branch.applied = 0;
             branch.nightChoices = [];
+            branch.ballotChoices = [];
+            branch.attacks = {};
         }
         branch.run();
         const events = branch.visible(viewer);
@@ -496,9 +509,11 @@ export function compareBranches(game, table, seq, target, nightPlan) {
         expected[seq - 1] = { ...vote, target: choice };
         if (!branch.boundary || !branch.winner ||
             JSON.stringify(events.slice(0, branch.boundary)) !== JSON.stringify(expected)) throw new Error("Replay mismatch");
-        if (branch.edits && branch.applied !== branch.edits.length) throw new Error("Night not reached");
+        if (branch.edits && branch.applied !== branch.edits.length) throw new Error("Move not reached");
         return {
-            ...(branch.edits ? { night_choices: branch.nightChoices } : {}),
+            ...(branch.edits ? {
+                night_choices: branch.nightChoices, ballot_choices: branch.ballotChoices, attacks: branch.attacks,
+            } : {}),
             winner: branch.winner,
             events: events.slice(branch.boundary).filter(e => !e.private).map((e, i) => ({ ...e, seq: i + 1 })),
         };

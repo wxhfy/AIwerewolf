@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter
 from fastapi import Request
 from fastapi import Response
+from pydantic import AliasChoices
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
@@ -32,24 +33,25 @@ class Move(BaseModel):
     speech: str = Field(default="", max_length=140)
 
 
-class NightEdit(BaseModel):
+class ReplayEdit(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    day: int = Field(ge=2, le=10)
+    day: int = Field(ge=1, le=10)
+    round: Literal["night", "vote", "pk"] = "night"
     seat: int = Field(ge=1, le=12)
     option: str = Field(min_length=1, max_length=32)
 
 
-class NightPlan(BaseModel):
+class ReplayPlan(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     path: Literal["control", "changed"]
-    edits: list[NightEdit] = Field(max_length=9)
+    edits: list[ReplayEdit] = Field(max_length=26)
 
 
 class BranchEdit(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     vote_seq: int = Field(gt=0)
     target: int = Field(ge=1, le=12)
-    night_plan: NightPlan | None = None
+    plan: ReplayPlan | None = Field(default=None, validation_alias=AliasChoices("plan", "night_plan"))
 
 
 def _owner(request: Request, actor: CurrentActor, response: Response | None = None) -> str:

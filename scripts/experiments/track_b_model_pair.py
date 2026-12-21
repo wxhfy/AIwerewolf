@@ -293,7 +293,6 @@ def summarize_village_votes(reports):
 def _game(args, seed, camp):
     from backend.agent_memory import ActorMemoryService
     from backend.application.agents.harness_runtime import build_harness_runtime
-    from backend.engine.game import WerewolfGame
     from backend.engine.models import EventType
     from backend.engine.rules import build_players
     from backend.engine.rules import get_role_configuration
@@ -302,11 +301,12 @@ def _game(args, seed, camp):
     from backend.eval.review import MetricsCalculator
     from backend.eval.review import _exile_ballot
     from backend.eval.speech_signals import speech_signals
+    from scripts.experiments.ballot_futures import BallotStudy
 
     players = build_players(get_role_configuration(args.players), seed=seed)
     for player in players:
         player.id = str(player.seat)
-    game = WerewolfGame(seed=seed, players=players, game_id=f"benchmark-{seed}-{camp}")
+    game = BallotStudy(seed=seed, players=players, game_id=f"benchmark-{seed}-{camp}")
     game.pace_phases = False
     game.day_reply_enabled = True
     # Model aliases must not enter the common lineup hash.
@@ -381,6 +381,7 @@ def _game(args, seed, camp):
         "winner": metrics.winner,
         "issues": [key for key, failed in checks.items() if failed],
         "seats": seats,
+        "ballot_futures": game.futures(),
         **({"village_votes": village_votes(state)} if camp == "village" else {}),
         "cloud_calls": calls,
         "vote_preview": vote_preview_counts(own),
@@ -430,7 +431,11 @@ def play(args):
 
     # Include the bot's assets in both modes. Exclude port, output path, and model identity.
     fingerprint = duel._digest(
-        [duel._fingerprint(SimpleNamespace(local_port=None)), hashlib.sha256(Path(__file__).read_bytes()).hexdigest()]
+        [
+            duel._fingerprint(SimpleNamespace(local_port=None)),
+            hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            hashlib.sha256(Path(__file__).with_name("ballot_futures.py").read_bytes()).hexdigest(),
+        ]
     )
     config = model_config(args)
     conditions = {

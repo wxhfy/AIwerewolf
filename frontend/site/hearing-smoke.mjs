@@ -12,7 +12,7 @@ async function play(cite, width) {
     await page.addInitScript(() => {
         const getRandomValues = crypto.getRandomValues.bind(crypto);
         crypto.getRandomValues = values =>
-            values instanceof Uint32Array && values.length === 1 ? values.fill(1) : getRandomValues(values);
+            values instanceof Uint32Array && values.length === 1 ? values.fill(42) : getRandomValues(values);
     });
     const click = name => page.getByRole("button", { name, exact: true }).click();
     const draft = page.locator("#talk:enabled");
@@ -21,7 +21,7 @@ async function play(cite, width) {
         await page.locator(".actionBtns .goldBtn:enabled").click();
     };
     const panel = page.locator(".hearing");
-    const quote = panel.getByRole("button", { name: /引用 8 号.*指向 4 号/ });
+    const quote = panel.getByRole("button", { name: /引用 9 号.*指向 2 号/ });
     const log = page.locator(".logBody");
     const skips = page.locator(".skip:enabled");
 
@@ -47,7 +47,7 @@ async function play(cite, width) {
     await click("结束发言");
     await reach(".hearing");
     assert.match(await panel.innerText(), /3 号 岚音 点你的名/);
-    assert.match(await quote.innerText(), /我来归票4号/);
+    assert.match(await quote.innerText(), /我来归票2号/);
     assert.doesNotMatch(await log.innerText(), /第 1 天 · 放逐/);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
@@ -64,14 +64,14 @@ async function play(cite, width) {
     await reach(".seat.legal:enabled");
     assert.doesNotMatch(await log.innerText(), /第 1 天 · 放逐/);
     assert.equal(await log.locator(".quotedLine").count(), cite ? 1 : 0);
-    if (cite) assert.match(await log.locator(".quotedLine").innerText(), /8 号.*我来归票4号/);
+    if (cite) assert.match(await log.locator(".quotedLine").innerText(), /9 号.*我来归票2号/);
     await vote(4);
     await reach(".skip:enabled");
     for (let i = 0; i < 5 && !(await log.innerText()).includes("3 号 岚音 投给"); i++) await skips.click();
     const text = (await log.innerText()).split("第 1 天 · 放逐").at(-1);
-    assert.match(text, new RegExp(cite ? "3 号 岚音 投给 4 号" : "3 号 岚音 投给 1 号"));
+    assert.match(text, new RegExp(cite ? "3 号 岚音 投给 2 号" : "3 号 岚音 投给 1 号"));
     assert.deepEqual(errors, []);
-    console.log("PASS 票前对质", cite ? "断网刷新后引用，改投 4 号" : "跳过，仍投 1 号", width);
+    console.log("PASS 票前对质", cite ? "断网刷新后引用，改投 2 号" : "跳过，仍投 1 号", width);
     await page.close();
 }
 try {

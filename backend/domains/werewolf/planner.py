@@ -58,6 +58,10 @@ from backend.domains.werewolf.night_council import focused_night_payload
 from backend.domains.werewolf.persona_intent import discussion_move
 from backend.domains.werewolf.seat_choices import focused_vote_payload
 from backend.domains.werewolf.seat_choices import vote_instruction
+from backend.domains.werewolf.seer import SEER_TURN
+from backend.domains.werewolf.seer import disclosure_offer
+from backend.domains.werewolf.seer import intent_selection
+from backend.domains.werewolf.seer import speech_stage
 from backend.domains.werewolf.strategy import strategy_score_for_option
 
 _PUBLIC_SPEECH = (
@@ -242,6 +246,20 @@ class LLMActionPlanner:
             speech_instruction = (
                 _CAMPAIGN if request.decision_point.kind == "werewolf.badge_speech" else _DAY_DISCUSSION
             )
+        offered = None
+        if not supports_tool_calling(self.client) and not getattr(self.client, "supports_speech_json_schema", False):
+            offered = disclosure_offer(request, wire)
+            if offered:
+                speech_instruction = SEER_TURN
+                wire = {**wire, "speaking_turn": "自主选择 intent 报验或保留，也可以用 speech 自由发言。"}
+        trace = None
+        if request.decision_point.kind == "werewolf.talk" and request.domain_metadata.get("role") == "Seer":
+            hint = wire["decision_context"]["current_task"]["decision_frame"].get("village", {})
+            trace = {
+                "delivery": "offered" if offered else "own_check_only" if hint.get("own_check") else "unavailable",
+                "initial": "invalid",
+                "truncated": False,
+            }
         try:
             response = self._chat(
                 [
@@ -287,12 +305,14 @@ class LLMActionPlanner:
                 **self._tool_arguments(request, context),
             )
         except Exception as exc:
-            return self._fallback_step(request, f"model call failed: {type(exc).__name__}: {exc}")
+            return self._fallback_step(request, f"model call failed: {type(exc).__name__}: {exc}", trace)
 
+        if trace:
+            trace["truncated"] = response_truncated(response)
         try:
             control_step = self._control_step_from_response(response, context)
         except Exception as exc:
-            return self._fallback_step(request, f"invalid harness control call: {type(exc).__name__}: {exc}")
+            return self._fallback_step(request, f"invalid harness control call: {type(exc).__name__}: {exc}", trace)
         if control_step is not None:
             return control_step
         content = self._raw_selection_text(response)
@@ -302,8 +322,17 @@ class LLMActionPlanner:
         fallback_error = ""
         failure_kind: str | None = None
         try:
-            selection = self._normalize_selection(request, self._selection_from_response(response, request, aliases))
+            selected = (
+                intent_selection(request, offered, content)
+                if offered and not response_truncated(response) and not tool_calls(response)
+                else None
+            )
+            selection = self._normalize_selection(
+                request, selected or self._selection_from_response(response, request, aliases)
+            )
             resolve_action(request, selection)
+            if trace:
+                trace["initial"] = selection.metadata.get("seer_intent") or speech_stage(selection.response["speech"])
         except (RuntimeError, ValueError, json.JSONDecodeError, ActionValidationError) as exc:
             repair_error = str(exc)
             repair_used = True
@@ -325,9 +354,15 @@ class LLMActionPlanner:
                         '{"option_id": string, "response": object, "reasoning": string}. '
                         "The option_id must be one of the supplied legal option IDs."
                     )
-                    repair_input = json.dumps(
-                        self._repair_context(request, repair_error, content, aliases), ensure_ascii=False
-                    )
+                    # A rejected disclosure shortcut is not public speech. Do not
+                    # prime the formatting retry with a private, unfinished choice.
+                    if offered and "intent" in content.lower():
+                        instruction += " 只给一句普通公开发言，不要透露身份或夜间信息。"
+                        repair_input = json.dumps(self._repair_context(request, "Invalid speech", "", aliases))
+                    else:
+                        repair_input = json.dumps(
+                            self._repair_context(request, repair_error, content, aliases), ensure_ascii=False
+                        )
                 repaired = self._chat(
                     [
                         {"role": "system", "content": instruction},
@@ -447,6 +482,12 @@ class LLMActionPlanner:
                 reasoning=selection.reasoning,
                 metadata=selection.metadata,
             )
+        if trace:
+            trace.update(
+                final=speech_stage(selection.response["speech"]),
+                rewritten=speech_rewritten or speech_repetition_repaired,
+                fallback=fallback_used,
+            )
         usage = response.get("usage") if isinstance(response, dict) else {}
         return HarnessStep.select_action(
             ActionSelection(
@@ -455,6 +496,7 @@ class LLMActionPlanner:
                 reasoning=selection.reasoning,
                 metadata={
                     "raw_text": content,
+                    **({"seer_speech": trace} if trace else {}),
                     "usage": usage if isinstance(usage, dict) else {},
                     "latency_ms": response.get("_latency_ms") if isinstance(response, dict) else None,
                     "model": str(getattr(self.client, "model", "")),
@@ -1317,8 +1359,10 @@ class LLMActionPlanner:
             return f"目前我更怀疑{player_name}。请重点核对他的前后发言、站边和实际投票是否一致。"
         return "目前公开信息还不足，我会继续核对身份声明、站边变化和实际票型，不会无依据下定论。"
 
-    def _fallback_step(self, request: DecisionRequest, error: str) -> HarnessStep:
+    def _fallback_step(self, request: DecisionRequest, error: str, trace: dict | None = None) -> HarnessStep:
         selection = self._fallback_selection(request, error, "model unavailable")
+        if trace:
+            trace.update(final=speech_stage(selection.response["speech"]), rewritten=False, fallback=True)
         return HarnessStep.select_action(
             ActionSelection(
                 option_id=selection.option_id,
@@ -1326,6 +1370,7 @@ class LLMActionPlanner:
                 reasoning=selection.reasoning,
                 metadata={
                     "raw_text": "",
+                    **({"seer_speech": trace} if trace else {}),
                     "usage": {},
                     "latency_ms": None,
                     "model": str(getattr(self.client, "model", "")),

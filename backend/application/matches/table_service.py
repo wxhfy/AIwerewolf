@@ -53,13 +53,13 @@ def project(table_id: str, owner: str) -> dict:
     return _read(table_id, owner).projection
 
 
-def branches(table_id: str, owner: str, vote_seq: int, target: int, night_plan: dict | None = None) -> dict:
+def branches(table_id: str, owner: str, vote_seq: int, target: int, plan: dict | None = None) -> dict:
     table = _read(table_id, owner)
     if not table.projection["winner"]:
         raise ServiceError(409, "table_active", "请等牌局结束后再推演")
     game = {"bot_version": 1, **table.setup, "moves": table.moves}
     try:
-        return compare_branches(game, table.projection, vote_seq, target, night_plan)
+        return compare_branches(game, table.projection, vote_seq, target, plan)
     except IllegalMove as exc:
         raise ServiceError(422, "invalid_move", str(exc)) from exc
     except ReplayMismatch as exc:

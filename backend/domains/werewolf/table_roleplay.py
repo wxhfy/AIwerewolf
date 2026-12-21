@@ -25,6 +25,20 @@ def profile(seat):
     return PROFILES[int(seat) - 1]
 
 
+def clearance(actor, seat, suspect, used):
+    """Real and claimed checks share the same voice and collision handling."""
+    openings = [
+        f"我是预言家，昨晚验了{seat}号，是好人。",
+        f"我跳预言家。验了{seat}号，是好人。先把这张金水记下来。",
+        f"我是预言家。我验了{seat}号，是好人。要推他的人，说说依据。",
+    ]
+    start = profile(actor)["resolve"] % len(openings)
+    lines = openings[start:] + openings[:start]
+    suffix = f"今天我更怀疑{suspect}号。" if suspect else "先听听其他人的意见。"
+    choices = [line + suffix for line in lines]
+    return next((line for line in choices if re.sub(r"\d+", "#", line) not in used), choices[0])
+
+
 def council(order, actor, target, pack, claims):
     """Return private lines. Each reply is also that wolf's own intention."""
     if order == "plot":
@@ -42,6 +56,9 @@ def council(order, actor, target, pack, claims):
                 yield "intent", ally, target, f"那就定{target}号。白天咱俩别一上来就互相认好。"
             else:
                 yield "intent", ally, target, f"我也选{target}号。明天我会盯着谁先提用药。"
+    elif order == "gold":
+        yield "assign", next(p for p in pack if p != actor), target, f"明天请{actor}号跳预言家，给{target}号发金水。"
+        yield order, actor, target, f"我来报。{target}号别急着认我，咱俩绑得太紧，翻一张就全露了。"
     elif order == "bluff":
         yield "assign", pack[0], target, f"请{actor}号明天跳预言家，给{target}号发查杀。"
         yield order, actor, target, f"我来跳。要是{target}号没活到白天，我就不报了。"
@@ -71,7 +88,7 @@ class Temperament:
             if e["day"] != day:
                 continue
             if e["type"] == "PRIVATE_INFO":
-                if kind in {"bluff", "cover"}:
+                if kind in {"bluff", "cover", "gold"}:
                     self.plan = (kind, actor, data["target_id"])
                 if kind == "intent" and actor == self.me:
                     self.intent = data["target_id"]

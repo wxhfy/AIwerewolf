@@ -51,3 +51,31 @@ def test_public_report_is_linked_to_prior_private_result_and_day_ballots_only():
     game.state.day += 1
     game._log(EventType.VOTE_CAST, "public", {"voter_id": p[1].id, "target_id": p[5].id})
     assert village_exchange(game.state) == result
+
+
+def test_seer_pipeline_exports_only_fixed_counters():
+    from types import SimpleNamespace
+
+    from backend.eval.village_exchange import village_exchange
+    from tests.test_vote_preview import table
+
+    game, p = table(9)
+    trace = {
+        "delivery": "offered",
+        "initial": "report_intent",
+        "final": "direct_report",
+        "fallback": False,
+        "rewritten": True,
+        "truncated": False,
+        "raw": "PRIVATE",
+    }
+    game.state.decision_records = [
+        SimpleNamespace(player_id=p[seat].id, metadata={"seer_speech": item}, phase="DAY_SPEECH", request="TALK")
+        for seat, item in [(4, trace), (5, trace), (4, dict(trace, initial="PRIVATE")), (4, None)]
+    ]
+    counts = village_exchange(game.state)
+    assert counts["seer_turns"] == 3
+    assert counts["delivery_offered"] == counts["initial_report_intent"] == counts["final_direct_report"] == 1
+    assert counts["trace_unverified"] == 2
+    assert counts["rewritten"] == 1 and counts["fallback"] == 0
+    assert "PRIVATE" not in str(counts)

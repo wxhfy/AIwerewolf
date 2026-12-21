@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { compareBranches, type Branch, type BranchPair, type NightEdit } from "@/components/table/transport";
+import { compareBranches, type Branch, type BranchPair, type ReplayChoice, type ReplayEdit } from "@/components/table/transport";
+import { choicesAfter, impact } from "./branchImpact";
 import { TableError } from "./errors";
 import { roles, type Player, type Turn } from "./model";
 import { Modal } from "./Shell";
@@ -107,25 +108,31 @@ export function BranchReview({ source, vote, target, players }: {
       <p>{describe(events.at(-1)!, players)}</p>
       {firstChange(pair, players)}
       <small>投票后，所有座位由本地策略接手。保留原票也可能走出不同结局。</small>
-      {events.some((e) => e.kind === "night") && (
-        <NightReplay key={path} id={source.id} vote={vote} target={target} players={players} path={path} />
+      {events.some((e) => e.kind === "night" || e.kind === "vote") && (
+        <StepReplay key={path} id={source.id} vote={vote} target={target} players={players} path={path} />
       )}
       <BranchLog key={"log-" + path} players={players} events={events} label={path === "control" ? "原投" : "改投"} />
     </section>
   );
 }
 
-const nightVerbs: Record<string, string> = {
-  attack: "提议夜袭", divine: "查验", guard: "守护", "witch:poison": "毒杀", "witch:save": "救下",
+const actionVerbs: Record<string, string> = {
+  vote: "投给", attack: "提议夜袭", divine: "查验", guard: "守护", "witch:poison": "毒杀", "witch:save": "救下",
 };
 
 function actionName(option: string) {
   if (option === "witch:hold") return "保留药剂";
   const split = option.lastIndexOf(":");
-  return nightVerbs[option.slice(0, split)] + " " + option.slice(split + 1) + " 号";
+  return actionVerbs[option.slice(0, split)] + " " + option.slice(split + 1) + " 号";
 }
 
-function NightReplay({ id, vote, target, path, players }: {
+function roundName(move: ReplayEdit | ReplayChoice) {
+  return "第 " + move.day + { night: " 夜", vote: " 天放逐", pk: " 天加赛" }[move.round];
+}
+
+type ReplayState = { edits: ReplayEdit[]; branch: Branch; choices: ReplayChoice[] };
+
+function StepReplay({ id, vote, target, path, players }: {
   id: string;
   vote: Turn;
   target: number;
@@ -133,7 +140,7 @@ function NightReplay({ id, vote, target, path, players }: {
   players: Player[];
 }) {
   // 每步都是从原局开始的只读重放。撤回仅移除本地结果，不回写行动。
-  const [history, setHistory] = useState<{ edits: NightEdit[]; branch: Branch }[]>([]);
+  const [history, setHistory] = useState<ReplayState[]>([]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [index, select] = useState(0);
@@ -142,6 +149,11 @@ function NightReplay({ id, vote, target, path, players }: {
   const generation = useRef(0);
   const latest = history.at(-1);
   const initial = history[0]?.branch;
+  const changesList = useRef<HTMLOListElement>(null);
+
+  useEffect(() => {
+    changesList.current?.lastElementChild?.scrollIntoView({ block: "nearest" });
+  }, [history]);
 
   function reset() {
     select(0);
@@ -149,15 +161,15 @@ function NightReplay({ id, vote, target, path, players }: {
     setError("");
   }
 
-  async function simulate(edits: NightEdit[]) {
+  async function simulate(edits: ReplayEdit[]) {
     const ticket = ++generation.current;
     setPending(true);
     setError("");
     try {
       const branch = (await compareBranches(id, vote.seq, target, { path, edits }))[path];
       if (ticket !== generation.current) return;
-      if (!branch.night_choices) throw new Error("missing choices");
-      setHistory([...history, { edits, branch }]);
+      const choices = choicesAfter(branch, edits.at(-1));
+      setHistory([...history, { edits, branch, choices }]);
       reset();
     } catch (e) {
       if (ticket === generation.current) setError(e instanceof TableError ? e.message : "暂时无法接手，请稍后重试。");
@@ -178,58 +190,68 @@ function NightReplay({ id, vote, target, path, players }: {
   if (!latest) return (
     <>
       <button ref={opener} type="button" className="runBranch nightOpen" onClick={() => simulate([])} disabled={pending}>
-        {pending ? "正在复盘…" : "接手夜晚"}
+        {pending ? "正在复盘…" : "接手推演"}
       </button>
       {error && <p role="alert">{error}</p>}
     </>
   );
 
-  const { edits, branch } = latest;
-  const previous = edits.at(-1)?.day ?? vote.day;
-  const choices = branch.night_choices!.filter((c) => c.day > previous);
+  const { edits, branch, choices } = latest;
   const choice = choices[index];
   const who = (seat: number) => seat + " 号 " + roles[players[seat - 1].role!][0];
 
   return (
-    <Modal title="接手夜晚" close={close}>
+    <Modal title="接手推演" close={close}>
       <div className="nightReplay">
         <p>第 {vote.day} 天 · {vote.actor} 号{path === "control" ? "原投 " + vote.target : "改投 " + target} 号</p>
-        <p>每夜可替一人改一次行动，其余交给本地策略。关闭后清空推演，原局不变。</p>
+        <p>夜间、放逐、加赛各可改一手。其余由本地策略接手，关闭后不留改动。</p>
         {!!edits.length && (
           <>
-            <ol className="nightSteps">
-              {edits.map((edit) => {
-                const base = branch.night_choices!.find(c => c.day === edit.day && c.seat === edit.seat)!.base;
-                return (
-                  <li key={edit.day}>
-                    第 {edit.day} 夜 · {who(edit.seat)}
-                    <span>{actionName(base)} → {actionName(edit.option)}</span>
-                  </li>
-                );
-              })}
-            </ol>
             <div role="status" className="nightOutcome">
               <span>自动 · {moment(initial.events)} · {camp(initial.winner)}</span>
               <span>接手 · {moment(branch.events)} · {camp(branch.winner)}</span>
               <strong>{branch.winner === initial.winner ? "胜方不变" : "胜负逆转"}</strong>
             </div>
-            {firstChange({ control: history.at(-2)!.branch, changed: branch }, players,
-              edits.length === 1 ? "自动" : "上一步", "接手")}
+            <ol ref={changesList} className="nightSteps">
+              {edits.map((edit, i) => {
+                const prior = history[i];
+                const after = history[i + 1].branch;
+                const move = prior.choices.find(c => c.day === edit.day && c.round === edit.round && c.seat === edit.seat)!;
+                const changes = impact(prior.branch, after, players);
+                return (
+                  <li key={i}>
+                    <details open={i === edits.length - 1}>
+                      <summary>
+                        {roundName(edit)} · {who(edit.seat)}
+                        <span>{actionName(move.base)} → {actionName(edit.option)}</span>
+                      </summary>
+                      <p>本步 · {prior.branch.winner === after.winner
+                        ? "胜方不变"
+                        : camp(prior.branch.winner) + " → " + camp(after.winner)}</p>
+                      {!changes.length && <span>夜袭、出局、放逐和警徽去向都没变。</span>}
+                      {changes.map(change => (
+                        <span key={change.key}>{change.key}{"　"}{change.before} → {change.after}</span>
+                      ))}
+                    </details>
+                  </li>
+                );
+              })}
+            </ol>
           </>
         )}
         {choice ? (
           <>
             <div className="nightInputs">
               <label>
-                夜间身份
+                行动时机
                 <select
-                  aria-label="夜间身份"
+                  aria-label="行动时机"
                   disabled={pending}
                   value={index}
                   onChange={(e) => { select(Number(e.target.value)); change(""); setError(""); }}
                 >
                   {choices.map((c, i) => (
-                    <option key={i} value={i}>第 {c.day} 夜 · {who(c.seat)}</option>
+                    <option key={i} value={i}>{roundName(c)} · {who(c.seat)}{c.round !== "night" && c.weight === 1.5 ? " ♛" : ""}</option>
                   ))}
                 </select>
               </label>
@@ -248,9 +270,14 @@ function NightReplay({ id, vote, target, path, players }: {
                 </select>
               </label>
             </div>
-            <p>原定{actionName(choice.base)}。{choice.base.startsWith("attack:") && "只改一人的提议，目标由狼队合票决定。"}</p>
+            <p>
+              原定{actionName(choice.base)}。
+              {choice.base.startsWith("attack:") && "只改一人的提议，目标由狼队合票决定。"}
+              {choice.round !== "night" && choice.weight === 1.5 && "警长这票计 1.5 票。"}
+              {choice.round === "pk" && "加赛只能投给平票席。"}
+            </p>
           </>
-        ) : <p>这条路线已没有可改动的夜间行动。</p>}
+        ) : <p>这条路线已没有可改动的行动。</p>}
         {error && <p role="alert">{error}</p>}
         <div className="nightControls">
           {!!edits.length && (
@@ -261,7 +288,7 @@ function NightReplay({ id, vote, target, path, players }: {
           )}
           {choice && (
             <button type="button" className="goldBtn" disabled={!option || pending} onClick={() =>
-              simulate([...edits, { day: choice.day, seat: choice.seat, option }])
+              simulate([...edits, { day: choice.day, round: choice.round, seat: choice.seat, option }])
             }>{pending ? "推演中…" : "演到终局"}</button>
           )}
         </div>

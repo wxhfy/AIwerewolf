@@ -9,6 +9,7 @@ from random import Random
 from backend.agent_harness.contracts import ActionOption
 from backend.agent_harness.contracts import DecisionRequest
 from backend.domains.werewolf.table_roleplay import Temperament
+from backend.domains.werewolf.table_roleplay import clearance
 from backend.domains.werewolf.table_roleplay import numbers
 
 # 只认句首或分句开头的直接表态，避免把“不投 3 号”“聊聊投 4 号的事”算作指控。
@@ -353,6 +354,15 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
     if options[0].action_type == "talk":
         if debate and kind == "TALK" and view["phase"] == "DAY_SPEECH":
             if personality and not checks:
+                if personality.plan and personality.plan[:2] == ("gold", me["id"]) and not pack & claims:
+                    partner = personality.plan[2]
+                    if partner in others:
+                        used = {
+                            _signature(e["payload"].get("speech", "")) for e in info.visible_history if e["day"] == day
+                        }
+                        return options[0], clearance(
+                            me["seat"], seats[partner], seats[target] if target not in pack else None, used
+                        )
                 line = personality.speak(target, others, claims, pack, debate, votes, suspects, recent)
                 if line and not any(
                     e["day"] == day and _signature(e["payload"].get("speech", "")) == _signature(line)
@@ -496,6 +506,8 @@ def _speak(request, rng, target, seats, checks, votes, claims, pack, suspects, r
         if checks[last]:
             return f"我验的是{seats[last]}号，确实是狼，可惜已经出局了。现在我怀疑{n}号。"
         if me not in claims or not any("验了" in line for line in mine & today):
+            if request.domain_metadata.get("bot_version", 2) >= 7:
+                return clearance(seats[me], seats[last], n if target not in checks else None, today)
             return f"我是预言家，昨晚验了{seats[last]}号，是好人。" + (
                 f"今天我更怀疑{n}号。" if target not in checks else "先听听其他人的意见。"
             )

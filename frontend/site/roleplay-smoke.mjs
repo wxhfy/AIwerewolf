@@ -55,6 +55,11 @@ async function play(seed, role, width) {
         await click("听听队友");
         await reach(".council");
         assert.equal(await log.locator(".whisper").count(), 3);
+        await click("发金水");
+        await page.getByLabel("悍跳队友").selectOption("6");
+        await target.selectOption("gold:6:1");
+        assert.equal(await target.inputValue(), "gold:6:1");
+        await fit();
         await click("安排悍跳");
         await page.getByLabel("悍跳队友").selectOption("6");
         await target.selectOption("bluff:6:3");
@@ -183,7 +188,9 @@ async function play(seed, role, width) {
     assert.equal(await paths.count(), 2);
     if (role === "村民") {
         assert.match(await paths.first().innerText(), /第 3 夜/);
-        assert.match(await trial.locator(".firstChange").innerText(), /加赛/);
+        const divergence = await trial.locator(".firstChange p").allTextContents();
+        assert.equal(divergence.length, 2);
+        assert.notEqual(divergence[0].slice(5), divergence[1].slice(5));
     }
     for (const path of await paths.all()) {
         assert.match(await path.innerText(), /狼队胜|好人胜/);
@@ -195,14 +202,14 @@ async function play(seed, role, width) {
         await fit();
     }
     await paths.first().click();
-    const take = trial.getByRole("button", { name: "接手夜晚" });
-    assert(await take.count(), "推演进入黑夜后可以接手");
+    const take = trial.getByRole("button", { name: "接手推演" });
+    assert(await take.count(), "推演出现后续行动时可以接手");
     await take.click();
-    const night = page.getByRole("dialog", { name: "接手夜晚" });
+    const night = page.getByRole("dialog", { name: "接手推演" });
     await night.waitFor();
     // A night ending keeps the dark game palette underneath a light paper dialog.
     assert.equal(await night.locator(".nightReplay").evaluate(el => getComputedStyle(el).color), "rgb(67, 85, 75)");
-    const seatChoice = night.getByLabel("夜间身份");
+    const seatChoice = night.getByLabel("行动时机");
     assert.match(await seatChoice.locator("option").first().textContent(), /第 \d+ 夜.*号.*(狼人|白狼王|女巫|守卫|预言家)/);
     const action = night.getByLabel("改用行动");
     const run = night.getByRole("button", { name: "演到终局" });
@@ -218,10 +225,24 @@ async function play(seed, role, width) {
     const undo = night.getByRole("button", { name: "撤回上一步" });
     if (role === "狼人") {
         const first = await night.getByRole("status").innerText();
-        assert.match(await seatChoice.locator("option").first().textContent(), /第 3 夜/);
+        const remaining = await seatChoice.locator("option").allTextContents();
+        assert.match(remaining[0], /第 2 天放逐/);
+        const nextNight = remaining.findIndex(text => text.includes("第 3 夜"));
+        assert(nextNight > 0);
+        await seatChoice.selectOption({ index: nextNight });
         await action.selectOption({ index: 1 });
         await run.click();
         await night.locator(".nightSteps li").nth(1).waitFor();
+        await undo.click();
+        assert.equal(await night.getByRole("status").innerText(), first);
+        assert.match(await action.locator("option").nth(1).textContent(), /投给/);
+        await action.selectOption({ index: 1 });
+        await run.click();
+        const step = night.locator(".nightSteps li").nth(1);
+        await step.waitFor();
+        assert.match(await step.innerText(), /放逐/);
+        assert.match(await step.innerText(), /本步/);
+        assert(await night.evaluate(el => el.scrollWidth <= el.clientWidth));
         await undo.click();
         assert.equal(await night.getByRole("status").innerText(), first);
     }

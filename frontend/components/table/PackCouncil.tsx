@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Option, Player } from "./model";
 
-const orders = { plot: "商量夜袭", bluff: "安排悍跳", cover: "请人掩护" };
+const orders = { plot: "商量夜袭", bluff: "安排悍跳", gold: "发金水", cover: "请人掩护" };
 type Order = keyof typeof orders;
 export const councilOrder = (o: Option) => Object.hasOwn(orders, o.type);
 
@@ -17,15 +17,17 @@ export function PackCouncil({
   send: (id: string) => void;
 }) {
   const choices = options.filter(councilOrder);
-  const [order, switchTo] = useState(choices[0]?.type as Order);
+  const [active, switchTo] = useState(choices[0]?.type as Order);
   const [actor, assign] = useState("");
   const [target, choose] = useState("");
   if (!choices.length) return null;
+  const order = choices.some(o => o.type === active) ? active : choices[0].type as Order;
+  const jump = order === "bluff" || order === "gold";
   const available = choices.filter((o) => o.type === order);
   const wolves = [...new Set(available.map((o) => o.id.split(":")[1]))];
-  const speaker = actor || wolves[0];
+  const speaker = wolves.includes(actor) ? actor : wolves[0];
   const targets =
-    order === "bluff" ? available.filter((o) => o.id.startsWith("bluff:" + speaker + ":")) : available;
+    jump ? available.filter((o) => o.id.startsWith(order + ":" + speaker + ":")) : available;
   const selected = targets.find((o) => o.id === target) || targets[0];
   const name = (seat: string) => seat + " 号 " + players[Number(seat) - 1].name;
   return (
@@ -51,7 +53,7 @@ export function PackCouncil({
           ))}
       </div>
       <div className="plan">
-        {order === "bluff" && (
+        {jump && (
           <select
             value={speaker}
             aria-label="悍跳队友"
@@ -68,7 +70,7 @@ export function PackCouncil({
             ))}
           </select>
         )}
-        <span>{order === "plot" ? "提议夜袭" : order === "cover" ? "白天力保" : "报查杀"}</span>
+        <span>{order === "plot" ? "提议夜袭" : order === "cover" ? "白天力保" : order === "gold" ? "假验好人" : "报查杀"}</span>
         <select
           value={selected.id}
           aria-label="密议目标"
@@ -87,7 +89,9 @@ export function PackCouncil({
       </div>
       <small>
         仅狼队可见 ·{" "}
-        {order === "plot" ? "提议后仍需投票，也可直接夜袭。" : "每晚一种战术，相关玩家存活才生效。"}
+        {order === "plot" ? "提议后仍需投票，也可直接夜袭。" : order === "gold"
+          ? "队友将冒充预言家保一名同伴。若同伴翻狼，报验人也会被怀疑。"
+          : "每晚一种战术，相关玩家存活才生效。"}
       </small>
     </section>
   );

@@ -7,6 +7,8 @@ from typing import Any
 from backend.agent_memory.models import EvidenceEdge
 from backend.agent_memory.models import SpeechClaim
 from backend.domains.werewolf.pledges import vote_pledge
+from backend.domains.werewolf.seer import CHECK_LANGUAGE
+from backend.domains.werewolf.seer import declared_report
 
 _CLAUSE_RE = re.compile(r"[.!;,\n。！；，]+|(?<=[?？])")
 # 反问、假设和转述不能替发言人生成新的查验结论或投票承诺。
@@ -27,23 +29,6 @@ _AS_ROLE_RE = re.compile(
     r"(seer|witch|guard|hunter|idiot|villager|werewolf|white\s+wolf\s+king)\b",
     re.IGNORECASE,
 )
-_CHECK_RE = re.compile(
-    r"查验|验了|验过|验出|验的|验到|查了|查杀|金水|divin|checked|inspect",
-    re.IGNORECASE,
-)
-# "我验了5号，是查杀" is one declaration even with a comma before the result.
-_SEER = r"我(?:是|跳)预言家[，、,:：。！!\s]*我?(?:昨晚|昨夜|首夜|第[一二三四五六七八九十\d]+夜)?我?"
-_SEAT = r"\s*(?P<seat>\d{1,2}|[一二三四五六七八九十]{1,2})\s*[号號]"
-_END = r"(?=[，,。！!；;]|$)"
-_REPORT = re.compile(
-    _SEER
-    + r"(?P<verb>查验|查|验)?(?:了|过|出|到)?"
-    + _SEAT
-    + r"[，,\s]*(?:他|她|结果)?(?:是|为)?(?:我的|个)?"
-    + r"(?P<result>查杀|金水|好人|不是狼(?:人)?|非狼人|狼人?)"
-    + _END
-)
-_RESULT_FIRST = re.compile(_SEER + r"(?P<result>查杀|金水)" + _SEAT + _END)
 _WOLF_RESULT_RE = re.compile(r"\u67e5\u6740|\u662f\u72fc|\u72fc\u4eba|wolf", re.IGNORECASE)
 _VILLAGE_RESULT_RE = re.compile(
     r"\u4e0d(?:\u662f|\u50cf)?\u72fc|\u597d\u4eba|\u91d1\u6c34|not\s+(?:a\s+)?wolf|villager",
@@ -79,19 +64,8 @@ _ROLES = {
 }
 
 
-def _declared_report(text: str) -> re.Match[str] | None:
-    report = _REPORT.match(text)
-    if report and not report["verb"] and report["result"] not in {"查杀", "金水"}:
-        # A seer's bare "5号是狼" is still a read unless they explicitly report checking.
-        return None
-    report = report or _RESULT_FIRST.match(text)
-    if report and not _CHECK_RE.search(text[report.end() :]):
-        return report
-    return None
-
-
 def is_seer_report(claim: SpeechClaim) -> bool:
-    return claim.kind == "check_claim" and bool(_declared_report(claim.evidence_text))
+    return claim.kind == "check_claim" and bool(declared_report(claim.evidence_text))
 
 
 @dataclass(frozen=True)
@@ -148,7 +122,7 @@ class SpeechInterpreter:
             )
 
         line = speech.strip()
-        if role == "Seer" and (report := _declared_report(line)):
+        if role == "Seer" and (report := declared_report(line)):
             # A nickname that looks like another player's seat cannot override the roster.
             seat = report["seat"]
             number = int(seat) if seat.isdecimal() else _SEAT_NAMES.index(seat) if seat in _SEAT_NAMES else None
@@ -199,7 +173,11 @@ class SpeechInterpreter:
                         )
                     )
                 continue
-            if len(targets) == 1 and _CHECK_RE.search(clause) and (village_result or _WOLF_RESULT_RE.search(clause)):
+            if (
+                len(targets) == 1
+                and CHECK_LANGUAGE.search(clause)
+                and (village_result or _WOLF_RESULT_RE.search(clause))
+            ):
                 value = "village" if village_result else "wolf"
                 polarity = 1.0 if value == "wolf" else -1.0
                 claims.append(
@@ -218,14 +196,14 @@ class SpeechInterpreter:
                             event_id, event_seq, speaker_id, "vote_commitment", targets[0], "vote", 0.45, 0.75, clause
                         )
                     )
-            if _SUSPICION_RE.search(clause) and not _CHECK_RE.search(clause) and not village_result:
+            if _SUSPICION_RE.search(clause) and not CHECK_LANGUAGE.search(clause) and not village_result:
                 for target_id in targets:
                     claims.append(
                         self._claim(
                             event_id, event_seq, speaker_id, "stance", target_id, "suspicious", 0.7, 0.62, clause
                         )
                     )
-            if (_SUPPORT_RE.search(clause) or village_result) and not _CHECK_RE.search(clause):
+            if (_SUPPORT_RE.search(clause) or village_result) and not CHECK_LANGUAGE.search(clause):
                 for target_id in targets:
                     claims.append(
                         self._claim(event_id, event_seq, speaker_id, "stance", target_id, "trusted", -0.55, 0.6, clause)
@@ -366,7 +344,7 @@ class SpeechInterpreter:
                 ):
                     continue
                 if prior.kind in {"stance", "vote_commitment", "check_claim"}:
-                    if _CHECK_RE.search(retraction.evidence_text) and prior.kind != "check_claim":
+                    if CHECK_LANGUAGE.search(retraction.evidence_text) and prior.kind != "check_claim":
                         continue
                     prior.retracted = True
                     if prior.kind != "check_claim":

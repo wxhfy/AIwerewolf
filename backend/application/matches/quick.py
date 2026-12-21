@@ -266,20 +266,31 @@ class QuickTable(WerewolfGame):
                 if target:
                     discuss("plot", pack[0], target)
                     rivals = [p for p in targets if p != target and p not in revealed]
-                    if view.day == 1 and rivals and profile(pack[1])["counter"] >= 1:
-                        discuss("bluff", pack[1], rivals[-1])
+                    # On boards without the exploding king, a resolute wolf may
+                    # link two seats by publicly clearing a partner. A flip risks both.
+                    if (
+                        self.bot_version >= 7
+                        and view.day == 1
+                        and len(view.players) in {8, 9}
+                        and profile(pack[0])["resolve"] >= 2
+                    ):
+                        discuss("gold", pack[0], pack[1])
+                    elif view.day == 1 and rivals and profile(pack[1])["counter"] >= 1:
+                        discuss("bluff", pack[1], self.entropy.choice(rivals) if self.bot_version >= 7 else rivals[-1])
                     elif view.day > 1:
                         discuss("cover", pack[0], pack[0])
             return automatic
         proposals = [ActionOption("plot:" + p, "plot") for p in targets]
         tactics = [ActionOption(f"bluff:{p}:{t}", "bluff") for p in pack[1:] for t in targets if t not in revealed]
+        if self.bot_version >= 7:
+            tactics += [ActionOption(f"gold:{p}:{t}", "gold") for p in pack[1:] for t in pack if p != t]
         tactics += [ActionOption("cover:" + p, "cover") for p in pack if any(ally != p for ally in pack[1:])]
         while True:
             chosen, speech = self._select("WOLF_TEAM_VOTE", [*options, *proposals, *tactics])
-            if chosen.action_type not in {"plot", "cover", "bluff"}:
+            if chosen.action_type not in {"plot", "cover", "bluff", "gold"}:
                 return chosen, speech
             order, *args = chosen.option_id.split(":")
-            discuss(order, args[0] if order == "bluff" else view.player_id, args[-1])
+            discuss(order, args[0] if order in {"bluff", "gold"} else view.player_id, args[-1])
             if order == "plot":
                 proposals = []
             else:

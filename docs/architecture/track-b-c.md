@@ -441,6 +441,18 @@ python -m scripts.experiments.track_c_learned /path/to/finished.sqlite \
 
 [报验审计](../../backend/eval/village_exchange.py)和[行动核对](../../backend/eval/advice_alignment.py)仅在赛后读取事件，不把身份真值返给模型。未识别的隐晦说法不会自动算作错误。对局内只允许本人使用私验，旁人拿到的始终是可以被质疑的公开说法。
 
+### 同一行动的有无建议对照
+
+在上面的跨局对战命令加 `--shadow-decisions 6`，并换空目录。每局结束后选择至多六次可核实的决策，每次最多额外请求三次模型，不含 SDK 重试。默认关闭。查看 `advice_shadow`，它有独立的调用回执，不能合并到正式决策数。
+
+1. [重放器](../../backend/eval/advice_shadow.py)保留模型实际看到的视角、选项顺序、预算和参数，只在内存中移除本次确实送达的建议。多轮调用、缺证、兜底和规则改选不算作自主决策。
+2. 轮换顺序请求一次有建议、两次无建议。看 `selected → complete → stable → stable_changed`。有建议的复测须与正式行动一致，两次无建议也须一致。再比较两组行动。对有明确方向的建议，才区分 `towards` 和 `away`。单纯改词不算改招。
+3. `vote_futures` 只看稳定改变的票。冻结正式局收齐所有票、尚未放逐的那一刻，保留原票或换成无建议时那一票。用三组配对种子跑到终局。干预前的发言和票权不变，之后的遗言、加赛、警徽、猎人、夜间技能和后续投票都重新决策。原局后续事件不参与计算。
+
+[实验续演器](../../scripts/experiments/ballot_futures.py)另在每轮按公开得票选一个示例，见 `ballot_futures` 和汇总 `balance.local_futures`。两类续演都用本地座位策略，无模型请求或对局写入。每个样本有三对本地结局，不能作为三副独立实战。赛后才可读真身份。真实胜负、行动对照和模拟结局分别统计。
+
+报验诊断查看 `balance.village_exchange` 的 `delivery_*`、`initial_*`、`final_*` 与 `trace_unverified`。预言家可选择报验、保留或自行发言，只有明确选择报验时系统才按本人查验组织发言。其他玩家看到的是公开证词。被质询时优先回应，已出局者的公开证词可被核对。送达不保证报验，报验不保证被采信。
+
 ### 手写策略对战
 
 [对战工具](../../scripts/experiments/track_c_duel.py)默认只用规则玩家。指定本机端口及模型才进行模型调用。基线为 `actor-v1`，候选 `actor-v2-pack-consensus-seer-check` 尝试跟随唯一领先的可见狼队提议，或投给预言家已经查验的合法狼目标。固定人格、角色和座次，记录原选、建议、是否干预及执行事件。原本同意和被修改后执行分开计数。

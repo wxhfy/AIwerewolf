@@ -55,16 +55,25 @@ export async function load(id: string): Promise<Table> {
   return JSON.parse(data.slice(6));
 }
 
-export type NightEdit = { day: number; seat: number; option: string };
-export type NightChoice = { day: number; seat: number; base: string; options: string[] };
-export type Branch = { winner: NonNullable<Table["winner"]>; events: Table["events"]; night_choices?: NightChoice[] };
+export type ReplayRound = "night" | "vote" | "pk";
+export type ReplayEdit = { day: number; seat: number; round: ReplayRound; option: string };
+type NightChoice = { day: number; seat: number; base: string; options: string[] };
+type BallotChoice = NightChoice & { round: "vote" | "pk"; weight: number };
+export type ReplayChoice = (NightChoice & { round: "night" }) | BallotChoice;
+export type Branch = {
+  winner: NonNullable<Table["winner"]>;
+  events: Table["events"];
+  night_choices?: NightChoice[];
+  ballot_choices?: BallotChoice[];
+  attacks?: Record<number, number>;
+};
 export type BranchPair = { control: Branch; changed: Branch };
 
 export function compareBranches(
   id: string,
   voteSeq: number,
   target: number,
-  nightPlan?: { path: keyof BranchPair; edits: NightEdit[] },
+  plan?: { path: keyof BranchPair; edits: ReplayEdit[] },
 ): Promise<BranchPair> {
-  return post("/" + id + "/branches", { vote_seq: voteSeq, target, night_plan: nightPlan });
+  return post("/" + id + "/branches", { vote_seq: voteSeq, target, plan });
 }

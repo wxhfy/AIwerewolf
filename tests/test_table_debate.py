@@ -144,7 +144,8 @@ def test_question_survives_lost_acknowledgement_and_rejects_another_target(monke
         assert after["revision"] == rev + 1
         assert after["events"][:-2] == before["events"]
         assert after["events"][-1]["actor"] == 3
-        assert after["events"][-1]["pledge"] == 9
+        expected = QuickTable(0, 9, "play", "Villager", [*moves, {"option": "ask:3"}]).play_turn()
+        assert after["events"][-1]["pledge"] == expected["events"][-1]["pledge"] == 2
         assert after["prompt"]["kind"] == "TALK"
         assert not any(e["private"] for e in after["events"])
 

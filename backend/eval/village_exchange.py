@@ -83,6 +83,7 @@ def village_exchange(state: GameState) -> dict[str, int]:
             reports.add((day, actor, target, claim.value, label))
     counts = Counter(r[-1] for r in reports)
     return {
+        **_seer_pipeline(state, seers),
         "live_red_days": len(chances),
         "red_report_days": len(disclosures),
         "matched_reports": counts["matched_reports"],
@@ -92,3 +93,32 @@ def village_exchange(state: GameState) -> dict[str, int]:
         "other_good_ballots": len(ballots),
         "matching_ballots": sum(matched for _, _, matched in ballots),
     }
+
+
+def _seer_pipeline(state, seers):
+    """Fixed keys only, including missing receipts. Never aggregate arbitrary model labels."""
+    labels = {
+        "delivery": ("offered", "own_check_only", "unavailable"),
+        "initial": ("report_intent", "hold_intent", "direct_report", "check_language", "ordinary", "invalid"),
+        "final": ("direct_report", "check_language", "ordinary"),
+    }
+    flags = ("truncated", "rewritten", "fallback")
+    counts = {f"{key}_{value}": 0 for key, values in labels.items() for value in values}
+    counts.update(dict.fromkeys((*flags, "seer_turns", "trace_unverified"), 0))
+    for row in state.decision_records:
+        if row.player_id not in seers or row.phase != "DAY_SPEECH" or row.request != "TALK":
+            continue
+        counts["seer_turns"] += 1
+        trace = row.metadata.get("seer_speech")
+        if (
+            not isinstance(trace, dict)
+            or any(trace.get(k) not in values for k, values in labels.items())
+            or not all(type(trace.get(k)) is bool for k in flags)
+        ):
+            counts["trace_unverified"] += 1
+            continue
+        for key in labels:
+            counts[f"{key}_{trace[key]}"] += 1
+        for key in flags:
+            counts[key] += trace[key]
+    return counts

@@ -1569,6 +1569,13 @@
   padding-top: 6px;
   margin-top: 6px;
 }
+.nightSteps summary {
+  line-height: 1.75;
+}
+.nightSteps p {
+  color: var(--red);
+  margin-top: 3px;
+}
 .nightSteps span {
   display: block;
   font: 14px/1.6 "PingFang SC", sans-serif;
@@ -1598,10 +1605,12 @@
 }
 .nightInputs label:first-child {
   flex-grow: 2;
-  flex-basis: 210px;
+  flex-basis: 250px;
+  max-width: 100%;
 }
 .nightInputs select {
   display: block;
+  text-overflow: ellipsis;
   width: 100%;
   margin-top: 3px;
 }

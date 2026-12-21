@@ -145,7 +145,8 @@ def audit_public_speech(request: DecisionRequest, speech: str) -> SpeechAudit:
         violations.append("internal_score_disclosure")
     if re.search(
         r"去掉附和与复述|换(?:成)?一个能核实的问题或判断|"
-        r"speaker_seat|prior_reply|current_speech|speaking_turn|submit_action",
+        r"speaker_seat|prior_reply|current_speech|speaking_turn|submit_action|own_check|unverified_reports|"
+        r"""["']?intent["']?\s*[:：]""",
         normalized,
         re.IGNORECASE,
     ) or any(sentence in normalized for sentence in EDITORIAL_SENTENCES):

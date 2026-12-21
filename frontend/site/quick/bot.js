@@ -1,6 +1,6 @@
 // Replay counterpart of backend/domains/werewolf/table_bot.py. The bot only
 // consumes this seat's projected events, public roster and legal options.
-import { Temperament, numbers } from "./roleplay.js";
+import { Temperament, numbers, profile } from "./roleplay.js";
 import answers from "../../../backend/domains/werewolf/table_lines.json" with { type: "json" };
 
 const stance = /(?:^|[，。！？；、,.!?;])\s*(?:这轮|今天)?(?:我(?:的|来|先|更|还是|也|会把)?|先)?(怀疑|质疑|查杀|票给|投|出|归票|想出|票先压在)\s*(\d{1,2})\s*号/g;
@@ -237,6 +237,9 @@ export function chooseMove(view) {
             const n = target;
             let line;
             if (personality && !checks.size) {
+                const plan = personality.plan;
+                if (plan?.order === "gold" && plan.actor === me.seat && others.includes(plan.target) && !pack.some(s => claims.has(s)))
+                    return move(options[0], clearance(me.seat, plan.target, pack.includes(n) ? null : n, observed.today));
                 line = personality.speak(n, others, pack, observed);
                 if (line && !observed.today.has(signature(line))) return move(options[0], line);
                 line = undefined;
@@ -321,6 +324,18 @@ export function chooseMove(view) {
     return move(highest(targets, o => scores[o.target] ?? 0));
 }
 
+function clearance(actor, seat, suspect, used) {
+    const openings = [
+        `我是预言家，昨晚验了${seat}号，是好人。`,
+        `我跳预言家。验了${seat}号，是好人。先把这张金水记下来。`,
+        `我是预言家。我验了${seat}号，是好人。要推他的人，说说依据。`,
+    ];
+    const start = profile(actor).resolve % openings.length;
+    const suffix = suspect ? `今天我更怀疑${suspect}号。` : "先听听其他人的意见。";
+    const choices = [...openings.slice(start), ...openings.slice(0, start)].map(line => line + suffix);
+    return choices.find(line => !used.has(signature(line))) ?? choices[0];
+}
+
 function speak({ kind, me, players, events, phase, pack, rng, version, day }, observed, n) {
     const { checks, votes, claims, suspects, today, mine, recent } = observed;
     const fresh = lines => {
@@ -345,6 +360,7 @@ function speak({ kind, me, players, events, phase, pack, rng, version, day }, ob
         const last = [...checks.keys()].at(-1);
         if (checks.get(last)) return `我验的是${last}号，确实是狼，可惜已经出局了。现在我怀疑${n}号。`;
         if (!claimed || ![...mine].some(line => today.has(line) && line.includes("验了"))) {
+            if (version >= 7) return clearance(me.seat, last, checks.has(n) ? null : n, today);
             return `我是预言家，昨晚验了${last}号，是好人。` + (checks.has(n) ? "先听听其他人的意见。" : `今天我更怀疑${n}号。`);
         }
     }

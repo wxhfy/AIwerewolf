@@ -107,7 +107,7 @@ def _pack_leader(row, view, events, before, legal):
     return leaders[0][0], True
 
 
-def _exclusion(row, scored, model):
+def excluded_decision(row, scored, model):
     flags = row.metadata
     source = decision_source(row.provider, flags)
     reason = scored.get("learning_block_reason", "")
@@ -126,20 +126,22 @@ def _exclusion(row, scored, model):
     return ""
 
 
-def _alignment(check, row, scored, events):
+def alignment_basis(check, row, scored, events):
+    """Return agreement and the set of outcomes supporting this proxy, using only prior evidence."""
     view = scored["observation"]
     event = events[scored["evidence_event_ids"][0]]
     if check == "direct_reply":
         if any(e.get("seq", 0) >= event.seq for e in view.get("public_events") or []):
-            return "unverified"
+            return "unverified", None
         dialogue = score_public_dialogue(scored)
         if not dialogue or dialogue["mode"] != "reply":
-            return "no_choice"
-        return "aligned" if dialogue["direct_answer"] and not dialogue_learning_block(scored, dialogue) else "contrary"
+            return "no_choice", None
+        direct = dialogue["direct_answer"] and not dialogue_learning_block(scored, dialogue)
+        return ("aligned" if direct else "contrary"), {"aligned"}
 
     legal = {p["id"]: p.get("seat") for p in view.get("legal_targets") or [] if p.get("alive") is True}
     if event.payload.get("badge_election") or scored["target_id"] not in legal:
-        return "unverified"
+        return "unverified", None
     if check in {"kept_pledge", "pack_consensus"}:
         if check == "pack_consensus":
             if (
@@ -147,32 +149,32 @@ def _alignment(check, row, scored, events):
                 or row.player_id not in event.visible_to
                 or event.payload.get("kind") != "wolf_attack_vote"
             ):
-                return "unverified"
+                return "unverified", None
             seat, verified = _pack_leader(row, view, events.values(), event.seq, legal)
         else:
             if event.payload.get("is_pk_vote"):
-                return "no_choice"
+                return "no_choice", None
             seat, verified = _pledge(row, view, events.values(), event.seq)
         if not verified or None in legal.values():
-            return "unverified"
+            return "unverified", None
         choices = {pid for pid, number in legal.items() if number == seat}
     else:
         if check == "fresh_divine" and (event.visibility != "private" or event.visible_to != [row.player_id]):
-            return "unverified"
+            return "unverified", None
         checks = prior_checks(row, view, events.values(), event.seq)
         if checks is None:
-            return "unverified"
+            return "unverified", None
         if check == "checked_vote":
             choices = legal.keys() & {c["target_id"] for c in checks if c["is_wolf"]}
         else:
             choices = legal.keys() - {c["target_id"] for c in checks}
     # 首夜无人验过、加赛只剩查杀等情况没有第二种行为，不能计为采纳。
     if not choices or len(choices) == len(legal):
-        return "no_choice"
-    return "aligned" if scored["target_id"] in choices else "contrary"
+        return "no_choice", None
+    return ("aligned" if scored["target_id"] in choices else "contrary"), choices
 
 
-def _check(scored):
+def alignment_check(scored):
     role, phase = scored["player_role"], scored["phase"]
     if phase == "DAY_VOTE" and scored["action_type"] == "vote":
         if role == "Seer":
@@ -206,7 +208,7 @@ def advice_alignment(state, model, tips):
     counts = _counts()
     rows = state.decision_records
     for row, scored in zip(rows, build_scoring_inputs(rows, state), strict=True):
-        check = _check(scored)
+        check = alignment_check(scored)
         if not check:
             continue
         role = scored["player_role"]
@@ -221,7 +223,7 @@ def advice_alignment(state, model, tips):
             group = "prompted"
         else:
             group = "trimmed"
-        result = _exclusion(row, scored, model) or _alignment(check, row, scored, events)
+        result = excluded_decision(row, scored, model) or alignment_basis(check, row, scored, events)[0]
         counts[check][group][result] += 1
     return _rates(counts)
 

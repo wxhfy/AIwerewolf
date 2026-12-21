@@ -21,6 +21,9 @@ export function council(order, actor, target, pack, claims, say) {
             else if (i === 1) reply(`那就定${target}号。白天咱俩别一上来就互相认好。`);
             else reply(`我也选${target}号。明天我会盯着谁先提用药。`);
         });
+    } else if (order === "gold") {
+        say("assign", pack.find(p => p !== actor), target, `明天请${actor}号跳预言家，给${target}号发金水。`);
+        say(order, actor, target, `我来报。${target}号别急着认我，咱俩绑得太紧，翻一张就全露了。`);
     } else if (order === "bluff") {
         say("assign", pack[0], target, `请${actor}号明天跳预言家，给${target}号发查杀。`);
         say(order, actor, target, `我来跳。要是${target}号没活到白天，我就不报了。`);
@@ -46,7 +49,7 @@ export class Temperament {
                 this.grievance.set(actor, [event.day, "投了我"]);
             if (event.day !== day) continue;
             if (kind === "whisper") {
-                if (order === "bluff" || order === "cover") this.plan = event;
+                if (order === "bluff" || order === "cover" || order === "gold") this.plan = event;
                 if (order === "intent" && actor === this.me) this.intent = target;
             } else if (kind === "speech") {
                 this.question = numbers(text);

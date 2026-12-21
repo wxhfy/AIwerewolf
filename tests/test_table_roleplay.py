@@ -222,3 +222,28 @@ def test_private_council_and_debate_survive_ack_loss_and_reject_stale_moves(monk
         assert len([e for e in snap["events"] if e["kind"] == "whisper"]) == 5
         assert len([e for e in snap["events"] if e.get("retort")]) == 1
         assert TestClient(app).get(path + "/stream").status_code == 404
+
+
+def test_false_clearance_is_a_private_order_and_public_claim_only_on_new_tables():
+    assert "gold:6:1" not in ids(run(version=6))
+    new = run(version=7)
+    assert {k for k in ids(new) if k.startswith("gold:")} == {"gold:6:1", "gold:6:9", "gold:9:1", "gold:9:6"}
+    for invalid in ("gold:6:6", "gold:1:9", "gold:2:1", "gold:6:4"):
+        with pytest.raises(IllegalMove):
+            run(invalid, version=7)
+    plan = ["plot:2", "gold:6:1"]
+    with pytest.raises(IllegalMove):
+        run(*plan, "cover:9", version=7)
+    day = run(*plan, "attack:2", "stay", "vote:5", ("talk", "过。"), version=7)
+    assert any(e.get("order") == "gold" and e["private"] for e in day["events"])
+    assert any(e["kind"] == "speech" and e["actor"] == 6 and "验了1号，是好人" in e["text"] for e in day["events"])
+    assert not any(e["kind"] == "check" or e.get("order") and not e["private"] for e in day["events"])
+
+
+def test_coordinated_wolves_do_not_always_target_the_last_nonwolf_for_a_bluff():
+    targets = set()
+    for seed in range(50):
+        game = QuickTable(seed, 9, "watch", None, [], bot_version=7)
+        events = game.play_turn()["events"]
+        targets.update(e["target"] for e in events if e.get("order") == "bluff")
+    assert len(targets) >= 5 and min(targets) <= 3

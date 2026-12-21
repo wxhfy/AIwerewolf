@@ -125,9 +125,9 @@ function required(record) {
 export async function load(id) {
   return required(await (await database()).get("tables", id)).table;
 }
-export async function compareBranches(id, vote_seq, target, night_plan) {
+export async function compareBranches(id, vote_seq, target, plan) {
   const { game, table } = required(await (await database()).get("tables", id));
-  return simulate(game, { table, vote_seq, target, night_plan });
+  return simulate(game, { table, vote_seq, target, plan });
 }
 function alreadyApplied(record, command) {
   if (required(record).table.revision === command.revision) return false;

@@ -117,21 +117,34 @@ def write_case(stream, game, table, flips=()):
             and e["actor"] == voter
         )
         case["branches"].append([seq, target, compare_branches(game, table, seq, target)])
-    # 在第一次可改票的分支上，按每夜当时的合法选项逐次改动，重算所有后续行动。
+    # 从第一处可改票的分支出发。旧存档的夜间计划继续覆盖，新计划按每一步重算的候选逐次推进。
     if case["branches"]:
         seq, target, _ = case["branches"][0]
         path = "control" if game["seed"] % 2 else "changed"
         edits = []
-        for _ in range(2):
-            preview = compare_branches(game, table, seq, target, {"path": path, "edits": edits})
-            remaining = [c for c in preview[path]["night_choices"] if not edits or c["day"] > edits[-1]["day"]]
+        plan = {"path": path, "edits": edits}
+        pair = compare_branches(game, table, seq, target, plan)
+        stages = {"night": 0, "vote": 1, "pk": 2}
+        nights_only = game["seed"] % 3 == 0
+        previous = (0, 0)
+        for step in range(2 if nights_only else 4):
+            arm = pair[path]
+            choices = arm["night_choices"] + ([] if nights_only else arm["ballot_choices"])
+            remaining = [c for c in choices if (c["day"], stages[c.get("round", "night")]) > previous]
             if not remaining:
                 break
-            choice = remaining[game["seed"] % len(remaining)]
+            if not nights_only:
+                upcoming = min((c["day"], stages[c.get("round", "night")]) for c in remaining)
+                remaining = [c for c in remaining if (c["day"], stages[c.get("round", "night")]) == upcoming]
+            choice = remaining[(game["seed"] + step) % len(remaining)]
+            previous = (choice["day"], stages[choice.get("round", "night")])
             option = next(o for o in choice["options"] if o != choice["base"])
-            edits.append({"day": choice["day"], "seat": choice["seat"], "option": option})
-        plan = {"path": path, "edits": edits}
-        case["night_branch"] = [seq, target, plan, compare_branches(game, table, seq, target, plan)]
+            edit = {"day": choice["day"], "seat": choice["seat"], "option": option}
+            if not nights_only:
+                edit["round"] = choice.get("round", "night")
+            edits.append(edit)
+            pair = compare_branches(game, table, seq, target, plan)
+        case["plan_branch"] = [seq, target, plan, pair]
     stream.write(json.dumps(case, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 

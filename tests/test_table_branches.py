@@ -116,6 +116,8 @@ def test_night_plan_only_changes_legal_simulated_moves_after_the_ballot():
     preview = plan()
     assert preview["control"] == pair["control"]
     choices = preview["changed"].pop("night_choices")
+    assert preview["changed"].pop("ballot_choices")
+    assert preview["changed"].pop("attacks") == {"2": 6}
     assert preview == pair and choices
     roles = {p["seat"]: p["role"] for p in table["players"]}
     for choice in choices:
@@ -170,6 +172,17 @@ def test_night_plan_is_owner_only_and_the_server_owns_all_candidates(monkeypatch
         for bad in ({"seat": True}, {"day": 1}, {"option": "witch:poison:13"}, {"role": "Seer"}):
             edit["night_plan"]["edits"] = [{**action, **bad}]
             assert client.post(url, json=edit).status_code == 422
+        plan = {"path": "control", "edits": []}
+        mixed = {"vote_seq": 35, "target": 2, "plan": plan}
+        ballot = client.post(url, json=mixed).json()["control"]["ballot_choices"][0]
+        option = next(o for o in ballot["options"] if o != ballot["base"])
+        item = {k: ballot[k] for k in ("day", "round", "seat")}
+        plan["edits"] = [{**item, "option": option}]
+        assert client.post(url, json=mixed).status_code == 200
+        assert client.post(url, json={**mixed, "night_plan": plan}).status_code == 422
+        for bad in ({"round": "badge"}, {"seat": False}, {"weight": 1.5}, {"day": 11}):
+            plan["edits"] = [{**item, "option": option, **bad}]
+            assert client.post(url, json=mixed).status_code == 422
         assert read_table(client, path) == before
 
 
@@ -198,4 +211,73 @@ def test_two_nights_recompute_guard_options_and_can_reverse_the_winner():
     assert baseline["control"]["winner"] == once["control"]["winner"] == "village"
     assert twice["control"]["winner"] == "wolf"
     assert baseline["changed"] == once["changed"] == twice["changed"]
+    assert (game, table) == original
+
+
+def test_revote_after_a_tied_fork_is_recomputed_and_only_tied_candidates_count():
+    from backend.application.matches.quick import IllegalMove
+    from backend.application.matches.table_branches import compare_branches
+
+    game, table = finish()
+
+    def play(*edits):
+        return compare_branches(game, table, 35, 2, {"path": "changed", "edits": list(edits)})["changed"]
+
+    base = play()
+    revote = [choice for choice in base["ballot_choices"] if choice["day"] == 1]
+    assert {c["seat"] for c in revote} == {1, 3, 4, 6, 7, 8, 9}
+    assert all(c["round"] == "pk" and c["options"] == ["vote:2", "vote:5"] for c in revote)
+    change = {"day": 1, "round": "pk", "seat": 1, "option": "vote:2"}
+    vote = next(e for e in play(change)["events"] if e["kind"] == "vote")
+    assert (vote["day"], vote["actor"], vote["target"], vote["text"], vote["weight"]) == (1, 1, 2, "加赛", 1.5)
+    for bad in ({"round": "vote"}, {"round": "night"}, {"seat": 5}, {"option": "vote:4"}, {"option": "vote:5"}):
+        with pytest.raises(IllegalMove):
+            play({**change, **bad})
+    with pytest.raises(IllegalMove):
+        play(change, change)
+
+
+def test_mixed_edits_follow_live_badge_and_reject_eliminated_voters():
+    from backend.application.matches.quick import IllegalMove
+    from backend.application.matches.table_branches import compare_branches
+
+    game, table = finish(1866542167, count=10)
+    original = deepcopy((game, table))
+
+    def play(*edits):
+        return compare_branches(game, table, 38, 10, {"path": "control", "edits": list(edits)})
+
+    night = {"day": 3, "round": "night", "seat": 3, "option": "guard:3"}
+    ballot = {"day": 3, "round": "vote", "seat": 4, "option": "vote:8"}
+    once = play(night)
+    twice = play(night, ballot)
+    assert once["changed"] == twice["changed"]
+    assert "attacks" not in twice["changed"]
+    assert once["control"]["winner"] == "village" and twice["control"]["winner"] == "wolf"
+    votes = [e for e in twice["control"]["events"] if e["kind"] == "vote" and e["day"] == 3]
+    assert [(v["actor"], v["target"]) for v in votes if v["weight"] == 1.5] == [(4, 8)]
+    # 同一天仍然放逐 4 号，第四夜的刀口也不变。但警徽改传 10 号，
+    # 次日新的警长 5 号带着 1.5 票把结果从放逐 5 号扭成放逐 3 号。
+    assert once["control"]["attacks"] == twice["control"]["attacks"]
+    for run, successor, holder, exile in ((once, 8, 7, 5), (twice, 10, 5, 3)):
+        events = run["control"]["events"]
+        assert [e["target"] for e in events if e["kind"] == "badge" and e["actor"] == 4] == [successor]
+        assert [e["target"] for e in events if e["kind"] == "death" and e["text"].startswith("被放逐")][-2:] == [
+            4,
+            exile,
+        ]
+        choices = run["control"]["ballot_choices"]
+        assert [c["seat"] for c in choices if c["day"] == 4 and c["weight"] == 1.5] == [holder]
+    # 原本可改的第四日票，在前一步导致路线改变后可能等于策略默认值。
+    obsolete = {"day": 4, "round": "vote", "seat": 7, "option": "vote:3"}
+    assert play(night, obsolete)["control"]["winner"]
+    with pytest.raises(IllegalMove):
+        play(night, ballot, obsolete)
+    assert all(c["day"] > 1 for c in twice["control"]["ballot_choices"])
+    assert all(int(day) > 1 for day in twice["control"]["attacks"])
+    for bad in ({"seat": 1}, {"option": "vote:4"}, {"option": "vote:6"}, {"option": "vote:10"}):
+        with pytest.raises(IllegalMove):
+            play(night, {**ballot, **bad})
+    with pytest.raises(IllegalMove):
+        play(ballot, night)
     assert (game, table) == original
