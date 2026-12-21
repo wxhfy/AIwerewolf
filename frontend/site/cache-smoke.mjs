@@ -133,10 +133,49 @@ try {
     corrupt[0] ^= 1;
     const transfers = [];
     stale.on("request", request => { if (request.serviceWorker()) transfers.push(request.url()); });
-    await stale.route("**/seats.pack", route => route.fulfill({ body: corrupt }));
+    // 最后一包失效时，其余下载都已结束。先扣住补图请求，验证无需等第一张传完。
+    let breakPack;
+    const last = new Promise(resolve => { breakPack = resolve; });
+    await stale.route("**/seats.pack", async route => {
+        await last;
+        await route.fulfill({ body: corrupt });
+    });
     const repaired = await stale.newPage();
-    await repaired.goto(base);
+    try {
+        await repaired.goto(base);
+        const seatCount = assets.filter(url => /\/portraits\/|\/dawn\.webp$/.test(url)).length;
+        await repaired.waitForFunction(expected => document.documentElement.dataset.offlineProgress === expected,
+            (assets.length - seatCount) + "/" + assets.length);
+        // Chromium 可能自行限制低优先级网络请求，直接在安装器的 fetch 入口计数。
+        const worker = stale.serviceWorkers()[0];
+        await worker.evaluate(() => {
+            const fetchAsset = self.fetch.bind(self);
+            const blocked = new Promise(resolve => { self.resume = resolve; });
+            self.waiting = 0;
+            self.fetch = async (url, init) => {
+                const first = ++self.waiting === 1;
+                await blocked;
+                if (first && init.signal instanceof AbortSignal) {
+                    self.timedOut = url;
+                    throw new DOMException("Simulated timeout", "TimeoutError");
+                }
+                return fetchAsset(url, init);
+            };
+        });
+        breakPack();
+        const parallel = await worker.evaluate(async () => {
+            for (let i = 0; i < 100 && self.waiting < 4; i++)
+                await new Promise(resolve => setTimeout(resolve, 50));
+            self.resume();
+            return self.waiting;
+        });
+        assert.equal(parallel, 4, "最后一包失败也应复用四个空闲下载位置");
+    } finally {
+        breakPack();
+    }
     await repaired.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes");
+    const timedOut = await stale.serviceWorkers()[0].evaluate(() => self.timedOut);
+    assert(timedOut && transfers.includes(timedOut), "补图需有超时限制，超时后重新取回并校验");
     assert(transfers.includes(base + "seats.pack") && transfers.includes(base + "moon/portraits/1.webp"));
     assert(!transfers.some(url => url.includes("/cast/") || url.endsWith("/sunrise.webp")));
     assert.deepEqual(await verifyCache(repaired), assets);
@@ -173,9 +212,26 @@ try {
     await interrupted.locator(".seat").first().waitFor();
     console.log("PASS 离线资源中断后不会误报就绪，仍能在线开局");
     await partial.unrouteAll();
+    const retained = await verifyCache(interrupted);
+    assert(retained.length && retained.length < assets.length);
+    // 同版残留也可能损坏，验证仅跳过内容仍匹配的文件。
+    const damaged = retained.pop();
+    await interrupted.evaluate(async url => {
+        const [key] = await caches.keys();
+        const cache = await caches.open(key);
+        await cache.put(url, new Response("stale"));
+    }, damaged);
+    const retried = [];
+    partial.on("request", request => { if (request.serviceWorker()) retried.push(request.url()); });
     await interrupted.reload();
     await interrupted.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes");
+    const requested = url => url === base + "index.html" ? base : url;
+    assert(retried.includes(requested(damaged)), "恢复安装必须重新获取损坏的同版文件");
+    assert(!retried.some(url => url.endsWith(".pack") || retained.map(requested).includes(url)),
+        "恢复同版安装时不应重新传输已校验的资源");
+    assert.deepEqual(await verifyCache(interrupted), assets);
     await partial.close();
+    console.log("PASS 同版中断后刷新，只补缺失或损坏的文件");
 
     const retry = await browser.newPage();
     await retry.route("**/worker.js", route => route.abort(), { times: 1 });

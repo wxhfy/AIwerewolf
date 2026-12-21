@@ -19,7 +19,7 @@ const assets = new Map(
 // Store each slice at its original URL, so offline pages use the same asset paths.
 async function fetchPack(pack) {
   const response = await fetch(new URL(pack.path, self.registration.scope), {
-    integrity: pack.integrity, priority: "low", cache: "no-store",
+    integrity: pack.integrity, priority: "low", cache: "no-store", signal: AbortSignal.timeout?.(120_000),
   });
   if (!response.ok) return;
   const blob = await response.blob();
@@ -35,6 +35,8 @@ self.addEventListener("install", (event) => {
         (key) => key.startsWith(prefix) && key !== cacheName,
       );
       const previous = await Promise.all(names.map((key) => caches.open(key)));
+      // 同版本上次中断留下的文件也必须逐项校验，不能仅凭缓存名判定完整。
+      if ((await cache.keys()).length) previous.unshift(cache);
       const queue = new Map(assets);
       // Updates reuse verified files instead of downloading unchanged artwork.
       const packs = previous.length ? [] : PACKS;
@@ -51,16 +53,29 @@ self.addEventListener("install", (event) => {
             tab.postMessage({ type: "moon-cache", saved, total: assets.size });
         }
       }
-      async function populate() {
-        while (pending.length) {
-          const [url, integrity] = pending.pop();
-          let reused;
-          for (const source of previous) {
-            reused = await verifiedCopy(source, url, integrity);
-            if (reused) break;
+      const jobs = packs.map(installArt);
+      const loading = new Set(jobs);
+      async function populate(job) {
+        if (job) {
+          await job;
+          loading.delete(job);
+        }
+        while (pending.length || loading.size) {
+          // 其他包仍可能失败并补入散件。空闲位置等任意一包完成后再检查队列。
+          if (!pending.length) {
+            await Promise.race(loading);
+            continue;
           }
-          if (reused) {
-            await cache.put(url, reused);
+          const [url, integrity] = pending.pop();
+          let savedCopy = false;
+          for (const source of previous) {
+            const reused = await verifiedCopy(source, url, integrity);
+            if (!reused) continue;
+            if (source !== cache) await cache.put(url, reused);
+            savedCopy = true;
+            break;
+          }
+          if (savedCopy) {
             report();
             continue;
           }
@@ -68,13 +83,17 @@ self.addEventListener("install", (event) => {
             // The normal navigation caches the document under the directory URL.
             // Reuse that response but keep index.html as the canonical offline key.
             const source = url === self.registration.scope + "index.html" ? self.registration.scope : url;
-            const response = await fetch(source, { integrity, priority: "low", cache: "force-cache" });
+            const response = await fetch(source, {
+              integrity, priority: "low", cache: "force-cache", signal: AbortSignal.timeout?.(45_000),
+            });
             if (!response.ok) throw new Error("Missing offline asset");
             await cache.put(url, response);
           } catch {
             // Avoid retrying in the same network burst on small local servers.
             await new Promise((resolve) => setTimeout(resolve, 250));
-            await cache.add(new Request(url, { integrity, priority: "low", cache: "reload" }));
+            await cache.add(new Request(url, {
+              integrity, priority: "low", cache: "reload", signal: AbortSignal.timeout?.(90_000),
+            }));
           }
           report();
         }
@@ -94,10 +113,9 @@ self.addEventListener("install", (event) => {
           offset += size;
           report();
         }
-        return populate();
       }
-      // 每个包占用一个下载位置，结束后继续处理散件。升级时仍然只取变更的文件。
-      await Promise.all([...packs.map(installArt), ...Array.from({ length: 4 - packs.length }, populate)]);
+      // 包和散件共享四个位置。升级时没有整包，四路直接检查旧文件。
+      await Promise.all(Array.from({ length: 4 }, (_, i) => populate(jobs[i])));
     })(),
   );
 });
