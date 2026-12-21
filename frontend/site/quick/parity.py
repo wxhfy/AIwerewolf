@@ -44,24 +44,41 @@ def seed_range(value):
 
 def games(seeds):
     index = 0
-    for seed in seeds if seeds is not None else [None]:
-        for count in (8, 9, 10, 12):
-            roles = dict.fromkeys(role.value for role in get_role_configuration(count))
-            for version in (1, 2, 3, 4, 5, 6, 7):
-                for choice in ("watch", None, *roles):
-                    watch = choice == "watch"
-                    yield {
-                        "seed": seed if seed is not None else (index * 2654435761) & 0xFFFFFFFF,
-                        "count": count,
-                        "mode": "watch" if watch else "play",
-                        "role": None if watch else choice,
-                        "bot_version": version,
-                        "moves": [],
-                    }
-                    index += 1
+    # Keep the original seed sequence and append newer replay versions.
+    for versions in ((1, 2, 3, 4, 5, 6, 7), (8,)):
+        for seed in seeds if seeds is not None else [None]:
+            for count in (8, 9, 10, 12):
+                roles = dict.fromkeys(role.value for role in get_role_configuration(count))
+                for version in versions:
+                    for choice in ("watch", None, *roles):
+                        watch = choice == "watch"
+                        yield {
+                            "seed": seed if seed is not None else (index * 2654435761) & 0xFFFFFFFF,
+                            "count": count,
+                            "mode": "watch" if watch else "play",
+                            "role": None if watch else choice,
+                            "bot_version": version,
+                            "moves": [],
+                        }
+                        index += 1
 
 
 def replay_fixtures():
+    for speech in ("我是预言家，第一夜我验了2号，是查杀。", "我是预言家，查杀2号吗？", "我是预言家，2号金水。"):
+        yield {
+            "seed": 60003,
+            "count": 9,
+            "mode": "play",
+            "role": "Seer",
+            "bot_version": 8,
+            "moves": [
+                {"option": "divine:2"},
+                {"option": "stay"},
+                {"option": "vote:3"},
+                {"option": "talk", "speech": speech},
+                {"option": "vote:2"},
+            ],
+        }
     # A one-vote counterfactual and a question from a public Pages playthrough.
     opening = [{"option": "stay"}, {"option": "vote:3"}, {"option": "talk", "speech": "我怀疑3号。"}]
     for reply in ("cite:23", "pass"):

@@ -1,12 +1,12 @@
 import { publicStance } from "./bot.js";
 
-export function hearingPlan(events, day, human, voters, alive) {
+export function hearingPlan(events, day, human, voters, alive, version) {
     if (!alive.has(human)) return null;
     const positions = new Map();
     for (const event of events) {
         if (!voters.has(event.actor) || event.day !== day || event.kind !== "speech" ||
             event.private || event.addressed || !["DAY_SPEECH", "DAY_SHERIFF_CLOSING"].includes(event.phase)) continue;
-        const subject = event.retort || event.pledge || publicStance(event.text);
+        const subject = event.retort || event.pledge || publicStance(event.text, version);
         if (subject && subject !== event.actor) positions.set(event.actor, { subject, seq: event.seq });
     }
     const recent = [...positions].sort((a, b) => b[1].seq - a[1].seq);

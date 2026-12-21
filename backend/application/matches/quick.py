@@ -10,6 +10,7 @@ from backend.agent_harness.contracts import ResolvedAction
 from backend.application.matches.timeline import project_timeline
 from backend.domains.werewolf.decision_adapter import WerewolfDecisionAdapter
 from backend.domains.werewolf.table_bot import choose_move
+from backend.domains.werewolf.table_bot import report_text
 from backend.domains.werewolf.table_hearing import hearing_plan
 from backend.domains.werewolf.table_roleplay import council
 from backend.domains.werewolf.table_roleplay import numbers
@@ -70,7 +71,7 @@ class _LocalAdapter(WerewolfDecisionAdapter):
         return self.public + self._reasoning_events(view.private_events)
 
 
-CURRENT_BOT_VERSION = 7
+CURRENT_BOT_VERSION = 8
 
 
 class QuickTable(WerewolfGame):
@@ -245,7 +246,7 @@ class QuickTable(WerewolfGame):
             if any(
                 e["type"] == "CHAT_MESSAGE"
                 and e["payload"]["actor_id"] == p
-                and re.search("我是预言家|我跳预言家", e["payload"]["speech"])
+                and re.search("我[是跳]预言家", report_text(e["payload"]["speech"], self.bot_version))
                 for e in view.public_events
             )
         ]
@@ -301,7 +302,7 @@ class QuickTable(WerewolfGame):
             self.citation = None
             voters = {p.seat for p in self._eligible_day_voters()}
             alive = {p.seat for p in self.state.alive_players}
-            plan = hearing_plan(self._timeline(), self.state.day, self.human, voters, alive)
+            plan = hearing_plan(self._timeline(), self.state.day, self.human, voters, alive, self.bot_version)
             if plan:
                 self._set_phase(Phase.DAY_VOTE)
                 challenger, evidence = plan

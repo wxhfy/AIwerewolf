@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { compareBoards, sample } from "./balance.mjs";
 
-const reports = compareBoards(0, 8, 6, 7);
+const reports = compareBoards(0, 8, 7, 8);
 assert.deepEqual(reports.map(r => r.seats), [8, 9, 10, 12]);
 for (const { seats, baseline, candidate, wolfToVillage, villageToWolf } of reports) {
     for (const result of [baseline, candidate]) {
@@ -16,6 +16,6 @@ for (const { seats, baseline, candidate, wolfToVillage, villageToWolf } of repor
     }
     assert.equal(candidate.villageWins - baseline.villageWins, wolfToVillage - villageToWolf);
 }
-assert.deepEqual(sample(8, 42, 7), sample(8, 42, 7));
+assert.deepEqual(sample(8, 42, 8), sample(8, 42, 8));
 for (const invalid of [[-1, 1], [2**32 - 1, 2], [0, 0], [0, 1.5], [0, 1, 6, 999]])
     assert.throws(() => compareBoards(...invalid));

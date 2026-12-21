@@ -28,8 +28,18 @@ function decimalDigit(char) {
 
 export const digits = text => text.replace(/\p{Nd}/gu, decimalDigit);
 
-export function publicStance(text) {
-    return Number([...digits(numbers(text)).matchAll(stance)].at(-1)?.[2]) || null;
+// Parse the speaker's own declaration. Never rewrite the recorded speech.
+export function report(text, version = 7) {
+    if (version < 8) return text;
+    if (/(?:如果|假如|要是|[说“「])\s*我[是跳]预言家|^我[是跳]预言家。?[^。！!]*[？?]|撤回|说错|收回|口误|不对/.test(text))
+        return text.replace(/我[是跳]预言家。?[^。！!？?]*/g, "");
+    return text.replace(/^我[是跳]预言家[。，,:：\s]*我?(?:昨[晚夜]|首夜|第[一二三四五六七八九十\d]+夜)?我?((?:查验|验|查)[了过出到]?)?\s*(\d{1,2})\s*号[，,\s]*(?:结果)?是?(查杀|金水|好人|狼人?)(?=[。！!，,；;]|$)/, (line, verb, seat, result) =>
+        !verb && !/查杀|金水/.test(result) ? line :
+        "我是预言家，" + (/金水|好人/.test(result) ? "验了" + seat + "号，是好人" : "查杀" + seat + "号"));
+}
+
+export function publicStance(text, version) {
+    return Number([...report(digits(numbers(text)), version).matchAll(stance)].at(-1)?.[2]) || null;
 }
 
 function observe({ events, day, me, players, version }) {
@@ -80,7 +90,7 @@ function observe({ events, day, me, players, version }) {
             }
         }
         if (kind !== "speech") continue;
-        const text = digits(personality ? numbers(event.text) : event.text);
+        const text = report(digits(personality ? numbers(event.text) : event.text), version);
         const current = event.day === day;
         if (debate) {
             if (current) spoken.add(actor);
@@ -102,10 +112,10 @@ function observe({ events, day, me, players, version }) {
                 }
             }
         }
-        const key = signature(text);
+        const key = signature(version >= 8 ? event.text : text);
         if (current) today.add(key);
         if (actor === me.seat) mine.add(key);
-        const seer = text.includes("我是预言家") || text.includes("我跳预言家");
+        const seer = /我[是跳]预言家/.test(text);
         if (seer) {
             claims.add(actor);
             const good = legacy ? /验了(\d+)号，是好人/g : /验了\s*(\d{1,2})\s*号[，,]\s*是好人/g;

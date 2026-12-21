@@ -2,7 +2,7 @@
 // state survives a call. parity.py exercises the same command log in Python.
 import { profile, council, numbers } from "./roleplay.js";
 import { Random } from "./rng.js";
-import { chooseMove, digits } from "./bot.js";
+import { chooseMove, digits, report } from "./bot.js";
 import { optionsFor } from "./options.js";
 import { segments } from "./speech.js";
 import { hearingPlan } from "./hearing.js";
@@ -19,11 +19,13 @@ const seatOf = p => p.seat;
 const button = id => ({ id, type: id, target: null });
 const pause = Symbol("waiting for user");
 
+function fail(message) { throw new Error(message); }
+
 function deal({ count, role, mode, seed }) {
-    if (!Object.hasOwn(roles, count) || !["play", "watch"].includes(mode)) throw new Error("Invalid table");
+    if (!Object.hasOwn(roles, count) || !["play", "watch"].includes(mode)) fail("Invalid table");
     const deck = roles[count].split(" ");
     if (role) {
-        if (mode !== "play" || !deck.includes(role)) throw new Error("Invalid role");
+        if (mode !== "play" || !deck.includes(role)) fail("Invalid role");
         deck.splice(deck.indexOf(role), 1);
     }
     new Random(seed).shuffle(deck);
@@ -81,7 +83,7 @@ class Table {
         const move = this.moves[this.cursor++];
         const option = options.find(item => item.id === move.option);
         const speech = (move.speech ?? "").trim();
-        if (!option || ["talk","press"].includes(option.type) !== Boolean(speech) || [...speech].length > 140) throw new Error("Illegal move");
+        if (!option || ["talk","press"].includes(option.type) !== Boolean(speech) || [...speech].length > 140) fail("Illegal move");
         return { option, speech };
     }
 
@@ -123,7 +125,7 @@ class Table {
         const edit = this.edits[this.applied];
         if (edit?.day !== day || (edit.round ?? "night") !== round || edit.seat !== seat) return base;
         const option = options.find(o => o.id === edit.option);
-        if (!option || option.id === base.option.id) throw new Error("Invalid replay move");
+        if (!option || option.id === base.option.id) fail("Invalid replay move");
         this.applied++;
         return { option, speech: "" };
     }
@@ -186,7 +188,7 @@ class Table {
         const options = optionsFor(kind, player, this.players, this.state);
         const targets = options.map(o => o.target).filter(Boolean);
         const claims = targets.filter(p => this.visible(player.seat).some(e => e.kind === "speech" && e.actor === p &&
-            /我是预言家|我跳预言家/.test(e.text)));
+            /我[是跳]预言家/.test(report(e.text, this.version))));
         const discuss = (order, actor, target) => council(order, actor, target, pack, claims, (tag, speaker, seat, text) => {
             this.emit("whisper", speaker, seat, text, pack);
             this.history.at(-1).event.order = tag;
@@ -313,7 +315,7 @@ class Table {
             const edited = votes.find(v => v.actor === fork.vote.actor);
             if (!edited || edited.target !== fork.vote.target ||
                 !optionsFor("VOTE", this.player(edited.actor), this.players, this.state).some(o => o.target === fork.target)) {
-                throw new Error("Invalid ballot");
+                fail("Invalid ballot");
             }
             edited.target = fork.target;
             this.boundary = this.visible(this.human).length + votes.length;
@@ -366,7 +368,7 @@ class Table {
     hearing(voters) {
         this.citation = null;
         const plan = hearingPlan(this.visible(this.human), this.state.day, this.human,
-            new Set(voters.map(seatOf)), new Set(this.alive.map(seatOf)));
+            new Set(voters.map(seatOf)), new Set(this.alive.map(seatOf)), this.version);
         if (!plan) return;
         const line = (actor, hearing, text, data) => {
             this.emit("speech", actor, null, text);
@@ -452,7 +454,7 @@ class Table {
     }
 
     snapshot() {
-        if (this.cursor !== this.moves.length) throw new Error("Unexpected move after game end");
+        if (this.cursor !== this.moves.length) fail("Unexpected move after game end");
         const players = this.players.map(p => {
             const known = !this.human || p.seat === this.human || (wolf(this.player(this.human)) && wolf(p));
             const name = p.seat === this.human ? "你" : names[p.seat - 1];
@@ -480,16 +482,16 @@ export function playTurn(game) {
 export function compareBranches(game, table, seq, target, plan) {
     const vote = table.events[seq - 1];
     if (!table.winner || vote?.kind !== "vote" || vote.phase !== "DAY_VOTE" ||
-        !["放逐", "加赛"].includes(vote.text) || vote.target === target) throw new Error("Invalid edit");
+        !["放逐", "加赛"].includes(vote.text) || vote.target === target) fail("Invalid edit");
 
     const point = plan?.explore;
     if (plan) {
         let last = 3 * vote.day + (vote.text === "加赛" ? 2 : 1);
-        if (!["control", "changed"].includes(plan.path)) throw new Error("Invalid path");
+        if (!["control", "changed"].includes(plan.path)) fail("Invalid path");
         for (const edit of point ? [...plan.edits, point] : plan.edits) {
             const stage = ["night", "vote", "pk"].indexOf(edit.round ?? "night");
             const next = 3 * edit.day + stage;
-            if (stage < 0 || next <= last) throw new Error("Expected one change per later round");
+            if (stage < 0 || next <= last) fail("Expected one change per later round");
             last = next;
         }
     }
@@ -509,8 +511,8 @@ export function compareBranches(game, table, seq, target, plan) {
         const expected = table.events.slice(0, branch.boundary);
         expected[seq - 1] = { ...vote, target: choice };
         if (!branch.boundary || !branch.winner ||
-            JSON.stringify(events.slice(0, branch.boundary)) !== JSON.stringify(expected)) throw new Error("Replay mismatch");
-        if (branch.edits && branch.applied !== branch.edits.length) throw new Error("Move not reached");
+            JSON.stringify(events.slice(0, branch.boundary)) !== JSON.stringify(expected)) fail("Replay mismatch");
+        if (branch.edits && branch.applied !== branch.edits.length) fail("Move not reached");
         return {
             ...(branch.edits ? {
                 night_choices: branch.nightChoices, ballot_choices: branch.ballotChoices, attacks: branch.attacks,
@@ -524,7 +526,7 @@ export function compareBranches(game, table, seq, target, plan) {
         const arm = pair[plan.path];
         const pick = [...arm.night_choices, ...arm.ballot_choices].find(c =>
             c.day === point.day && c.seat === point.seat && (c.round ?? "night") === (point.round ?? "night"));
-        if (!pick) throw new Error("Move not reached");
+        if (!pick) fail("Move not reached");
         arm.alternatives = pick.options.filter(o => o !== pick.base).map(option => {
             const { winner, events, attacks } = simulate(plan.path === "control" ? vote.target : target,
                 plan.path, [...plan.edits, { ...point, option }]);

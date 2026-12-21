@@ -19,9 +19,33 @@ _STANCE = re.compile(
 )
 
 
-def public_stance(text: str) -> int | None:
+# Normalize only an explicit first-person report in the bot's own copy.
+# Keep the spoken line, the journal and all earlier replay versions unchanged.
+_REPORT = re.compile(
+    r"^我[是跳]预言家[。，,:：\s]*我?(?:昨[晚夜]|首夜|第[一二三四五六七八九十\d]+夜)?我?"
+    r"((?:查验|验|查)[了过出到]?)?\s*(\d{1,2})\s*号[，,\s]*(?:结果)?是?(查杀|金水|好人|狼人?)(?=[。！!，,；;]|$)"
+)
+
+
+def report_text(text: str, version: int) -> str:
+    if version < 8:
+        return text
+    if re.search(
+        r"(?:如果|假如|要是|[说“「])\s*我[是跳]预言家|^我[是跳]预言家。?[^。！!]*[？?]|撤回|说错|收回|口误|不对", text
+    ):
+        return re.sub(r"我[是跳]预言家。?[^。！!？?]*", "", text)
+    if not (claim := _REPORT.match(text)):
+        return text
+    verb, seat, result = claim.groups()
+    if not verb and result not in ("查杀", "金水"):
+        return text
+    report = f"验了{seat}号，是好人" if result in ("金水", "好人") else f"查杀{seat}号"
+    return "我是预言家，" + report + text[claim.end() :]
+
+
+def public_stance(text: str, version: int = 7) -> int | None:
     # Reuse the direct-statement grammar for selectable public evidence.
-    calls = _STANCE.findall(numbers(text))
+    calls = _STANCE.findall(report_text(numbers(text), version))
     return int(calls[-1][1]) if calls else None
 
 
@@ -245,7 +269,7 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
                         recent.append((speaker, accused))
             continue
         if personality:
-            text = numbers(text)
+            text = report_text(numbers(text), version)
         if debate:
             debate.hear(event, day, me["id"], by_seat, text)
         claims_seer = "我是预言家" in text or "我跳预言家" in text

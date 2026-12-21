@@ -3,7 +3,7 @@
 from backend.domains.werewolf.table_bot import public_stance
 
 
-def hearing_plan(events, day, human, voters, alive):
+def hearing_plan(events, day, human, voters, alive, version=7):
     if human not in alive:
         return None
     positions = {}
@@ -18,7 +18,7 @@ def hearing_plan(events, day, human, voters, alive):
             or event.get("addressed")
         ):
             continue
-        subject = event.get("retort") or event.get("pledge") or public_stance(event["text"])
+        subject = event.get("retort") or event.get("pledge") or public_stance(event["text"], version)
         if subject and subject != actor:
             positions[actor] = (subject, event["seq"])
     recent = sorted(positions, key=lambda actor: positions[actor][1], reverse=True)
