@@ -3,7 +3,7 @@
 import { getViewer, Viewer } from "@/lib/viewer";
 import { browserOnly } from "@/components/table/transport";
 import Link from "next/link";
-import { ReactNode, useEffect, useRef, useState } from "react";
+import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon, Sigil } from "./Icon";
 import { historyList, Role, roles, wolf } from "./model";
 import { chime, silence, soundEnabled } from "./sound";
@@ -13,7 +13,8 @@ export { chime };
 
 export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  // The first Escape after opening must reach the dialog, even before the next paint.
+  useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
     return () => dialog.close();

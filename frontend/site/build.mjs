@@ -3,6 +3,7 @@ import { prepareArt } from "./art.mjs";
 import { build, transform } from "esbuild";
 import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import postcss from "postcss";
 import tailwind from "tailwindcss";
 import { fileURLToPath } from "node:url";
@@ -56,8 +57,8 @@ writeFileSync(
     [
         "Moon Village — https://github.com/wxhfy/AIwerewolf",
         read("../../LICENSE"),
-        "React, ReactDOM, Scheduler",
-        read("../node_modules/react/LICENSE"),
+        "Preact",
+        read("node_modules/preact/LICENSE"),
         "Tailwind CSS",
         read("../node_modules/tailwindcss/LICENSE"),
         "idb",
@@ -72,11 +73,15 @@ await build({
     bundle: true,
     minify: true,
     jsx: "automatic",
+    charset: "utf8",
     platform: "browser",
     tsconfig: "../tsconfig.json",
     external: ["/moon/*"],
     define: { "process.env.NODE_ENV": '"production"', "process.env.NEXT_PUBLIC_BACKEND_ORIGIN": '""' },
     alias: {
+        // Only Pages uses the compatibility renderer. Next.js keeps React.
+        "react-dom": "preact/compat",
+        react: "preact/compat",
         "next/link": "./navigation.jsx",
         "next/navigation": "./navigation.jsx",
         "next/image": "./image.jsx",
@@ -84,6 +89,9 @@ await build({
         "@/lib/viewer": "./store.js",
     },
 });
+// Block accidental inclusion of a second renderer in the Pages download.
+const gameBytes = gzipSync(readFileSync("dist/game.js")).length;
+if (gameBytes > 64 * 1024) throw new Error("Pages game.js exceeds 64 KiB gzipped: " + gameBytes);
 const reset = await postcss([tailwind({ content: [{ raw: "<body/>", extension: "html" }] })]).process(
     "@tailwind base;",
     { from: undefined },
@@ -124,7 +132,7 @@ writeFileSync(
     "const VERSION=" + JSON.stringify(version) + ", FILES=" + JSON.stringify(integrity) + ";\n" +
     "const PACKS=" + JSON.stringify(packs) + ";\n" + worker,
 );
-console.log("Pages", version, files.length, "assets");
+console.log("Pages", version, files.length, "assets, game.js gzip", gameBytes, "bytes");
 
 // Publish the optional film outside FILES. Let the host serve byte ranges
 // and keep the game cache version independent of edits to the recording.

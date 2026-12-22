@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "esbuild": "0.25.12",
-    "idb": "8.0.3"
+    "idb": "8.0.3",
+    "preact": "10.29.8"
   }
 }

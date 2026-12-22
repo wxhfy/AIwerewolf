@@ -70,6 +70,8 @@ flowchart TD
     SW -->|完成安装并接管页面| Ready[可以离线重开]
 ```
 
+Pages 的 [esbuild 配置](site/build.mjs)把 `react` 和 `react-dom` 映射到 `preact/compat`，中文文案直接按 UTF-8 打包。主脚本 gzip 后限 64 KiB，规则 Worker 未压缩限 48 KiB。两项均由构建时检查。Next.js 服务版继续使用 React。两端共用的弹窗在浏览器绘制前打开，让首个 Escape 可以关闭弹窗。
+
 首段 HTML 同时预加载主脚本并启动规则 Worker。若规则先于正文到达，入口暂存就绪或错误信号，主脚本接管同一个 Worker。用[分段响应测试](site/first-packet.mjs)扣住正文，核对提前就绪、失败重试和首次入座的启动次数。
 
 进度条按点灯、样式、大厅、规则四个信号计数，每项四分之一。主脚本就绪是挂载大厅的前提，不额外占一格。用户提前进入大厅时仍可能在等规则。排查慢网可分别看[入口测试](site/entry-smoke.mjs)、[规则延迟](site/slow-start.mjs)和[离线升级](site/cache-smoke.mjs)。

@@ -52,7 +52,7 @@ function App() {
   return <Lobby />;
 }
 createRoot(document.getElementById("root")).render(<App />);
-// A fast worker can finish before React mounts. Give the visible images the
+// A fast worker can finish before the lobby mounts. Give the visible images the
 // connection first, without making offline installation depend on a stuck image.
 const lobbyMounted = new Promise(resolve => window.addEventListener("moon-mounted", resolve, { once: true }));
 const firstView = Promise.all([rulesReady, lobbyMounted]).then(() => {
