@@ -265,6 +265,11 @@ def test_stable_model_choice_is_the_only_shadow_vote_eligible_for_local_continua
     future = shadow["vote_futures"]
     assert future["cases"] == int(case == "towards")
     assert future["unverified"] == int(case == "missing_point")
+    contexts = shadow["vote_contexts"]
+    assert sum(row["target_gain"] for row in contexts) == counts["stable_changed"]
+    assert all(row["role"] == "Seer" and not row["target_loss"] and not row["target_same"] for row in contexts)
+    for key in ("unverified", "favored_advice", "favored_control", "reaction_tested", "reaction_sensitive"):
+        assert sum(row[key] for row in contexts) == future[key]
     if case == "truncated":
         assert shadow["issues_by_arm"] == {"hidden": {"truncated": 1}}
     assert future["runs"] == 3 * future["cases"]
@@ -342,3 +347,34 @@ def test_a_changed_action_space_is_never_resampled(tmp_path, monkeypatch):
     shadow = report["advice_shadow"]
     assert shadow["excluded"]["unverified"] > 0
     assert not shadow["totals"]["calls"]
+
+
+def test_cloud_budget_covers_each_complete_call_once_across_two_games_and_replays(tmp_path, monkeypatch):
+    from scripts.experiments.track_b_model_pair import CloudPacer
+
+    monkeypatch.setenv("SILICONFLOW_API_KEY", "fixture-shadow-test")
+    monkeypatch.setattr(DeepSeekClient, "complete", _fake)
+    budgets = []
+
+    def record(self, client, messages, **params):
+        budgets.append(self)
+        return client.complete(messages, **params)
+
+    monkeypatch.setattr(CloudPacer, "complete", record)
+    opts = options(
+        tmp_path,
+        siliconflow=True,
+        model="Qwen/Qwen2.5-7B-Instruct",
+        model_revision="test",
+        cloud_tpm=43500,
+        shadow_decisions=3,
+    )
+    result = experiment.run(opts, *snapshot())
+    official, replays = result["cloud_calls"]["requests"], result["advice_shadow"]["cloud_calls"]["requests"]
+    assert official > 0 and replays > 0
+    assert len(budgets) == official + replays and len(set(budgets)) == 1
+    assert result["conditions"]["cloud_tpm"] == budgets[0].tpm == 43500
+    opts.cloud_tpm = 43000
+    with pytest.raises(ValueError):
+        experiment.run(opts, *snapshot())
+    assert len(budgets) == official + replays

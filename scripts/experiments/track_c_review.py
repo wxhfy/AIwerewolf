@@ -25,10 +25,17 @@ def _load(folder):
     return header, games
 
 
-def review(trial, holdout=None, *, diagnostics=False):
+def review(trial, holdout=None, *, diagnostics=False, screen=False):
     from backend.eval.advice_promotion import assess
 
-    return assess(_load(trial), _load(holdout) if holdout else None, diagnostics=diagnostics)
+    batch = _load(trial)
+    result = assess(batch, _load(holdout) if holdout else None, diagnostics=diagnostics)
+    if screen:
+        from backend.eval.advice_context import vote_screen
+
+        # The independent holdout must never inform which contexts to filter.
+        result["vote_screen"] = vote_screen(batch)
+    return result
 
 
 def main(argv=None):
@@ -38,10 +45,15 @@ def main(argv=None):
     parser.add_argument(
         "--diagnostics", action="store_true", help="Report paired evidence subsets without changing the verdict"
     )
+    parser.add_argument(
+        "--vote-screen",
+        action="store_true",
+        help="Recompute vote contexts from trial receipts alone (requires shadow decisions)",
+    )
     args = parser.parse_args(argv)
     os.environ["AIWEREWOLF_SKIP_DOTENV"] = "true"
     try:
-        result = review(args.trial, args.holdout, diagnostics=args.diagnostics)
+        result = review(args.trial, args.holdout, diagnostics=args.diagnostics, screen=args.vote_screen)
     except (OSError, KeyError, TypeError, ValueError, AttributeError):
         parser.error("Invalid evidence or incompatible trial directories")
     print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2))

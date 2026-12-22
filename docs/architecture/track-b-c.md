@@ -39,6 +39,8 @@ Track B 用已执行的事件解释本局表现。Track C 从符合条件的决�
 - 非法、兜底与修复率分别以有明确记录的动作数为分母，缺失不补零。一次响应可能产生救、毒两条动作。同局同席按请求 ID 去重，没有 ID 时逐条计数。用量和时延分别统计，重复记录中指标冲突时只排除冲突项。覆盖率分母包含未测请求，P50、P95 只用已观测值。记录可能不含内部重试，不能用来核算总费用。
 - `/api/leaderboard` 的复盘评分榜另按计分版本拆分。不要把评分、按席位的角色战绩和按阵营的诊断胜率合并比较。
 
+如果没有加分项或致命失误能解释转折，复盘会尝试核对最后一次公开出局、公开终局裁决和终局阵容。可以解释人数追平、普通村民或神职全部出局、最后一狼出局。保留两条事件引用，影响值为零，不给个人记功。缺少公开证据、人数对不上或天数上限结束时不生成，审核规则照常生效。
+
 ## 决策证据
 
 [复盘规则](../../backend/eval/track_b.py)和[逐步评分输入](../../backend/eval/post_game.py)共用执行证据匹配。先按天、阶段、行动者、动作建立有序队列，跳过当时已见的旧记录，然后核对目标或发言。`evidence_event_ids` 记录真正匹配的执行事件。
@@ -417,6 +419,25 @@ python -m scripts.experiments.track_b_model_pair compare --a "$run/qwen" --b "$r
 
 这些是赛后可验证的局部结果。玩家当时未必知道目标身份。试算不改胜负、席位分或 Track C 策略，也不会把终局身份传回模型。
 
+### 座次和选项顺序对照
+
+[公开投票试验](../../scripts/experiments/public_vote_probe.py)用村民视角构造九人局，固定空白开局、单人报查杀、金水被带票、同一人首日报两个目标四种情形。每组轮换九次座位，让发言者、目标和投票人都坐过每个位置。只用合成发言，不读取真人局。
+
+```bash
+python -m scripts.experiments.public_vote_probe --rotations 1 --siliconflow \
+  --model Qwen/Qwen2.5-7B-Instruct --cloud-tpm 43500
+```
+
+每个场景按原序、倒序、原序请求，下一组换成倒序、原序、倒序。一次轮换包含 108 次决策，修复或重试可能增加请求。任何一次失败、修复、接管或改选都剔除整组。前后两次不一致记入 `unstable_repeat`，一致但中间不同记入 `order_sensitive`。三次相同再区分投报验者、目标和其他席。空白局看位置分布，没有标准答案。这个诊断只能提示顺序敏感，无法排除模型自身波动。
+
+单步试验在创建客户端时单独设置读超时上限。默认本机模型 165 秒，硅基流动 90 秒，可用 `LLM_TIMEOUT_SECONDS` 收紧上限。每手的剩余时间仍然有效，正常对局的设置不变。
+
+无工具调用时，只有预言家本人在收到的上下文中仍有已确认的同夜查杀，且该玩家仍可投，才会提示对应的投票编号。女巫的思考和执行使用同一套座号。[规则引擎](../../backend/engine/visibility.py)只允许袭击非狼席位，因此女巫可以从合法救人选项判断刀口阵营，无法仅凭这一点推断具体角色。无守卫时提示单救的编号与留药的代价。解药用完后没有救人选项，不能从选项读出刀口。有守卫的配置会提醒同守同救的规则，守护目标对女巫保密。平台只接受原行动列表中的完整组合，一次救人兼用毒仍是一项决策。
+
+[争议线索](../../backend/domains/werewolf/public_disputes.py)只取本人可见的公开发言和已公布的放逐首轮票。已撤回的报票、其他人的转述、私聊和警长票不作为违约依据。好人可以质疑超出可用夜数的报验、两次身份说法不同，或与公开翻牌冲突的证词。亲验优先，旁人报验仍可能是悍跳。没有任何证据的默认分不会形成投票嫌疑榜。
+
+无证据、全体其他存活者都可投且没有预判票型的好人投票，使用公开名单和天数确定排列，让不同席位轮流占据首尾。只对无工具的座号投票生效。角色、座号与行动仍按原映射校验。每个位置均匀出现不代表每个座号会被模型均匀选中。
+
 ### 用复盘建议对战
 
 [历史抽取器](../../scripts/experiments/learned_snapshot.py)只读打开已冻结的 SQLite 快照，在临时内存库重放准入和召回。每条候选至少有两个不同阵容的合格来源，同局副本不增加样本量。仅使用已审核、学习完成、来源可核实且符合角色和阶段白名单的通用建议。保留原库和快照，实验目录只保存匿名来源摘要、版本指纹与统计。
@@ -427,6 +448,8 @@ python -m scripts.experiments.track_c_learned /path/to/finished.sqlite \
   --output "$trial" --seed 1301 --pairs 10 --players 9 --context-tokens 12000 \
   --siliconflow --model Qwen/Qwen2.5-7B-Instruct --model-revision "qwen-alias-$(date +%F)"
 ```
+
+使用硅基流动前请在个人环境设置 `SILICONFLOW_API_KEY`，按[服务商定价](https://www.siliconflow.cn/pricing)确认模型和额度。可在 `track_c_learned` 与 `track_b_model_pair` 的云端命令增加 `--cloud-tpm 43500`。这是实验预算示例，默认关闭。每次按服务商返回的总 token 数安排下一次请求，响应时间计入间隔。失败或无用量时预留 4096 token，排队时间从本手期限扣除。同一进程的多个座位、修复调用和赛后复测共用预算。不同进程及 SDK 内部重试不共享这一排队机制，同一个模型请串行跑不同版本。断点会核对预算。
 
 启动前按座次和身份核对牌组。与学习来源重复或不同评测种子发出相同牌组时，命令会在请求模型前退出。通过检查的牌组数记在 `sources.held_out_lineups`。同一模型使用两种策略，每个种子交换阵营，十组共二十局。基线不带建议。候选只在匹配角色和阶段时收到建议，不能代替模型改选。报告中的 `tips_requested` 记录请求附带条数，`tips_in_prompt` 记录通过上下文裁剪并随模型决策返回的条数，`baseline_tips` 应为零。看到建议不能证明采纳。胜率区间和配对符号检验以种子为单位。没有独立回归和采纳证据时保留基线，有兜底、非法动作、风险标记或模型来源缺失时拒绝候选。工具不写回线上策略。它与下文有显式改选的手写策略对战分开统计。
 
@@ -449,6 +472,8 @@ python -m scripts.experiments.track_c_learned /path/to/finished.sqlite \
 
 在 `balance.village_exchange` 中，`weigh` 表示待核实，`challenge` 表示有疑点，`concentrate` 表示可考虑集票，`protect` 表示有金水证词。各模式下 `*_ballots` 是可核实的模型首轮实投，`*_hits` 是投狼票，`*_accused` 是投给报验中被指控者的票。后两项可能不同。跨日跟进看 `continued_ballots` 与 `continued_hits`，它们是上述模式的子集。加赛、模拟、干预、修复和未匹配上公开票的回执不计入成绩。预言家初答失败时按 `invalid_*` 分开查截断、格式、意图冲突、非法动作和传输错误。
 
+新实验另存 `games[].exits`，跨局对战在 `balance.exits` 汇总。只计与终局状态一致的实际死亡，按 `attack`、`milk_through`、`poison`、`vote`、`hunter`、`boom` 分开，后缀是**出局者**的阵营。比如 `hunter_village` 是猎人开枪带走好人。`first_night_*` 是首夜刀口、同守同救或毒药造成的死亡子集，不含开枪连带死亡，不能再累加。缺少证据返回 `null`。仅在有效统计里，未出现的类别可按零处理。
+
 ### 同一行动的有无建议对照
 
 在上面的跨局对战命令加 `--shadow-decisions 6`，并换空目录。每局结束后选择至多六次可核实的决策，每次最多额外请求三次模型，不含 SDK 重试。默认关闭。查看 `advice_shadow`，它有独立的调用回执，不能合并到正式决策数。
@@ -463,6 +488,37 @@ python -m scripts.experiments.track_c_learned /path/to/finished.sqlite \
 
 报验诊断查看 `balance.village_exchange` 的 `delivery_*`、`initial_*`、`final_*` 与 `trace_unverified`。预言家可选择报验、保留或自行发言，只有明确选择报验时系统才按本人查验组织发言。其他玩家看到的是公开证词。被质询时优先回应，已出局者的公开证词可被核对。送达不保证报验，报验不保证被采信。
 
+### 改票后对方也会变招
+
+`ballot_futures.cases[].reaction_study` 使用相同投票点和三组种子，对原投、改投分别续演。保留原本三组 `paths`，再用以下夜间应对重算。没有合法的不同动作时，沿用相同轨迹。
+
+| 变化 | 只用当事人当时看得到的依据 |
+| --- | --- |
+| `wolf_pressure` | 狼队在合法刀口中优先找前一天最终轮投过狼队的人，发生加赛则用加赛票 |
+| `village_rescue` | 可救时女巫优先救人，毒药目标前一天最终轮不足两张票时暂缓。守卫优先保护唯一存活的公开报验者，仍要满足守护限制 |
+| `both` | 双方都按上面的方式调整，后续夜晚可继续回应 |
+
+先看 `tested`，至少有一条路线可以实际换招才算。只要某组从翻盘变成没有翻盘、从没有翻盘变成翻盘，或方向相反，就记 `sensitive`。两条路线同时从狼胜变成好人胜，不会改变这一票的相对作用。`robust_reversal` 要求确有反制机会、原先三组都同向逆转，而且每种应对下仍然如此。它仅代表这些本地策略的结果。不能当作实战胜率、模型重打或新训练样本。
+
+### 按投票场景筛选建议
+
+带 `--shadow-decisions` 的新批次会写出 `advice_shadow.vote_contexts`。按实际进入模型的投票视角区分亲验、查杀、金水、争议、首日或后续无报验、狼队和加赛。每条记录先核对角色与建议送达，再看稳定改票。赛后核对是否从同阵营改投对手（`target_gain`）或相反（`target_loss`），再比较三组续演和夜间变招。命中率和最终胜负分开记。
+
+```bash
+# 只读原始逐局记录，重新核对，不能用留出集来选择要暂停的建议
+python -m scripts.experiments.track_c_review --trial "$trial" --diagnostics --vote-screen
+# 如有需要暂停的场景，用新牌组试验。人数、模型和版本等参数须与原批相同
+next_trial=$(mktemp -d)
+python -m scripts.experiments.track_c_learned /path/to/finished.sqlite \
+  --output "$next_trial" --seed 1401 --pairs 10 --players 9 --context-tokens 12000 \
+  --siliconflow --model Qwen/Qwen2.5-7B-Instruct --model-revision "$revision" \
+  --cloud-tpm 43500 --shadow-decisions 6 --screen-from "$trial"
+```
+
+上述示例要求原批也设置相同的 `--cloud-tpm`、`--shadow-decisions` 和 `$revision`。旧批次缺少场景回执时去掉 `--vote-screen`，不能据此筛选。完整来源批中只采用两边都可核实的牌组。同一角色和场景至少两副牌显示命中变差或续演稳定变差，且没有任何有利命中或续演、没有反制敏感样本，才列入 `pause`。相反的证据只记为 `retest`，其他保留 `observe`。三次续演仍只是一副牌。
+
+`--screen-from` 只在下批离线实验移除匹配场景的建议，重新计算提示预算，不改动任何落库经验。有暂停项时更新候选版本，固定来源批、名单和牌组指纹。复核筛选后的候选时，独立回归必须复用同一筛选来源，换全新牌组。禁止把已筛选的批次再次当筛选源。正式晋升条件见下文。
+
 ### 同牌复核不同迭代
 
 对同一模型分别跑各版本，保留各自的 `track_c_learned` 断点目录，再按时间顺序传入[对照工具](../../scripts/experiments/compare_iterations.py)。命令只读磁盘，不请求模型，也没有策略写入权限。
@@ -475,6 +531,8 @@ python -m scripts.experiments.compare_iterations "$baseline" "$round1" "$round2"
 - `village_wins` 是好人赢的局数，`advised_wins` 是收到候选建议的一方赢的局数。`wolf_to_village` 和 `village_to_wolf` 对照前一版同种子、同建议阵营的实战胜方。版本同时改变多个机制，不能据此把胜负变化归功于某一条策略。
 - 每天只统计可以核对的最终一轮放逐，包括加赛。按放逐狼、没有可投的狼、好人没有票、好人无人投中、投中一只但未放逐、投向多只但未放逐分成六类。后两类只数好人投过的不同狼目标。`one_vote_flip` 表示某个好人改一票就能当轮放逐狼，`consolidation_flip` 要求改前改后两只狼都已有好人票。这两项是子集，不能和六类相加，也不代表最终翻盘。
 - 模拟路线按改票案例和配对次数分别统计。建议是否值得晋升仍须在同一程序版本下做下面的审查，不能拿开发期间反复使用的牌组当独立回归。
+
+比较结果里的 `village_win_delta` 先在同副两局中合计好人胜局变化，再做双侧符号检验。双方各翻一局计一副平手。另保留按局的正反变化数。`reactions` 按投票点统计反制机会、敏感和稳健翻盘。旧记录缺项返回 `null`。使用不同的 `cloud_tpm` 不参与同口径比较。
 
 ### 跨局建议的晋升审查
 
@@ -491,7 +549,8 @@ python -m scripts.experiments.track_c_review --trial "$trial" --holdout "$holdou
 
 - `model_only` 要求两局都没有兜底、非法动作、隐私告警、基线误收建议或模型证据缺失。这里的 `advised_wins` 只指分配到候选的阵营获胜，不保证提示实际送达。
 - `with_replays` 还要求建议来源、角色分数、送达、三次复测与改票续演证据齐全，且两边均有入选决策。没有合格样本的分组返回 `null`，不能解读为零胜或零采纳。
-- `excluded` 以种子列出未进入后一组的原因。`unverified_shadow` 既可能是某次回答需要纠错，也可能是实战承诺等依据无法独立复核。查逐局的 `advice_shadow.issues_by_arm`、`excluded` 和 `advice_alignment` 区分。诊断分组可能有选择偏差。
+- `excluded` 以种子列出未进入后一组的原因。`unverified_shadow` 既可能是某次回答需要纠错，也可能是实战承诺等依据无法独立复核。诊断分组可能有选择偏差。
+- `shadow_gaps` 按种子和候选阵营定位 `unverified_shadow`。例如 `original_unverified` 表示实战行动或判断依据无法核实，`hidden_policy_overridden` 表示第一次去掉建议后触发规则改选，`repeat_policy_overridden` 对应第二次。`incomplete_replays` 表示三次复测没有全部完成，可能和前两项同时出现。`replay_receipt` 表示云端复测回执不完整或含错误。多条原因可能源于同一手，不能相加当作失败手数。进一步核对逐局的 `advice_shadow.issues_by_arm`、`excluded` 和 `advice_alignment`。
 
 | 要回答的问题 | 如何判定 |
 | --- | --- |

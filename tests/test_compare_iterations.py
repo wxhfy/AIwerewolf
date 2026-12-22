@@ -138,3 +138,38 @@ def test_exclusive_ballot_buckets_and_one_vote_subset():
         "consolidation_flip": 1,
         "unverified_days": 1,
     }
+
+
+def test_vote_reactions_are_per_ballot_and_seed_deltas_use_both_arms():
+    a, b = _batch(size=3), _batch(size=3, rev="four")
+    a[1][0]["winner"] = "village"
+    for i in (1, 2, 3):
+        b[1][i]["winner"] = "village"
+    for game in b[1]:
+        game["ballot_futures"] = {
+            "cases": [
+                {"reaction_study": {"tested": True, "sensitive": True, "robust_reversal": False}},
+                {"reaction_study": {"tested": False, "sensitive": False, "robust_reversal": False}},
+            ]
+        }
+    before, after = compare([a, b])["iterations"]
+    assert before["reactions"] is None
+    assert after["reactions"] == {"tested": 6, "sensitive": 6, "robust_reversal": 0}
+    assert after["village_win_delta"] == {"positive_seeds": 1, "negative_seeds": 0, "ties": 2, "paired_sign_p": 1.0}
+    assert (after["wolf_to_village"], after["village_to_wolf"]) == (3, 1)
+    del b[1][-1]["ballot_futures"]["cases"][0]["reaction_study"]
+    assert compare([a, b])["iterations"][1]["reactions"] is None
+
+
+def test_comparison_rejects_conflicting_reaction_claims_or_different_rate_budgets():
+    a, b = _batch(), _batch(rev="four")
+    b[0]["conditions"]["cloud_tpm"] = 40000
+    with pytest.raises(ValueError, match="matching"):
+        compare([a, b])
+    a[0]["conditions"]["cloud_tpm"] = 40000
+    for game in b[1]:
+        game["ballot_futures"] = {
+            "cases": [{"reaction_study": {"tested": False, "sensitive": False, "robust_reversal": True}}]
+        }
+    with pytest.raises(ValueError, match="reaction"):
+        compare([a, b])

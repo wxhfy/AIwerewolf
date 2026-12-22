@@ -11,6 +11,7 @@ import hashlib
 import json
 import sys
 from collections import Counter
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -98,6 +99,8 @@ def vote_future_summary(cases, camp):
         same_winner=0,
         stable_favored_advice=0,
         stable_favored_control=0,
+        reaction_tested=0,
+        reaction_sensitive=0,
     )
     other = "wolf" if camp == "village" else "village"
     for case in cases:
@@ -111,11 +114,13 @@ def vote_future_summary(cases, camp):
             same_winner=case["runs"] - favored - opposed,
             stable_favored_advice=favored == case["runs"],
             stable_favored_control=opposed == case["runs"],
+            reaction_tested=bool(case.get("reaction_study", {}).get("tested")),
+            reaction_sensitive=bool(case.get("reaction_study", {}).get("sensitive")),
         )
     return totals
 
 
-def _game(args, seed, camp, tips):
+def _game(args, seed, camp, tips, paused=(), pacer=None):
     from backend.agent_memory import ActorMemoryService
     from backend.application.agents.harness_runtime import build_harness_runtime
     from backend.engine.models import EventType
@@ -150,9 +155,11 @@ def _game(args, seed, camp, tips):
         from backend.eval.advice_shadow import record_candidates
         from backend.eval.advice_shadow import shadow_game
 
-        wrap = paired.CloudCalls if config["provider"] == "siliconflow" else lambda client: client
+        wrap = partial(paired.CloudCalls, pacer=pacer) if config["provider"] == "siliconflow" else lambda client: client
         recorders = record_candidates(runtime, candidates, wrap)
-    observers = paired.observe_cloud(runtime, config, (p.id for p in players))
+        for actor, recorder in recorders.items():
+            recorder.paused = {rule["scene"] for rule in paused if rule["role"] == candidates[actor]}
+    observers = paired.observe_cloud(runtime, config, (p.id for p in players), pacer)
     game.attach_decision_runtime(runtime)
     state = game.play()
     end = next((e for e in reversed(state.events) if e.type == EventType.GAME_END), None)
@@ -193,11 +200,18 @@ def _game(args, seed, camp, tips):
         def on_vote(row, vote, without_target):
             nonlocal unverified
             pk = bool(vote.payload.get("is_pk_vote"))
+            # Score target direction only after play has ended. A better target does not imply a win.
+            hit = state.player(vote.payload["target_id"]).alignment.value != camp
+            control = state.player(without_target).alignment.value != camp
+            direction = "target_same" if hit == control else "target_gain" if hit else "target_loss"
             try:
-                cases.append(game.compare(vote.day, pk, row.player_id, without_target))
+                case = game.compare(vote.day, pk, row.player_id, without_target)
             except (KeyError, ValueError, RuntimeError):
                 # A missing point or censored local continuation must not cost another real game.
                 unverified += 1
+                return {direction: 1, "unverified": 1}
+            cases.append(case)
+            return {direction: 1, **vote_future_summary([case], camp)}
 
         shadow = shadow_game(state, recorders, config["model"], tips, shadow_limit, seed, on_vote=on_vote)
         shadow["vote_futures"] = dict(vote_future_summary(cases, camp), unverified=unverified)
@@ -216,6 +230,7 @@ def _game(args, seed, camp, tips):
         "village_exchange": village_exchange(state),
         "village_votes": paired.village_votes(state),
         "ballot_futures": game.futures(),
+        "exits": paired.exit_counts(state),
         "lineup": lineup,
         **role_scores(state),
         "cloud_calls": paired.cloud_game_report(observers, rows),
@@ -253,6 +268,7 @@ def balance_summary(games):
         winners.setdefault(game["seed"], set()).add(game["winner"])
     return {
         "endings": dict(Counter(g["ending"] for g in games)),
+        "exits": paired.sum_exits(games),
         "local_futures": {
             "cases": len(forecasts),
             "two_nights_or_more": sum(c["days_forward"] >= 2 for c in forecasts),
@@ -286,6 +302,52 @@ def balance_summary(games):
     }
 
 
+def _screen(folder, header, tips):
+    """Read original game checkpoints only. No paths, advice text or other experiment state enters a prompt."""
+    from backend.eval.advice_context import vote_screen
+    from backend.eval.advice_promotion import held_out_fingerprint
+    from backend.eval.evolution import TournamentRunner
+    from scripts.experiments.track_c_review import _load
+
+    source, games = _load(folder)
+    old, new = source["conditions"], header["conditions"]
+
+    def common(meta):
+        return {k: v for k, v in meta.items() if k not in ("seed", "pairs")}
+
+    def sources(meta):
+        return {k: v for k, v in meta["sources"].items() if k not in ("held_out_lineups", "held_out_fingerprint")}
+
+    if (
+        header["simulated"]
+        or not new["shadow_decisions"]
+        or source.get("screening")
+        or common(old) != common(new)
+        or sources(source) != sources(header)
+        or source["candidate"] != header["candidate"]
+        or len(games) != 2 * old["pairs"]
+    ):
+        raise ValueError("Missing or incompatible screening evidence")
+    seeds = range(new["seed"], new["seed"] + new["pairs"])
+    TournamentRunner.validate_lineups([*range(old["seed"], old["seed"] + old["pairs"]), *seeds], players=new["players"])
+    stats = header["sources"]
+
+    def held_out():
+        return held_out_fingerprint(stats["source_fingerprint"], header["candidate"], new["players"], seeds)
+
+    if stats.get("held_out_fingerprint") != held_out():
+        raise ValueError("Unverified held-out schedule")
+    result = vote_screen((source, games))
+    if not result["verified_pairs"]:
+        raise ValueError("No verified screening pairs")
+    paused = result["paused"]
+    if paused:
+        header["candidate"] = f"{VERSION}-{duel._digest([tips, paused])}"
+        header["sources"] = dict(stats, held_out_fingerprint=held_out())
+    header["screening"] = {"evidence": duel._digest([source, games]), "paused": paused}
+    return paused
+
+
 def run(args, tips, stats):
     from backend.domains.werewolf.lessons import allowed_advice
     from backend.eval.advice_alignment import summarize_alignment
@@ -307,7 +369,9 @@ def run(args, tips, stats):
     shadow_limit = getattr(args, "shadow_decisions", 0)
     if type(shadow_limit) is not int or not 0 <= shadow_limit <= 100 or (simulated and shadow_limit):
         raise ValueError("Use --shadow-decisions 1..100 with an explicit model")
+    pacer = paired.cloud_pacer(args)
     conditions = {
+        **({"cloud_tpm": pacer.tpm} if pacer else {}),
         "shadow_decisions": shadow_limit,
         "players": args.players,
         "seed": args.seed,
@@ -339,6 +403,7 @@ def run(args, tips, stats):
         "candidate": f"{VERSION}-{duel._digest(tips)}",
         "lessons": sum(len(values) for _, _, values in lessons),
     }
+    paused = _screen(args.screen_from, header, tips) if getattr(args, "screen_from", None) else ()
     args.output.mkdir(parents=True, exist_ok=True)
     manifest = args.output / "manifest.json"
     if manifest.exists():
@@ -353,7 +418,7 @@ def run(args, tips, stats):
         if path.exists():
             game = paired._resume(path, run_id, seed, camp)
         else:
-            game = _game(args, seed, camp, tips)
+            game = _game(args, seed, camp, tips, paused, pacer)
             paired._write(path, {"run": run_id, "game": game})
             print(
                 f"seed={seed} camp={camp} model={game['model_decisions']} tips={game['tips_in_prompt']}",
@@ -389,6 +454,10 @@ def run(args, tips, stats):
         }
         shadow["cloud_calls"] = paired.cloud_totals(r["cloud_calls"] for r in reports if r.get("cloud_calls"))
     review = assess((header, games))
+    if shadow_limit:
+        from backend.eval.advice_context import vote_screen
+
+        review["vote_screen"] = vote_screen((header, games))
     seer_votes = _empty_seer_votes()
     for game in games:
         for group, counts in game["seer_votes"].items():
@@ -423,8 +492,15 @@ def main(argv=None):
         metavar="N",
         help="After each game replay up to N eligible decisions with advice and twice without (0..100, default off).",
     )
+    parser.add_argument(
+        "--screen-from",
+        type=Path,
+        help="Pause adverse role-specific vote advice in matching situations using a separate prior trial.",
+    )
     paired.add_model_arguments(parser)
     args = parser.parse_args(argv)
+    if args.screen_from and not args.shadow_decisions:
+        parser.error("--screen-from requires --shadow-decisions")
     if args.shadow_decisions and not (args.siliconflow or args.local_port):
         parser.error("--shadow-decisions requires --local-port or --siliconflow")
     with paired.isolated_experiment(parser, args):

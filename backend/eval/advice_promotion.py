@@ -85,7 +85,16 @@ def _valid_receipt(receipt, expected, *, shadow):
     )
 
 
-def _shadow(game, conditions, gaps, roster):
+def _replay_issues(shadow):
+    """Return fixed labels only. Checkpoint keys may contain arbitrary text."""
+    reasons = {"repair", "speech_rewrite", "truncated", "prompt_mismatch", "missing", "policy_overridden", "unverified"}
+    issues = shadow.get("issues_by_arm") or {}
+    for arm in ("shown", "hidden", "repeat"):
+        for reason in issues.get(arm, {}):
+            yield f"{arm}_{reason if reason in reasons else 'issue'}"
+
+
+def _shadow(game, conditions, gaps, roster, details):
     shadow = game.get("advice_shadow")
     if not shadow:
         gaps.add("missing_shadow")
@@ -112,7 +121,7 @@ def _shadow(game, conditions, gaps, roster):
                     or counts["away"] > _count(seen, "contrary")
                     or seen["eligible"] != seen["aligned"] + seen["contrary"]
                 ):
-                    gaps.add("unverified_shadow")
+                    details.add("alignment_mismatch")
             sums.update(counts)
         if sums != totals:
             raise ValueError("Shadow counts disagree with breakdown")
@@ -132,19 +141,23 @@ def _shadow(game, conditions, gaps, roster):
         (("fresh_divine",), ("NIGHT_SEER_ACTION",)),
     ):
         if sum(checks.get(k, {}).get("opportunities", 0) for k in keys) > sum(phases.get(k, 0) for k in windows):
-            gaps.add("unverified_shadow")
+            details.add("phase_mismatch")
     if totals["selected"] != min(totals["opportunities"], conditions["shadow_decisions"]):
         raise ValueError("Shadow selection disagrees with experiment budget")
-    if (
-        totals["opportunities"] > game["tips_in_prompt"]
-        or totals["calls"] != 3 * totals["selected"]
-        or totals["selected"] != totals["complete"]
-        or shadow.get("arm_issues")
-        or shadow.get("issues_by_arm")
-        or any(shadow.get("excluded", {}).get(k) for k in ("unverified", "missing", "prompt_mismatch"))
-        or conditions["provider"] == "siliconflow"
-        and not _valid_receipt(shadow.get("cloud_calls"), totals["calls"], shadow=True)
+    if totals["opportunities"] > game["tips_in_prompt"]:
+        details.add("delivery_mismatch")
+    if totals["calls"] != 3 * totals["selected"] or totals["selected"] != totals["complete"]:
+        details.add("incomplete_replays")
+    if shadow.get("arm_issues") or shadow.get("issues_by_arm"):
+        details.update(set(_replay_issues(shadow)) or {"replay_issue"})
+    for reason in ("unverified", "missing", "prompt_mismatch"):
+        if shadow.get("excluded", {}).get(reason):
+            details.add(f"original_{reason}")
+    if conditions["provider"] == "siliconflow" and not _valid_receipt(
+        shadow.get("cloud_calls"), totals["calls"], shadow=True
     ):
+        details.add("replay_receipt")
+    if details:
         gaps.add("unverified_shadow")
     future = shadow.get("vote_futures")
     if not future:
@@ -305,6 +318,7 @@ def _batch(header, games, *, diagnostics):
     index = {seed: {} for seed in seeds}
     issues = {seed: set(gaps) for seed in seeds}
     replay_counts = defaultdict(Counter)
+    shadow_gaps = defaultdict(dict)
     for game in games:
         seed, camp = game["seed"], game["camp"]
         if (
@@ -358,7 +372,10 @@ def _batch(header, games, *, diagnostics):
                 deltas[role].append(delta)
         effect = 0
         for g in arms.values():
-            counts, local = _shadow(g, conditions, issues[seed], roster)
+            details = set()
+            counts, local = _shadow(g, conditions, issues[seed], roster, details)
+            if diagnostics and details:
+                shadow_gaps[str(seed)][g["camp"]] = sorted(details)
             replay_counts[seed].update(counts)
             observed.update(counts)
             futures.update(local)
@@ -369,6 +386,7 @@ def _batch(header, games, *, diagnostics):
     result = _judge(full, observed, futures, deltas, direction, gaps, harms)
     if diagnostics:
         result["diagnostics"] = _diagnostics(index, issues, replay_counts)
+        result["diagnostics"]["shadow_gaps"] = dict(shadow_gaps)
     return result
 
 

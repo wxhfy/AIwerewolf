@@ -477,3 +477,25 @@ def test_zero_opportunity_is_not_a_controlled_sample():
     assert result["model_only"]["games"] == 2
     assert result["with_replays"] is None
     assert result["excluded"] == {"1301": ["no_replay_opportunity"]}
+
+
+def test_replay_diagnostics_locate_the_exact_arm_without_changing_eligibility():
+    from backend.eval.advice_promotion import assess
+
+    trial = _batch(1301, pairs=3)
+    games = {(g["seed"], g["camp"]): g for g in trial[1]}
+    games[1301, "wolf"]["advice_shadow"]["excluded"] = {"unverified": 2, "unsupported": 3}
+    games[1302, "village"]["advice_shadow"]["issues_by_arm"] = {
+        "hidden": {"policy_overridden": 1},
+        "repeat": {"untrusted text": 1},
+    }
+    games[1302, "wolf"]["advice_shadow"]["cloud_calls"]["errors"] = {"rate_limit": 1}
+    without = assess(trial)
+    with_details = assess(trial, diagnostics=True)
+    details = with_details["trial"].pop("diagnostics")
+    assert with_details == without
+    assert details["with_replays"]["pairs"] == 1
+    assert details["shadow_gaps"] == {
+        "1301": {"wolf": ["original_unverified"]},
+        "1302": {"wolf": ["replay_receipt"], "village": ["hidden_policy_overridden", "repeat_issue"]},
+    }

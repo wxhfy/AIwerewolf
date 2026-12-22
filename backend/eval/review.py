@@ -2412,6 +2412,65 @@ class ReviewReportBuilder:
             )
         return reviews
 
+    @staticmethod
+    def _terminal_point(state: GameState) -> TurningPoint | None:
+        """Explain a verified terminal elimination without awarding credit or creating a lesson."""
+        if not state.winner:
+            return None
+        ends = [e for e in state.events if e.type == EventType.GAME_END]
+        if len(ends) != 1:
+            return None
+        end = ends[0]
+        if end.visibility != "public" or end.payload.get("winner") != state.winner.value or end.day != state.day:
+            return None
+        deaths = [e for e in state.events if e.type == EventType.PLAYER_DIED]
+        if not deaths:
+            return None
+        last = deaths[-1]
+        if (
+            last.visibility != "public"
+            or last.day != end.day
+            or not 0 < last.seq < end.seq
+            or state.events.index(last) >= state.events.index(end)
+            or not last.id
+            or not end.id
+        ):
+            return None
+        victim = next((p for p in state.players if p.id == last.payload.get("player_id")), None)
+        if not victim or victim.alive:
+            return None
+        live = state.alive_players
+        reason = end.payload.get("reason")
+        wolves = sum(p.alignment == Alignment.WOLF for p in live)
+        good = [p for p in live if p.alignment == Alignment.VILLAGE]
+        if state.winner == Alignment.VILLAGE:
+            if reason != "all_wolves_dead" or wolves or victim.alignment != Alignment.WOLF:
+                return None
+            title, outcome = "最后一狼出局", "最后一名狼人离场，好人获胜"
+        elif not wolves or victim.alignment != Alignment.VILLAGE:
+            return None
+        elif reason == "wolves_reached_parity" and len(good) == wolves:
+            title, outcome = "狼队追平人数", f"双方各剩 {wolves} 人。狼队达成人数胜利条件"
+        elif reason == "all_villagers_dead" and len(good) > wolves and victim.role == Role.VILLAGER:
+            if any(p.role == Role.VILLAGER for p in good):
+                return None
+            title, outcome = "村民全部出局", "场上已没有普通村民，狼队获胜"
+        elif reason == "all_gods_dead" and len(good) > wolves and victim.role != Role.VILLAGER:
+            if any(p.role != Role.VILLAGER for p in good):
+                return None
+            title, outcome = "神职全部出局", "场上已没有神职，狼队获胜"
+        else:
+            return None
+        return TurningPoint(
+            day=end.day,
+            phase=last.phase.value,
+            title=title,
+            description=f"{victim.seat} 号出局后，{outcome}。",
+            impact=0.0,
+            evidence=[f"公开出局记录 #{last.seq}", f"终局裁决 #{end.seq}"],
+            evidence_event_ids=[last.id, end.id],
+        )
+
     def _build_turning_points(
         self,
         bonuses: Sequence[ReviewBonus],
@@ -2458,6 +2517,8 @@ class ReviewReportBuilder:
                     evidence_event_ids=list(report.evidence_event_ids),
                 )
             )
+        if not turning_points and state and (point := self._terminal_point(state)):
+            turning_points.append(point)
         unique: dict[tuple[Any, ...], TurningPoint] = {}
         for point in turning_points:
             key = (point.day, point.phase, point.title, point.description)
@@ -2654,6 +2715,8 @@ class ReviewReportBuilder:
         if not turning_points:
             return f"{winner_text}在 {metrics.total_days} 天、{metrics.total_events} 个事件后获胜，当前未检测到显著的复盘层转折点。"
         top_point = max(turning_points, key=lambda item: item.impact)
+        if top_point.impact == 0:
+            return f"第 {top_point.day} 天，{top_point.description}"
         mvp = next((item for item in mvp_results if item.mvp_type == "winning_camp_mvp"), None)
         mvp_text = f" 胜方 MVP 为 {mvp.player_name}。" if mvp else ""
         return (

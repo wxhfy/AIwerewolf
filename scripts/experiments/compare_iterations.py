@@ -8,8 +8,10 @@ import os
 from collections import Counter
 from pathlib import Path
 
+from backend.eval.advice_shadow import paired_sign_test
 from backend.eval.duel import CAMPS
 from backend.eval.evolution import TournamentRunner
+from scripts.experiments.track_b_model_pair import sum_exits
 from scripts.experiments.track_c_review import _load
 
 
@@ -59,6 +61,7 @@ def _identity(header):
     return (
         header["simulated"],
         header["baseline"],
+        c.get("cloud_tpm"),
         header["candidate"],
         header["sources"]["source_fingerprint"],
         *(c[k] for k in ("model", "provider", "revision", "players", "context_tokens")),
@@ -78,6 +81,23 @@ def _problem(arms, simulated):
         if not simulated and not game["model_decisions"] == game["decisions"] > 0:
             return "incomplete_model"
     return None
+
+
+def _reactions(cases):
+    if not cases or any("reaction_study" not in case for case in cases):
+        return None
+    totals = dict.fromkeys(("tested", "sensitive", "robust_reversal"), 0)
+    for case in cases:
+        row = case["reaction_study"]
+        if (
+            any(type(row.get(k)) is not bool for k in totals)
+            or row["sensitive"] + row["robust_reversal"] > row["tested"]
+            or (row["robust_reversal"] and not case.get("unanimous_reversal"))
+        ):
+            raise ValueError("Invalid vote reaction evidence")
+        for key in totals:
+            totals[key] += row[key]
+    return totals
 
 
 def _summary(games):
@@ -102,10 +122,12 @@ def _summary(games):
         "village_wins": sum(g["winner"] == "village" for g in games),
         "advised_wins": sum(g["winner"] == g["camp"] for g in games),
         "ballots": ballot_breakdown(games),
+        "exits": sum_exits(games),
         **{
             k: total("village_exchange", k)
             for k in ("live_red_days", "red_report_days", "matching_ballots", "other_good_ballots", "replies")
         },
+        "reactions": _reactions(cases),
         "projection_cases": len(cases) if cases is not None else None,
         **{
             k: sum(c[k] for c in cases) if cases and all(k in c for c in cases) else None
@@ -151,6 +173,11 @@ def compare(batches):
         report["fingerprint"] = h["conditions"]["fingerprint"]
         report["outside_comparison"] = sorted(schedule - set(eligible))
         if previous:
+            # A deal with two opposite flips contributes a single tie.
+            deltas = Counter(dict.fromkeys(eligible, 0))
+            for a, b in zip(previous, games, strict=True):
+                deltas[a["seed"]] += (b["winner"] == "village") - (a["winner"] == "village")
+            report["village_win_delta"] = paired_sign_test(list(deltas.values()))
             changes = Counter((a["winner"], b["winner"]) for a, b in zip(previous, games, strict=True))
             report.update(wolf_to_village=changes["wolf", "village"], village_to_wolf=changes["village", "wolf"])
         reports.append(report)

@@ -71,6 +71,12 @@ def test_simulation_cannot_promote_and_resume_rejects_changes(tmp_path):
     tips, stats = snapshot()
     report = experiment.run(opts, tips, stats)
     assert report["simulated"] and report["status"] == "needs_more_trials"
+    assert all(g["exits"] for g in report["games"])
+    expected = {}
+    for game in report["games"]:
+        for key, count in game["exits"].items():
+            expected[key] = expected.get(key, 0) + count
+    assert report["balance"]["exits"] == expected
     assert report["totals"]["tips_in_prompt"] == 0 < report["totals"]["tips_requested"]
     assert not any(v["opportunities"] for v in report["seer_votes"].values())
     with pytest.raises(ValueError, match="different"):

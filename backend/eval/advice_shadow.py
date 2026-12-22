@@ -7,6 +7,7 @@ from collections import Counter
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass
+from dataclasses import replace
 from math import comb
 
 from backend.agent_harness import DecisionRequest
@@ -31,6 +32,23 @@ class _Frame:
     truncated: bool
 
 
+def vote_scene(request, decision_context):
+    """Classify only the decision frame that survives the prompt budget."""
+    if (request.information_state.observation.get("vote_rules") or {}).get("is_pk_vote"):
+        return "runoff"
+    if request.domain_metadata.get("alignment") == "wolf":
+        return "pack"
+    case = decision_context["current_task"]["decision_frame"].get("village") or {}
+    if case.get("own_check"):
+        return "own_check"
+    if case.get("mode") == "challenge":
+        return "disputed"
+    reports = case.get("unverified_reports")
+    if reports:
+        return "red" if reports[0]["claim"] == "查杀" else "gold"
+    return "first_open" if request.domain_metadata["day"] == 1 else "later_open"
+
+
 class _Recorder(LLMActionPlanner):
     """Observe the final initial call after token pruning, skill loading and seat aliasing."""
 
@@ -39,6 +57,19 @@ class _Recorder(LLMActionPlanner):
         self.replay_client = replay_client
         self.frames = {}
         self.contexts = {}
+        self.paused = set()
+        self.screened = {}
+
+    def _prompt_payload(self, request, context, **kwargs):
+        payload = super()._prompt_payload(request, context, **kwargs)
+        if self.paused and request.decision_point.kind == "werewolf.vote":
+            evidence = payload["decision_context"]
+            scene = vote_scene(request, evidence)
+            if scene in self.paused and evidence["external_knowledge"]:
+                self.screened[request.request_id] = scene
+                # Recalculate the normal prompt budget and receipt with no advice.
+                return super()._prompt_payload(replace(request, knowledge_context=()), context, **kwargs)
+        return payload
 
     def next_step(self, request, context):
         self.contexts[request.request_id] = context
@@ -162,6 +193,8 @@ def _eligible(row, scored, events, recorders, model, tips, patch=None):
     values = patch if patch is not None else tips.get(role, {}).get(row.phase, [])
     if not recorder or not values:
         return None, ""
+    if row.metadata.get("harness_request_id") in recorder.screened:
+        return None, "screened"
     check = alignment_check(scored)
     is_vote = row.phase == "DAY_VOTE" and scored["action_type"] == "vote"
     if not check and not is_vote:
@@ -290,12 +323,13 @@ def _probe(item, events, offset, issues, on_vote):
             answers[arm] = answer
         else:
             answers[arm] = action.parameters["target_id"]
+    effect = None
     if len(answers) == 3:
         counts.update(compare_actions(item.original, **answers, aligned=item.aligned))
         if counts["stable_changed"] and item.scored["action_type"] == "vote":
             vote = events[item.scored["evidence_event_ids"][0]]
-            on_vote(item.row, vote, answers["hidden"])
-    return counts
+            effect = on_vote(item.row, vote, answers["hidden"])
+    return counts, effect
 
 
 _FIELDS = (
@@ -362,11 +396,44 @@ def shadow_game(state, recorders, model, tips, limit, seed, *, on_vote, patch=No
             eligible.append(item)
             by_check[item.check]["opportunities"] += 1
             by_role[item.role]["opportunities"] += 1
+    contexts = defaultdict(Counter)
+    keys = {}
+    if patch is None:
+        for item in eligible:
+            if item.scored["action_type"] == "vote":
+                payload = json.loads(item.masked[1]["content"].partition("\n")[2])
+                scene = vote_scene(item.frame.request, payload["decision_context"])
+                keys[item.row.id] = (item.role, scene)
+                contexts[item.role, scene]["opportunities"] += 1
     for index, item in enumerate(_sample(eligible, limit)):
-        counts = _probe(item, events, seed + index, issues, on_vote)
+        counts, effect = _probe(item, events, seed + index, issues, on_vote)
+        if key := keys.get(item.row.id):
+            contexts[key].update(counts)
+            if effect:
+                contexts[key].update(effect)
         by_check[item.check].update(counts)
         by_role[item.role].update(counts)
-    return _report(by_check, by_role, excluded, issues)
+    report = _report(by_check, by_role, excluded, issues)
+    if patch is None:
+        report["vote_contexts"] = [
+            {"role": role, "scene": scene, **{k: counts[k] for k in (*_FIELDS, *VOTE_EFFECTS)}}
+            for (role, scene), counts in sorted(contexts.items())
+        ]
+    return report
+
+
+VOTE_EFFECTS = (
+    "target_gain",
+    "target_loss",
+    "target_same",
+    "favored_advice",
+    "favored_control",
+    "stable_favored_advice",
+    "stable_favored_control",
+    "unverified",
+    "reaction_tested",
+    "reaction_sensitive",
+)
 
 
 def summarize_shadows(reports):
@@ -379,7 +446,16 @@ def summarize_shadows(reports):
         for source, dest in (("by_check", by_check), ("by_role", by_role)):
             for key, counts in report[source].items():
                 dest[key].update({field: counts[field] for field in _FIELDS})
-    return _report(by_check, by_role, excluded, issues)
+    totals = _report(by_check, by_role, excluded, issues)
+    if all("vote_contexts" in report for report in reports):
+        contexts = defaultdict(Counter)
+        for report in reports:
+            for row in report["vote_contexts"]:
+                contexts[row["role"], row["scene"]].update({k: row[k] for k in (*_FIELDS, *VOTE_EFFECTS)})
+        totals["vote_contexts"] = [
+            {"role": role, "scene": scene, **counts} for (role, scene), counts in sorted(contexts.items())
+        ]
+    return totals
 
 
 def evidence_count(row, key):

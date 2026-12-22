@@ -84,3 +84,117 @@ def test_path_stability_requires_agreement_across_all_seeds(tmp_path):
         assert sum(row["later_exile_changes"] for row in paths) == case["later_exile_changes"]
         assert case["stable_pair"] == (len({row["outcome"] for row in paths}) == 1)
         assert case["unanimous_reversal"] == (max(case["village_to_wolf"], case["wolf_to_village"]) == case["runs"])
+
+
+def test_policy_cross_uses_the_same_ballot_and_seed_without_inflating_triplicates(tmp_path):
+    cases = [
+        case
+        for seed in (11, 12, 13, 14)
+        for case in bench._game(options(tmp_path, players=9), seed, "village")["ballot_futures"]["cases"]
+    ]
+    assert any(case["reaction_study"]["tested"] for case in cases)
+    for case in cases:
+        baseline = case["paths"]
+        study = case["reaction_study"]
+        variants = study["variants"]
+        assert set(variants) == {"wolf_pressure", "village_rescue", "both"}
+        assert case["runs"] == len(baseline) == 3
+        assert study["tested"] == any(v["active_pairs"] for v in variants.values())
+        for variant in variants.values():
+            paths = variant["paths"]
+            assert variant["runs"] == sum(variant["outcomes"].values()) == len(paths) == 3
+            assert [p["seed"] for p in paths] == [p["seed"] for p in baseline]
+            assert variant["active_pairs"] == sum(bool(p["changed_arms"]) for p in paths)
+            assert variant["changed_pairs"] == sum(
+                p["outcome"] != base["outcome"] for p, base in zip(paths, baseline, strict=True)
+            )
+            for path, base in zip(paths, baseline, strict=True):
+                assert path["changed_arms"] in {0, 1, 2}
+                if not path["changed_arms"]:
+                    assert path["outcome"] == base["outcome"]
+        assert study["robust_reversal"] == (case["unanimous_reversal"] and not study["sensitive"] and study["tested"])
+
+
+def test_night_responses_follow_committed_public_votes_not_hidden_roles_or_earlier_rounds():
+    from backend.agent_harness.contracts import ActionOption
+    from backend.engine.visibility import PlayerView
+    from scripts.experiments.ballot_futures import _night_reaction
+
+    def vote(actor, target, **overrides):
+        return {
+            "day": 2,
+            "phase": "DAY_VOTE",
+            "type": "VOTE_CAST",
+            "visibility": "public",
+            "payload": {"voter_id": actor, "target_id": target, "is_pk_vote": True},
+            **overrides,
+        }
+
+    events = [
+        vote("2", "1", day=1),
+        vote("2", "1", phase="DAY_BADGE_ELECTION"),
+        vote("2", "1", visibility="private"),
+        vote("2", "1", payload={"voter_id": "2", "target_id": "1", "is_pk_vote": False}),
+        vote("3", "1"),
+        vote("4", "1"),  # no longer a legal choice
+    ]
+    view = PlayerView("1", 3, "NIGHT_WOLF_ACTION", {}, [], events, [], [{"id": "1"}], [])
+    attacks = [ActionOption(f"attack:{pid}", "attack", {"target_id": pid}) for pid in ("2", "3")]
+    for seed in range(8):
+        assert _night_reaction(view, attacks, attacks[0], seed) == attacks[1]
+    events.pop(-2)
+    assert _night_reaction(view, attacks, attacks[1], 0) == attacks[1]
+
+    hold = ActionOption("hold", "witch_hold")
+    save = ActionOption("save", "witch_save", {"target_id": "1"})
+    poison = ActionOption("poison", "witch_poison", {"target_id": "1"})
+    witch = PlayerView("2", 3, "NIGHT_WITCH_ACTION", {}, [], events, [], [], [])
+    assert _night_reaction(witch, [hold, save, poison], poison, 0) == save
+    assert _night_reaction(witch, [hold, poison], poison, 0) == hold
+    events.extend([vote("4", "1"), vote("3", "1")])
+    assert _night_reaction(witch, [hold, poison], poison, 0) == poison
+
+
+def test_guard_uses_one_live_first_person_report_and_honors_legal_options():
+    from backend.agent_harness.contracts import ActionOption
+    from backend.engine.visibility import PlayerView
+    from scripts.experiments.ballot_futures import _night_reaction
+
+    def report(actor, text):
+        return {
+            "day": 1,
+            "type": "CHAT_MESSAGE",
+            "visibility": "public",
+            "payload": {"actor_id": actor, "speech": text},
+        }
+
+    events = [report("2", "我是预言家，第1夜我验了3号，是查杀。"), report("3", "听说我是预言家，2号查杀。")]
+    players = [{"id": pid, "alive": True} for pid in ("2", "3")]
+    view = PlayerView("1", 2, "NIGHT_GUARD_ACTION", {}, players, events, [], [], [])
+    choices = [ActionOption(f"guard:{pid}", "guard", {"target_id": pid}) for pid in ("2", "3")]
+    assert _night_reaction(view, choices, choices[1], 0) == choices[0]
+    assert _night_reaction(view, choices[1:], choices[1], 0) == choices[1]
+    events.append(report("3", "我跳预言家，查杀2号。"))
+    assert _night_reaction(view, choices, choices[1], 0) == choices[1]
+
+
+@pytest.mark.parametrize(
+    "normal,alternative,changed,sensitive,robust",
+    [
+        ("wolf_to_wolf", "village_to_village", 2, False, False),
+        ("wolf_to_wolf", "wolf_to_village", 1, True, False),
+        ("wolf_to_village", "village_to_wolf", 2, True, False),
+        ("wolf_to_village", "wolf_to_village", 0, False, False),
+        ("wolf_to_village", "wolf_to_village", 1, False, True),
+    ],
+)
+def test_winner_change_is_distinct_from_a_change_in_vote_effect(normal, alternative, changed, sensitive, robust):
+    from scripts.experiments.ballot_futures import _reaction_study
+
+    study = _reaction_study(
+        [{"outcome": normal}] * 3,
+        {"both": [{"outcome": alternative, "changed_arms": changed}] * 3},
+    )
+    assert study["sensitive"] is sensitive
+    assert study["robust_reversal"] is robust
+    assert study["variants"]["both"]["changed_pairs"] == (3 if normal != alternative else 0)

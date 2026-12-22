@@ -1660,3 +1660,72 @@ def test_survival_highlight_excludes_last_day_deaths() -> None:
     metrics = MetricsCalculator().compute(state)
     assert "存活至对局结束。" not in score_by_name(metrics, wolf.name).highlights
     assert "存活至对局结束。" in score_by_name(metrics, seer.name).highlights
+
+
+def test_terminal_parity_requires_a_public_death_and_game_end_without_attributing_credit():
+    wolf = make_player("P1", "甲", Role.WEREWOLF)
+    survivor = make_player("P2", "乙", Role.SEER)
+    victim = make_player("P3", "丙", Role.VILLAGER, alive=False)
+    death = make_death(2, victim, "wolf")
+    end = GameEvent.create(
+        day=2,
+        phase=Phase.NIGHT_RESOLVE,
+        type=EventType.GAME_END,
+        visibility="public",
+        payload={"winner": "wolf", "reason": "wolves_reached_parity"},
+    )
+    death.seq, end.seq = 90, 92
+    state = make_state([wolf, survivor, victim], [death, end], winner=Alignment.WOLF)
+    builder = ReviewReportBuilder()
+
+    def points():
+        return builder._build_turning_points([], [], {}, state=state)
+
+    (point,) = points()
+    assert "追平" in point.title and "3 号" in point.description
+    assert point.evidence_event_ids == [death.id, end.id]
+    assert not point.related_players and point.impact == 0
+    assert not any(n in point.description for n in ["甲", "乙", "丙"])
+    end.payload["reason"] = "max_days_reached"
+    assert not points()
+    end.payload["reason"] = "wolves_reached_parity"
+    death.visibility = "private"
+    assert not points()
+    death.visibility = "public"
+    state.events.reverse()
+    assert not points()
+    state.events.reverse()
+    victim.alive = True
+    assert not points()
+    victim.alive = False
+    state.events = [end]
+    assert not points()
+
+
+@pytest.mark.parametrize(
+    "reason,victim,remaining,winner,text",
+    [
+        ("all_wolves_dead", Role.WEREWOLF, [Role.SEER, Role.VILLAGER], Alignment.VILLAGE, "最后一名狼人"),
+        ("all_villagers_dead", Role.VILLAGER, [Role.SEER, Role.WITCH, Role.WEREWOLF], Alignment.WOLF, "普通村民"),
+        ("all_gods_dead", Role.WITCH, [Role.VILLAGER, Role.VILLAGER, Role.WEREWOLF], Alignment.WOLF, "神职"),
+    ],
+)
+def test_terminal_point_agrees_with_victim_and_announced_victory(reason, victim, remaining, winner, text):
+    players = [make_player(f"P{i}", f"座位{i}", role) for i, role in enumerate(remaining, 1)]
+    out = make_player("P5", "丙", victim, alive=False)
+    death = make_death(2, out, "vote")
+    end = GameEvent.create(
+        day=2,
+        phase=Phase.DAY_RESOLVE,
+        type=EventType.GAME_END,
+        visibility="public",
+        payload={"winner": winner.value, "reason": reason},
+    )
+    death.seq, end.seq = 10, 12
+    state = make_state([*players, out], [death, end], winner=winner)
+    builder = ReviewReportBuilder()
+    (point,) = builder._build_turning_points([], [], {}, state=state)
+    assert text in point.description and point.evidence_event_ids == [death.id, end.id]
+    assert not StrategyKnowledgeExtractor()._turning_point_suggestion(point, "global")
+    state.players.append(make_player("P6", "丁", victim))
+    assert not builder._build_turning_points([], [], {}, state=state)

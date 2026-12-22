@@ -39,6 +39,7 @@ jobs:
           tests/test_decision_evidence.py tests/test_audit_decisions.py
           tests/test_track_b_execution_evidence.py
           tests/test_track_c_recall.py tests/test_review_display.py
+          tests/test_public_disputes.py tests/test_public_vote_probe.py tests/test_vote_screen.py tests/test_witch_choices.py
           tests/test_vote_preview.py tests/test_pledge_probe.py tests/test_vote_seat_choices.py tests/test_agent_memory.py
           tests/test_deliberation.py tests/test_persona_intent.py tests/test_public_discussion.py tests/test_reply_grounding.py
           tests/test_track_c_evolution.py tests/test_evolution_cycle.py
