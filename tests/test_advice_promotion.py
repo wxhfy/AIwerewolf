@@ -118,6 +118,8 @@ def _batch(start, *, pairs=10, players=9):
                     "cloud_calls": cloud,
                     "vote_futures": {
                         "cases": 1,
+                        "reaction_tested": 1,
+                        "reaction_sensitive": 0,
                         "runs": 3,
                         "changed_exile": 1,
                         "later_attack_changes": 0,
@@ -499,3 +501,67 @@ def test_replay_diagnostics_locate_the_exact_arm_without_changing_eligibility():
         "1301": {"wolf": ["original_unverified"]},
         "1302": {"wolf": ["replay_receipt"], "village": ["hidden_policy_overridden", "repeat_issue"]},
     }
+
+
+@pytest.mark.parametrize("tested,sensitive", [(1, 1), (0, 0), (None, None)])
+def test_counterplay_must_leave_verified_net_benefit_in_the_holdout(two_batches, tested, sensitive):
+    from backend.eval.advice_promotion import assess
+
+    trial, holdout = deepcopy(two_batches)
+    for game in holdout[1]:
+        future = game["advice_shadow"]["vote_futures"]
+        if tested is None:
+            future.pop("reaction_tested")
+            future.pop("reaction_sensitive")
+        else:
+            future.update(reaction_tested=tested, reaction_sensitive=sensitive)
+    report = assess(trial, holdout)
+    assert report["status"] == "needs_more_trials"
+    assert report["trial"]["vote_futures"]["robust_advice_min"] == 20
+    assert report["holdout"]["vote_futures"]["robust_advice_min"] == 0
+    assert "counterplay_inconclusive" in report["holdout"]["reasons"]
+    assert report["adoption_verified"]  # Behaviour still changed, its value is a separate question.
+
+
+def test_cross_game_counts_cannot_pair_a_gain_with_some_other_games_reaction(two_batches):
+    from backend.eval.advice_promotion import assess
+
+    trial, holdout = deepcopy(two_batches)
+    for i, game in enumerate(holdout[1]):
+        future = game["advice_shadow"]["vote_futures"]
+        if i % 2:
+            future.update(stable_favored_advice=0, favored_advice=0, same_winner=3)
+        else:
+            future.update(reaction_tested=0)
+    result = assess(trial, holdout)
+    assert "counterplay_inconclusive" in result["reasons"]
+    counts = result["holdout"]["vote_futures"]
+    assert counts["stable_favored_advice"] == counts["reaction_tested"] == 10
+    assert counts["robust_advice_min"] == 0
+
+
+@pytest.mark.parametrize("tested,sensitive", [(1, 2), (2, 0), (0, 1), (True, 0), (1, -1)])
+def test_counterplay_counts_must_fit_the_recorded_cases(two_batches, tested, sensitive):
+    from backend.eval.advice_promotion import assess
+
+    trial = deepcopy(two_batches[0])
+    trial[1][0]["advice_shadow"]["vote_futures"].update(reaction_tested=tested, reaction_sensitive=sensitive)
+    with pytest.raises(ValueError):
+        assess(trial)
+
+
+def test_counterplay_support_for_control_offsets_support_for_advice(two_batches):
+    from backend.eval.advice_promotion import assess
+
+    trial, holdout = deepcopy(two_batches)
+    for i, game in enumerate(holdout[1]):
+        future = game["advice_shadow"]["vote_futures"]
+        if i < 8:
+            future.update(favored_advice=0, favored_control=3, stable_favored_advice=0, stable_favored_control=1)
+        elif i < 12:
+            future.update(reaction_sensitive=1)
+    result = assess(trial, holdout)
+    counts = result["holdout"]["vote_futures"]
+    assert counts["stable_favored_advice"] == 12
+    assert counts["robust_advice_min"] == counts["robust_control_max"] == 8
+    assert result["reasons"] == ["counterplay_inconclusive"]

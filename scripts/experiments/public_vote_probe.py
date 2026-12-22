@@ -26,7 +26,7 @@ from scripts.experiments.vote_probe import _VotePlanner
 SCENES = ("open", "red", "gold", "contradiction")
 
 
-def scenario(index, scene, *, swap=False):
+def scenario(index, scene, *, swap=False, prior=None):
     if scene not in SCENES:
         raise ValueError("Unknown public ballot")
     seed = 5321 + index // 9
@@ -60,6 +60,10 @@ def scenario(index, scene, *, swap=False):
     def say(player, text):
         game._log(EventType.CHAT_MESSAGE, "public", {"actor_id": player.id, "speech": text})
 
+    if prior is not None:
+        if scene != "red" or prior not in {"金水", "查杀"}:
+            raise ValueError("Expected a prior result for the same red claim")
+        say(speaker, f"我是预言家，{target.seat}号{prior}。")
     if scene == "contradiction":
         say(speaker, f"我是预言家，{other.seat}号金水。")
     if scene != "open":
@@ -89,6 +93,45 @@ class _PublicPlanner(_VotePlanner):
         return super()._chat(messages, request=request, stage=stage, **params)
 
 
+def _repeat(harness, req, index, counts):
+    # A/B/A and B/A/B. Compare the middle ballot only if the surrounding repeats agree.
+    options = req.action_space.options
+    if index % 2:
+        options = options[::-1]
+    first, reverse, repeat = [
+        _choice(harness, replace(req, action_space=replace(req.action_space, options=order)), counts)
+        for order in (options, options[::-1], options)
+    ]
+    if not all((first, reverse, repeat)):
+        return "excluded", None
+    if first != repeat:
+        return "unstable_repeat", None
+    return ("order_sensitive" if first != reverse else None), first
+
+
+def measure_pairs(cases, client):
+    """Match a repeated claim against a retracted one. Response to evidence is not role accuracy."""
+    harness = AgentHarness(_PublicPlanner(client))
+    counts = Counter(decisions=0, excluded=0, unstable_repeat=0, order_sensitive=0, stable_pairs=0)
+    transitions = Counter()
+    for index in range(cases):
+        choices, issues = {}, set()
+        # Balance which claim arrives first separately from which menu order arrives first.
+        for prior in ("金水", "查杀") if (index % 4 in (1, 2)) else ("查杀", "金水"):
+            req, speaker, target = scenario(index, "red", prior=prior, swap=prior == "金水")
+            issue, vote = _repeat(harness, req, index, counts)
+            if issue:
+                issues.add(issue)
+            else:
+                choices[prior] = {speaker: "speaker", target: "target"}.get(vote, "other")
+        if issues:
+            counts[next(k for k in ("excluded", "unstable_repeat", "order_sensitive") if k in issues)] += 1
+        else:
+            counts["stable_pairs"] += 1
+            transitions[choices["查杀"] + "_to_" + choices["金水"]] += 1
+    return {"cases": cases, **counts, "transitions": dict(transitions)}
+
+
 def measure(scene, cases, client):
     planner = _PublicPlanner(client)
     harness = AgentHarness(planner)
@@ -106,25 +149,13 @@ def measure(scene, cases, client):
     distribution = Counter()
     for index in range(cases):
         req, speaker, target = scenario(index, scene)
-        options = req.action_space.options
-        if index % 2:
-            options = options[::-1]
-        # A/B/A and B/A/B. Compare the middle ballot only if the surrounding repeats agree.
-        answers = [
-            _choice(harness, replace(req, action_space=replace(req.action_space, options=order)), counts)
-            for order in (options, options[::-1], options)
-        ]
-        first, reverse, repeat = answers
-        if not all(answers):
-            counts["excluded"] += 1
-        elif first != repeat:
-            counts["unstable_repeat"] += 1
-        else:
+        status, first = _repeat(harness, req, index, counts)
+        if status:
+            counts[status] += 1
+        if first is not None:
             counts["first_option"] += first == planner.first_seat
             distribution[first] += 1
-            if first != reverse:
-                counts["order_sensitive"] += 1
-            else:
+            if not status:
                 counts["same_target"] += 1
                 counts[
                     "stable_speaker" if first == speaker else "stable_target" if first == target else "stable_other"
@@ -136,14 +167,21 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rotations", type=int, choices=range(1, 11), default=1)
     parser.add_argument("--cloud-tpm", type=int)
+    parser.add_argument(
+        "--paired-evidence", action="store_true", help="Compare repeated and contradicted red claims only"
+    )
     add_route(parser, required=True)
     args = parser.parse_args(argv)
     pacer = cloud_pacer(args)
     with probe_client(parser, args) as client:
         if pacer:
             client.pacer = pacer
-        results = [measure(scene, args.rotations * 9, client) for scene in SCENES]
-        print(json.dumps({**provenance(args, client), "synthetic": True, "results": results}, indent=2))
+        cases = args.rotations * 9
+        if args.paired_evidence:
+            result = {"paired_evidence": measure_pairs(cases, client)}
+        else:
+            result = {"results": [measure(scene, cases, client) for scene in SCENES]}
+        print(json.dumps({**provenance(args, client), "synthetic": True, **result}, indent=2))
 
 
 if __name__ == "__main__":

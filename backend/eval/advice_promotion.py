@@ -194,6 +194,20 @@ def _shadow(game, conditions, gaps, roster, details):
         or max(counts["changed_exile"], counts["later_attack_changes"]) > counts["runs"]
     ):
         raise ValueError("Inconsistent local vote projections")
+    # Older checkpoints only store marginals per game. Bound the intersection here:
+    # never combine an unchallenged reversal with counterplay from a different ballot.
+    if "reaction_tested" in future or "reaction_sensitive" in future:
+        tested = counts["reaction_tested"] = _count(future, "reaction_tested")
+        sensitive = counts["reaction_sensitive"] = _count(future, "reaction_sensitive")
+        if not sensitive <= tested <= counts["cases"]:
+            raise ValueError("Inconsistent counterplay counts")
+        unchanged = tested - sensitive
+        counts["robust_advice_min"] = max(0, counts["stable_favored_advice"] + unchanged - counts["cases"])
+        counts["robust_control_max"] = min(counts["stable_favored_control"], unchanged)
+    elif counts["cases"]:
+        counts["robust_advice_min"] = 0
+        counts["robust_control_max"] = counts["stable_favored_control"]
+        gaps.add("missing_counterplay")
     if counts["unverified"]:
         gaps.add("missing_vote_futures")
     return totals, counts
@@ -426,6 +440,8 @@ def _judge(full, observed, futures, deltas, direction, gaps, harms):
         or futures["stable_favored_advice"] <= futures["stable_favored_control"]
     ):
         gaps.add("local_impact_inconclusive")
+    if futures["robust_advice_min"] <= futures["robust_control_max"]:
+        gaps.add("counterplay_inconclusive")
     reasons = gaps | harms
     adoption = not ((_INCOMPLETE | {"direction_inconclusive", "shadow_noise", "direction_harm"}) & reasons)
     return {
