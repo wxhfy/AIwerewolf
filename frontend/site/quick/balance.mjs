@@ -35,18 +35,30 @@ function summarize(rows, seats, version) {
     const margin = z * Math.sqrt(villageWins * (1 - villageRate) + zz / 4) / (games + zz);
     const village95 = [villageWins ? center - margin : 0, villageWins === games ? 1 : center + margin];
     const firstAttacks = Array(seats).fill(0), endings = {};
+    const bySeat = Array.from({ length: seats }, (_, i) => ({
+        seat: i + 1, wolfGames: 0, wolfWins: 0, villageGames: 0, villageWins: 0,
+    }));
+    let seerAttacks = 0;
     const totals = { days: 0, goodBallots: 0, hits: 0, exiles: 0, wolfExiles: 0, runoffs: 0 };
     for (const row of rows) {
+        const roles = row.lineup.split(",");
+        if (roles[row.firstAttack - 1] === "Seer") seerAttacks++;
+        roles.forEach((role, i) => {
+            const camp = role === "Werewolf" || role === "WhiteWolfKing" ? "wolf" : "village";
+            bySeat[i][camp + "Games"]++;
+            if (row.winner === camp) bySeat[i][camp + "Wins"]++;
+        });
         firstAttacks[row.firstAttack - 1]++;
         endings[row.reason] = (endings[row.reason] ?? 0) + 1;
         for (const key of Object.keys(totals)) totals[key] += row[key];
     }
-    return { version, games, villageWins, wolfWins: games - villageWins, villageRate, village95, firstAttacks, endings, ...totals };
+    return { version, games, villageWins, wolfWins: games - villageWins, villageRate, village95, firstAttacks,
+        bySeat, seerAttacks, otherAttacks: games - seerAttacks, endings, ...totals };
 }
 
-export function compareBoards(start = 10000, n = 500, oldVersion = 6, newVersion = 8) {
+export function compareBoards(start = 10000, n = 500, oldVersion = 6, newVersion = 9) {
     if (![start, n, oldVersion, newVersion].every(Number.isSafeInteger) || start < 0 || n < 1 || start + n > 2 ** 32 ||
-        [oldVersion, newVersion].some(v => v < 1 || v > 8)) throw RangeError("Expected uint32 seeds and supported versions");
+        [oldVersion, newVersion].some(v => v < 1 || v > 9)) throw RangeError("Expected uint32 seeds and supported versions");
     return [8, 9, 10, 12].map(seats => {
         const before = [], after = [];
         let wolfToVillage = 0, villageToWolf = 0;

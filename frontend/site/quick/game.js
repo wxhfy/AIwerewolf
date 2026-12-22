@@ -42,17 +42,21 @@ function leaders(votes) {
 }
 
 class Table {
+    #cursor = 0;
+    #citation = null;
+    #history = [];
+    #councilSeed;
+    #rng;
+
     constructor(game) {
         this.players = deal(game);
         this.human = game.mode === "play" ? 1 : null;
         this.version = game.bot_version ?? 2;
-        this.rng = new Random((game.seed ^ 0xcafe) >>> 0);
+        this.#rng = new Random((game.seed ^ 0xcafe) >>> 0);
+        this.#councilSeed = (game.seed ^ 0xce12) >>> 0;
         this.moves = game.moves;
-        this.cursor = 0;
         this.prompt = null;
-        this.citation = null;
         this.winner = null;
-        this.history = [];
         this.state = {
             phase: "SETUP", day: 0, sheriff: null, revealed: null, previousGuard: null, attacked: null,
             canSave: true, canPoison: true, checks: [], candidates: [], tied: [],
@@ -66,21 +70,21 @@ class Table {
         const { day, phase } = this.state;
         const event = { day, phase, kind, actor, target, text, private: recipients !== null };
         if (kind === "vote") event.weight = weight;
-        this.history.push({ event, recipients });
+        this.#history.push({ event, recipients });
     }
 
     visible(seat) {
-        return this.history
+        return this.#history
             .filter(({ recipients }) => !seat || !recipients || recipients.includes(seat))
             .map(({ event }, index) => ({ seq: index + 1, ...event }));
     }
 
     select(kind, options) {
-        if (this.cursor === this.moves.length) {
+        if (this.#cursor === this.moves.length) {
             this.prompt = { kind, phase: this.state.phase, options };
             throw pause;
         }
-        const move = this.moves[this.cursor++];
+        const move = this.moves[this.#cursor++];
         const option = options.find(item => item.id === move.option);
         const speech = (move.speech ?? "").trim();
         if (!option || ["talk","press"].includes(option.type) !== Boolean(speech) || [...speech].length > 140) fail("Illegal move");
@@ -96,8 +100,8 @@ class Table {
             return this.select(kind, options);
         }
         const move = this.bot(kind, player, options);
-        if (kind !== "VOTE" || this.state.tied.length || this.citation?.challenger !== player.seat) return move;
-        const { subject, support } = this.citation;
+        if (kind !== "VOTE" || this.state.tied.length || this.#citation?.challenger !== player.seat) return move;
+        const { subject, support } = this.#citation;
         if (move.option.target !== this.human || support < (profile(player.seat).resolve >= 3 ? 2 : 1) ||
             (wolf(player) && wolf(this.player(subject)))) return move;
         const checks = this.visible(player.seat).filter(event => event.kind === "check" && event.actor === player.seat);
@@ -112,7 +116,7 @@ class Table {
             kind, options, phase: this.state.phase, me: { seat: player.seat, role: player.role }, day: this.state.day,
             players: this.players.map(({ seat, alive }) => ({ seat, alive })),
             pack: wolf(player) ? this.players.filter(wolf).map(seatOf) : [],
-            events: this.visible(player.seat), rng: this.rng, version: this.version, revealed: this.state.revealed,
+            events: this.visible(player.seat), rng: this.#rng, version: this.version, revealed: this.state.revealed,
         });
         if (!this.boundary || !this.edits || options.length < 2 ||
             !["GUARD", "WOLF_TEAM_VOTE", "DIVINE", "WITCH", "VOTE"].includes(kind)) return base;
@@ -149,12 +153,12 @@ class Table {
 
     exchange(move, seat, kind) {
         this.emit("speech", this.human, null, move.speech || `${seat}号，你今天打算投谁？`);
-        if (move.option.type === "press") this.history.at(-1).event.addressed = seat;
+        if (move.option.type === "press") this.#history.at(-1).event.addressed = seat;
         const candidates = this.alive.filter(p => p.seat !== seat)
             .map(p => ({ id: kind + ":" + p.seat, type: move.option.type === "press" ? "retort" : "pledge", target: p.seat }));
         const answer = this.bot("TALK", this.player(seat), candidates);
         this.emit("speech", seat, null, answer.speech);
-        this.history.at(-1).event[kind] = answer.option.target;
+        this.#history.at(-1).event[kind] = answer.option.target;
     }
 
     kill(seat, reason) {
@@ -191,7 +195,7 @@ class Table {
             /我[是跳]预言家/.test(report(e.text, this.version))));
         const discuss = (order, actor, target) => council(order, actor, target, pack, claims, (tag, speaker, seat, text) => {
             this.emit("whisper", speaker, seat, text, pack);
-            this.history.at(-1).event.order = tag;
+            this.#history.at(-1).event.order = tag;
         });
         const rivals = targets.filter(t => t !== this.state.revealed);
         if (player.seat !== this.human) {
@@ -200,10 +204,17 @@ class Table {
             if (target && player.seat === pack[0] && !pack.includes(this.human)) {
                 discuss("plot", pack[0], target);
                 const others = rivals.filter(p => p !== target);
-                if (this.version >= 7 && this.state.day === 1 && [8, 9].includes(this.players.length) && profile(pack[0]).resolve >= 2)
-                    discuss("gold", pack[0], pack[1]);
+                // Keep first-night tactics independent of seat order and the action RNG.
+                let pair;
+                if (this.version >= 7 && this.state.day === 1 && [8, 9].includes(this.players.length)) {
+                    if (this.version >= 9) {
+                        const plan = new Random(this.#councilSeed);
+                        if (plan.random() < 0.55) pair = plan.sample(pack, 2);
+                    } else if (profile(pack[0]).resolve >= 2) pair = pack.slice(0, 2);
+                }
+                if (pair) discuss("gold", ...pair);
                 else if (this.state.day === 1 && others.length && profile(pack[1]).counter >= 1)
-                    discuss("bluff", pack[1], this.version >= 7 ? this.rng.choice(others) : others.at(-1));
+                    discuss("bluff", pack[1], this.version >= 7 ? this.#rng.choice(others) : others.at(-1));
                 else if (this.state.day > 1) discuss("cover", pack[0], pack[0]);
             }
             return answer;
@@ -319,7 +330,7 @@ class Table {
             }
             edited.target = fork.target;
             this.boundary = this.visible(this.human).length + votes.length;
-            this.human = this.citation = null;
+            this.human = this.#citation = null;
         }
         for (const { actor, target, weight } of votes) this.emit("vote", actor, target, label, null, weight);
         return leaders(votes);
@@ -329,7 +340,7 @@ class Table {
         const state = this.state;
         state.phase = "DAY_BADGE_SIGNUP";
         const bots = this.alive.filter(p => p.seat !== this.human);
-        state.candidates = this.rng.sample(bots.map(seatOf), Math.min(bots.length, this.human ? 2 : 3));
+        state.candidates = this.#rng.sample(bots.map(seatOf), Math.min(bots.length, this.human ? 2 : 3));
         if (this.human && this.player(this.human).alive) {
             if (this.select("SIGNUP", [button("stay"), button("join")]).option.id === "join") {
                 state.candidates.push(this.human);
@@ -366,13 +377,13 @@ class Table {
     }
 
     hearing(voters) {
-        this.citation = null;
+        this.#citation = null;
         const plan = hearingPlan(this.visible(this.human), this.state.day, this.human,
             new Set(voters.map(seatOf)), new Set(this.alive.map(seatOf)), this.version);
         if (!plan) return;
         const line = (actor, hearing, text, data) => {
             this.emit("speech", actor, null, text);
-            Object.assign(this.history.at(-1).event, { hearing, ...data });
+            Object.assign(this.#history.at(-1).event, { hearing, ...data });
         };
         const { challenger, evidence } = plan;
         line(challenger, "question", "1号，我还是怀疑你。还有哪句原话，你希望大家开票前再听一次？", { addressed: this.human });
@@ -380,7 +391,7 @@ class Table {
         const { option } = this.select("HEARING", [...options, button("pass")]);
         if (option.type !== "cite") return;
         const { seq, subject } = option.evidence;
-        this.citation = { challenger, subject, support: evidence.find(item => item.seq === seq).support };
+        this.#citation = { challenger, subject, support: evidence.find(item => item.seq === seq).support };
         line(this.human, "cite", "请回听这句原话，再决定你那一票。", { reference: seq });
         line(challenger, "reply", "好，话先记下。等大家都交票了再看。");
     }
@@ -454,7 +465,7 @@ class Table {
     }
 
     snapshot() {
-        if (this.cursor !== this.moves.length) fail("Unexpected move after game end");
+        if (this.#cursor !== this.moves.length) fail("Unexpected move after game end");
         const players = this.players.map(p => {
             const known = !this.human || p.seat === this.human || (wolf(this.player(this.human)) && wolf(p));
             const name = p.seat === this.human ? "你" : names[p.seat - 1];
@@ -463,7 +474,7 @@ class Table {
                 ...(voice ? { style: voice.style, habit: voice.habit } : {}) };
         });
         return {
-            players, model_opponent: null, human: this.human, prompt: this.prompt, revision: this.cursor,
+            players, model_opponent: null, human: this.human, prompt: this.prompt, revision: this.#cursor,
             winner: this.winner, events: this.visible(this.human),
         };
     }

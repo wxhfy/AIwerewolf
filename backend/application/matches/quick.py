@@ -71,7 +71,7 @@ class _LocalAdapter(WerewolfDecisionAdapter):
         return self.public + self._reasoning_events(view.private_events)
 
 
-CURRENT_BOT_VERSION = 8
+CURRENT_BOT_VERSION = 9
 
 
 class QuickTable(WerewolfGame):
@@ -120,6 +120,7 @@ class QuickTable(WerewolfGame):
         self.prompt = None
         self.citation = None
         self.entropy = Random(seed ^ 0xCAFE)
+        self._council_seed = seed ^ 0xCE12
 
     def _select(self, kind: str, options: list[ActionOption]) -> tuple[ActionOption, str]:
         if self.cursor == len(self.moves):
@@ -267,15 +268,18 @@ class QuickTable(WerewolfGame):
                 if target:
                     discuss("plot", pack[0], target)
                     rivals = [p for p in targets if p != target and p not in revealed]
-                    # On boards without the exploding king, a resolute wolf may
-                    # link two seats by publicly clearing a partner. A flip risks both.
-                    if (
-                        self.bot_version >= 7
-                        and view.day == 1
-                        and len(view.players) in {8, 9}
-                        and profile(pack[0])["resolve"] >= 2
-                    ):
-                        discuss("gold", pack[0], pack[1])
+                    # Keep the plan independent of the lowest seat's personality
+                    # and do not consume draws reserved for later actions.
+                    pair = None
+                    if self.bot_version >= 7 and view.day == 1 and len(view.players) in {8, 9}:
+                        if self.bot_version >= 9:
+                            plan = Random(self._council_seed)
+                            if plan.random() < 0.55:
+                                pair = plan.sample(pack, 2)
+                        elif profile(pack[0])["resolve"] >= 2:
+                            pair = pack[:2]
+                    if pair:
+                        discuss("gold", *pair)
                     elif view.day == 1 and rivals and profile(pack[1])["counter"] >= 1:
                         discuss("bluff", pack[1], self.entropy.choice(rivals) if self.bot_version >= 7 else rivals[-1])
                     elif view.day > 1:

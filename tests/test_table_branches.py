@@ -23,19 +23,28 @@ def finish(seed=1274836067, mode="watch", role=None, count=9):
     pytest.fail("expected a terminal table")
 
 
-def test_end_to_end_trial_is_private_and_does_not_write_the_table(monkeypatch):
-    monkeypatch.setattr(table_service.secrets, "randbits", lambda _: 1274836067)
+@pytest.mark.parametrize("version,seed,seq,target,actor,old", [(8, 1274836067, 35, 2, 3, 5), (9, 5, 36, 3, 2, 1)])
+def test_end_to_end_trial_is_private_and_does_not_write_the_table(monkeypatch, version, seed, seq, target, actor, old):
+    monkeypatch.setattr(table_service, "CURRENT_BOT_VERSION", version)
+    monkeypatch.setattr(table_service.secrets, "randbits", lambda _: seed)
     with TestClient(app) as client:
         path = ROOT + "/" + client.post(ROOT, json={"mode": "watch"}).json()["id"]
         url = path + "/branches"
-        edit = {"vote_seq": 35, "target": 2}
+        edit = {"vote_seq": seq, "target": target}
         assert client.post(url, json=edit).status_code == 409
         for n in range(2):
             assert client.post(path + "/moves", json={"revision": n, "option": "next"}).status_code == 200
         before = read_table(client, path)
         assert before["winner"] == "wolf"
         assert TestClient(app).post(url, json=edit).status_code == 404
-        for bad in ({"vote_seq": 1}, {"target": True}, {"target": 3}, {"target": 5}, {"seed": 123}, {"vote_seq": 9999}):
+        for bad in (
+            {"vote_seq": 1},
+            {"target": True},
+            {"target": actor},
+            {"target": old},
+            {"seed": 123},
+            {"vote_seq": 9999},
+        ):
             assert client.post(url, json={**edit, **bad}).status_code == 422
         reply = client.post(url, json=edit)
         assert reply.status_code == 200
@@ -146,12 +155,14 @@ def test_night_plan_only_changes_legal_simulated_moves_after_the_ballot():
         plan(edit, edit)
 
 
-def test_night_plan_is_owner_only_and_the_server_owns_all_candidates(monkeypatch):
-    monkeypatch.setattr(table_service.secrets, "randbits", lambda _: 1274836067)
+@pytest.mark.parametrize("version,seed,seq,target", [(8, 1274836067, 35, 2), (9, 5, 36, 3)])
+def test_night_plan_is_owner_only_and_the_server_owns_all_candidates(monkeypatch, version, seed, seq, target):
+    monkeypatch.setattr(table_service, "CURRENT_BOT_VERSION", version)
+    monkeypatch.setattr(table_service.secrets, "randbits", lambda _: seed)
     with TestClient(app) as client:
         path = ROOT + "/" + client.post(ROOT, json={"mode": "watch"}).json()["id"]
         url = path + "/branches"
-        edit = {"vote_seq": 35, "target": 2, "night_plan": {"path": "control", "edits": []}}
+        edit = {"vote_seq": seq, "target": target, "night_plan": {"path": "control", "edits": []}}
         assert client.post(url, json=edit).status_code == 409
         for n in range(10):
             before = read_table(client, path)
@@ -173,7 +184,7 @@ def test_night_plan_is_owner_only_and_the_server_owns_all_candidates(monkeypatch
             edit["night_plan"]["edits"] = [{**action, **bad}]
             assert client.post(url, json=edit).status_code == 422
         plan = {"path": "control", "edits": []}
-        mixed = {"vote_seq": 35, "target": 2, "plan": plan}
+        mixed = {"vote_seq": seq, "target": target, "plan": plan}
         ballot = client.post(url, json=mixed).json()["control"]["ballot_choices"][0]
         option = next(o for o in ballot["options"] if o != ballot["base"])
         item = {k: ballot[k] for k in ("day", "round", "seat")}

@@ -247,3 +247,31 @@ def test_coordinated_wolves_do_not_always_target_the_last_nonwolf_for_a_bluff():
         events = game.play_turn()["events"]
         targets.update(e["target"] for e in events if e.get("order") == "bluff")
     assert len(targets) >= 5 and min(targets) <= 3
+
+
+@pytest.mark.parametrize("count", [8, 9])
+def test_first_night_strategy_is_not_fixed_by_the_lowest_wolf_seat(count):
+    # Seat 1 used to make a coordinated clearance impossible. All wolves
+    # should be eligible to speak and the same journal must always replay.
+    variants = set()
+    for seed in range(80):
+
+        def opening(version, seed=seed):
+            return QuickTable(seed, count, "watch", None, [], bot_version=version).play_turn()
+
+        table = opening(9)
+        pack = [p["seat"] for p in table["players"] if p["role"] == "Werewolf"]
+        if 1 not in pack:
+            continue
+        plans = [e for e in table["events"] if e.get("order") == "gold"]
+        assert not any(e.get("order") == "gold" for e in opening(8)["events"])
+        if not plans:
+            variants.add("other")
+            continue
+        assert len(plans) == 1
+        plan = plans[0]
+        assert plan["private"] and plan["day"] == 1
+        assert {plan["actor"], plan["target"]} <= set(pack) and plan["actor"] != plan["target"]
+        assert opening(9) == table
+        variants.add(pack.index(plan["actor"]))
+    assert variants == {"other", *range(count - 6)}

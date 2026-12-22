@@ -45,7 +45,7 @@ def seed_range(value):
 def games(seeds):
     index = 0
     # Keep the original seed sequence and append newer replay versions.
-    for versions in ((1, 2, 3, 4, 5, 6, 7), (8,)):
+    for versions in ((1, 2, 3, 4, 5, 6, 7), (8,), (9,)):
         for seed in seeds if seeds is not None else [None]:
             for count in (8, 9, 10, 12):
                 roles = dict.fromkeys(role.value for role in get_role_configuration(count))
