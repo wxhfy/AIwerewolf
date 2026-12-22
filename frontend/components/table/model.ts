@@ -67,7 +67,7 @@ export type Table = {
   events: Turn[];
 };
 export const wolf = (role?: Role) => role === "Werewolf" || role === "WhiteWolfKing";
-export type Entry = { id: string; roomId?: string; count: number; mode: Mode; date: number; result?: string };
+export type Entry = { id: string; practice?: boolean; roomId?: string; count: number; mode: Mode; date: number; result?: string };
 function historyKey() {
   return "moon.tables." + (sessionStorage.getItem("moon.reader") || "offline");
 }

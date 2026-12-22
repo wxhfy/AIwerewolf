@@ -5,6 +5,7 @@ import { Option, Player, Prompt, Role, Turn, wolf } from "./model";
 import { instructions, verbs } from "./narration";
 import { VoteScratchpad } from "./VoteScratchpad";
 import type { votePlan } from "./votePlan";
+import { publicReports } from "./publicReports";
 import { Icon } from "./Icon";
 
 type Props = {
@@ -12,6 +13,7 @@ type Props = {
   players: Player[];
   followups: Turn[];
   hearingLines?: Turn[];
+  visible: Turn[];
   role?: Role;
   nightAction?: Turn;
   reply?: Turn;
@@ -28,6 +30,7 @@ export function TurnActions({
   players,
   followups,
   hearingLines,
+  visible,
   role,
   nightAction,
   reply,
@@ -89,6 +92,7 @@ export function TurnActions({
     const seat = chosen?.target ?? (answer && (recipient || last?.actor));
     const press = presses.find((o) => o.id === "press:" + seat);
     const stance = last?.retort ?? last?.pledge;
+    const claim = press && publicReports(visible, players.length).findLast(r => r.actor === seat);
     function suggested(label: string, text: string) {
       const join = speech && !/[，。！？；、,.!?;]$/.test(speech) ? "。" : "";
       const draft = speech + join + text;
@@ -125,6 +129,9 @@ export function TurnActions({
                   问 {seat} 号投谁
                 </button>
               )}
+              {claim && suggested(`问${claim.target}号${claim.claim}`, claim.claim === "查杀"
+                ? `要是${claim.target}号翻好人，查杀怎么说？`
+                : `要是${claim.target}号翻狼，金水怎么说？`)}
               {seat && suggested("质疑", `我怀疑${seat}号。你敢把这票的理由讲明白吗？`)}
               {seat && suggested("力保", `我保${seat}号。明天要是看错了，我来解释。`)}
               {answer && promise && promise !== 1 && suggested("跟票", `我跟${answer.actor}号，今天投${promise}号。`)}

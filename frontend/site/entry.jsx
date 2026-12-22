@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import ClaimsCase from "./ClaimsCase";
 import Lobby from "../app/page";
 import Table from "../app/table/[id]/page";
 import Excerpt from "../app/demo/replay/page";
@@ -45,6 +46,7 @@ function App() {
     window.addEventListener("hashchange", change);
     return () => window.removeEventListener("hashchange", change);
   }, []);
+  if (route === "#/case/claims") return <ClaimsCase />;
   if (route === "#/demo/replay") return <Excerpt />;
   if (/^#\/table\/[0-9a-f-]{36}$/.test(route)) return <Table key={route} />;
   return <Lobby />;

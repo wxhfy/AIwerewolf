@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { publicReports } from "./publicReports";
 import { Modal } from "./Shell";
-import { Player, Turn } from "./model";
+import { Player, roles, Turn, wolf } from "./model";
 import { ballotRounds, describe, phaseText, total } from "./narration";
 import { voteTrial } from "./ballotReplay";
 import { VoteTrial } from "./VoteTrial";
@@ -77,10 +77,18 @@ function namesSeat(part: string, seat: number) {
   return part.endsWith("号") && parseInt(part.normalize("NFKC")) === seat;
 }
 
-function ReportBook({ visible, seats }: { visible: Turn[]; seats: number }) {
+function ReportBook({ visible, seats, revealed, human, revisit }: {
+  visible: Turn[];
+  seats: number;
+  revealed?: Player[];
+  human: number | null;
+  revisit?: (seq: number) => void;
+}) {
   const [open, setOpen] = useState(false);
   const reports = publicReports(visible, seats);
   if (!reports.length) return null;
+  // A completed replay may already contain every role while its cursor is still on day one.
+  const verdict = revealed && visible.at(-1)?.kind === "end" ? revealed : undefined;
   return (
     <>
       <button type="button" className="reportOpen" aria-haspopup="dialog" onClick={() => setOpen(true)}>
@@ -89,16 +97,37 @@ function ReportBook({ visible, seats }: { visible: Turn[]; seats: number }) {
       {open && (
         <Modal title="公开报验簿" close={() => setOpen(false)}>
           <div className="reportBook">
-            <p>只记桌上听到的说法，真假由你判断。点开看原话。</p>
-            {reports.map(r => (
-              <details key={r.seq}>
-                <summary>
-                  第 {r.day} 天 · {r.actor} 号报 {r.target} 号<b data-red={r.claim === "查杀"}>{r.claim}</b>
-                  {r.notes.length > 0 && <small>{r.notes.join(" · ")}</small>}
-                </summary>
-                <blockquote>{r.text}</blockquote>
-              </details>
-            ))}
+            <p>{verdict ? "亮牌核对 · 报对也可能是悍跳。点开看原话和投票。" : "只记桌上听到的说法，真假由你判断。点开看原话。"}</p>
+            {reports.map(r => {
+              const speaker = verdict?.find(p => p.seat === r.actor)?.role;
+              const target = verdict?.find(p => p.seat === r.target)?.role;
+              const ballots = verdict ? visible.filter(e =>
+                e.day === r.day && e.seq > r.seq && e.kind === "vote" && e.private === false &&
+                e.phase === "DAY_VOTE" && e.text === "放逐"
+              ) : [];
+              const mine = human && ballots.find(e => e.actor === human)?.target;
+              return (
+                <details key={r.seq}>
+                  <summary>
+                    第 {r.day} 天 · {r.actor} 号报 {r.target} 号<b data-red={r.claim === "查杀"}>{r.claim}</b>
+                    {r.notes.length > 0 && <small>{r.notes.join(" · ")}</small>}
+                    {speaker && target && roles[speaker] && roles[target] && (
+                      <small className="reportResult">
+                        {r.actor} 号是{roles[speaker][0]}，{r.target} 号是{roles[target][0]}。
+                        <span>{wolf(target) === (r.claim === "查杀") ? "报验相符" : "报验不符"}</span>
+                      </small>
+                    )}
+                  </summary>
+                  <blockquote>{r.text}</blockquote>
+                  {ballots.length > 0 && (
+                    <p>首轮有 {ballots.filter(e => e.target === r.target).length} 人投了 {r.target} 号{mine ? `，你投了 ${mine} 号` : ""}。</p>
+                  )}
+                  {verdict && revisit && (
+                    <button className="lineBtn" onClick={() => { setOpen(false); revisit(r.seq); }}>回听这句</button>
+                  )}
+                </details>
+              );
+            })}
           </div>
         </Modal>
       )}
@@ -194,7 +223,7 @@ export const Journal = memo(function Journal({
               <b>{players[seat - 1].style}</b> · {players[seat - 1].habit}
             </p>
           )}
-          <ReportBook visible={visible} seats={players.length} />
+          <ReportBook visible={visible} seats={players.length} revealed={finished ? players : undefined} human={human} revisit={revisit} />
           <small>{canMark ? "标记仅自己可见，再点一次取消。" : "按时间查阅发言、他人点名和票型。"}</small>
         </div>
       )}

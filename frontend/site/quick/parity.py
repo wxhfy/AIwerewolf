@@ -45,7 +45,7 @@ def seed_range(value):
 def games(seeds):
     index = 0
     # Keep the original seed sequence and append newer replay versions.
-    for versions in ((1, 2, 3, 4, 5, 6, 7), (8,), (9,)):
+    for versions in ((1, 2, 3, 4, 5, 6, 7), (8,), (9,), (10,)):
         for seed in seeds if seeds is not None else [None]:
             for count in (8, 9, 10, 12):
                 roles = dict.fromkeys(role.value for role in get_role_configuration(count))
@@ -64,6 +64,19 @@ def games(seeds):
 
 
 def replay_fixtures():
+    for v in (9, 10):
+        for seat, question in (
+            (6, "要是3号翻了狼，你怎么解释这张金水？"),
+            (7, "要是5号翻了好人，你怎么解释这张查杀？"),
+        ):
+            yield {
+                "seed": 0,
+                "count": 9,
+                "mode": "play",
+                "role": "Villager",
+                "bot_version": v,
+                "moves": [{"option": "stay"}, {"option": "vote:5"}, {"option": f"press:{seat}", "speech": question}],
+            }
     for speech in ("我是预言家，第一夜我验了2号，是查杀。", "我是预言家，查杀2号吗？", "我是预言家，2号金水。"):
         yield {
             "seed": 60003,

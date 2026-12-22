@@ -275,3 +275,26 @@ def test_first_night_strategy_is_not_fixed_by_the_lowest_wolf_seat(count):
         assert opening(9) == table
         variants.add(pack.index(plan["actor"]))
     assert variants == {"other", *range(count - 6)}
+
+
+@pytest.mark.parametrize(
+    "claimant,question,acknowledgment",
+    [
+        (6, "要是3号翻了狼，你怎么解释这张金水？", "3号的金水是我发的"),
+        (7, "要是5号翻了好人，你怎么解释这张查杀？", "5号的查杀是我报的"),
+    ],
+)
+def test_claimant_owns_their_public_report_under_pressure_and_legacy_games_replay(claimant, question, acknowledgment):
+    def challenge(version, who):
+        day = run("stay", "vote:5", (f"press:{who}", question), role="Villager", seed=0, version=version)
+        answer = day["events"][-1]
+        assert answer["actor"] == who and answer["pledge"]
+        return answer
+
+    previous = challenge(9, claimant)
+    latest = challenge(10, claimant)
+    assert acknowledgment in latest["text"]
+    assert "回头找报查杀的" not in latest["text"] and "没听到" not in latest["text"]
+    assert latest["pledge"] == previous["pledge"]
+    assert acknowledgment not in challenge(10, 2)["text"]
+    assert acknowledgment not in previous["text"]

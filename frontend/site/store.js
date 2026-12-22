@@ -145,15 +145,10 @@ export async function post(path, payload) {
       count,
       role,
       seed: crypto.getRandomValues(new Uint32Array(1))[0],
-      bot_version: 9,
+      bot_version: 10,
       moves: [],
     };
-    const table = await simulate(game);
-    const tx = db.transaction("tables", "readwrite");
-    const keys = await tx.store.index("created").getAllKeys();
-    for (const key of keys.slice(0, Math.max(0, keys.length - 19))) await tx.store.delete(key);
-    await tx.store.add({ id, created: Date.now(), game, table });
-    await tx.done;
+    await saveNew(db, id, game);
     return { id };
   }
   const id = path.split("/")[1];
@@ -171,4 +166,27 @@ export async function post(path, payload) {
   const tx = db.transaction("tables", "readwrite");
   if (!alreadyApplied(await tx.store.get(id), payload)) await tx.store.put({ ...record, table: next });
   await tx.done;
+}
+
+// A public scenario chooses an immutable opening, never a supplied seat, state or outcome.
+// Normal play and practice share the same replay, validation and retention limits.
+export async function startClaimsCase() {
+  const db = await database();
+  const id = crypto.randomUUID();
+  const game = {
+    mode: "play", count: 9, role: "Villager", seed: 0, bot_version: 10,
+    moves: [{ option: "stay" }, { option: "vote:5" }],
+  };
+  const table = await saveNew(db, id, game);
+  return { id, cursor: table.events.length };
+}
+
+async function saveNew(db, id, game) {
+  const table = await simulate(game);
+  const tx = db.transaction("tables", "readwrite");
+  const keys = await tx.store.index("created").getAllKeys();
+  for (const key of keys.slice(0, Math.max(0, keys.length - 19))) await tx.store.delete(key);
+  await tx.store.add({ id, created: Date.now(), game, table });
+  await tx.done;
+  return table;
 }

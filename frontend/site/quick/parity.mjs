@@ -5,7 +5,17 @@ import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { compareBranches, playTurn } from "./game.js";
+import { workerBuild } from "./worker-build.mjs";
+
+const engine = await build({
+  ...workerBuild,
+  entryPoints: [fileURLToPath(new URL("./game.js", import.meta.url))],
+  write: false,
+  format: "esm",
+});
+const { compareBranches, playTurn } = await import(
+  "data:text/javascript;base64," + Buffer.from(engine.outputFiles[0].contents).toString("base64")
+);
 
 const replay = await build({
   stdin: {

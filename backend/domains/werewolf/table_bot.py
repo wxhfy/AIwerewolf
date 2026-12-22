@@ -65,6 +65,7 @@ class _Debate:
         self.refuted: dict[str, str] = {}
         self.pointed: dict[str, str] = {}
         self.accusers: dict[str, set[str]] = {}
+        self.witnesses: dict[str, set[str]] = {}
         self.vouches: dict[str, set[str]] = {}
         self.shield: dict[str, str] = {}
         self.exposed: dict[str, str] = {}
@@ -203,7 +204,6 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
     votes = {}
     ballot = None
     ballots = {}
-    witnesses: dict[str, set[str]] = {}
     disproved = set()
     previous_attack = None
     cleared = set()
@@ -213,6 +213,7 @@ def choose_move(request: DecisionRequest, options: list[ActionOption], rng: Rand
     promised = None
     version = request.domain_metadata.get("bot_version", 2)
     debate = _Debate() if version >= 3 else None
+    witnesses = debate.witnesses if debate else {}
     personality = Temperament(me["seat"], info.visible_history, day) if version >= 5 else None
     pledge = options[0].action_type in {"pledge", "retort"}
     legacy = request.domain_metadata.get("bot_version") == 1

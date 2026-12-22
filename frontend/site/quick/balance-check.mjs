@@ -40,3 +40,8 @@ for (const { seats, baseline, candidate } of compareBoards(81100, 12, 8, 9)) {
     }
     if (seats >= 10) assert.deepEqual({ ...baseline, version: 9 }, candidate);
 }
+
+// The new dialogue responds to human challenges only. Unattended tables must not drift.
+for (const { baseline, candidate } of compareBoards(4620, 10, 9, 10)) {
+    assert.deepEqual({ ...baseline, version: 10 }, candidate);
+}

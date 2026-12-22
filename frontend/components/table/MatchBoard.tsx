@@ -404,6 +404,7 @@ export function MatchBoard({ id, play }: { id: string; play: Play }) {
                   reply={reply}
                   players={players}
                   followups={followups}
+                  visible={visible}
                   hearingLines={
                     prompt.kind === "HEARING"
                       ? visible.filter((e) => !e.private && e.kind === "speech" && e.day === event.day)

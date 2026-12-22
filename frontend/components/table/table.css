@@ -1098,6 +1098,21 @@
   padding-left: 1em;
   font-size: 14px;
 }
+.reportBook .reportResult {
+  color: var(--ink);
+  font-weight: 400;
+}
+.reportBook .reportResult span {
+  display: inline-block;
+  color: var(--accent);
+  font-weight: 600;
+}
+.reportBook p {
+  text-wrap: pretty;
+}
+.reportBook .lineBtn {
+  margin: 0 0 12px 12px;
+}
 .reportBook blockquote {
   padding-left: 12px;
   border-left: 2px solid var(--rule);

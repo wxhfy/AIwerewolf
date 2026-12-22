@@ -47,8 +47,8 @@ function play(count, seed, version, arm) {
     return { point, statement, later, votes, exiled, interrupted: !round.length, won: table.winner === "village" };
 }
 
-export function compareReports(count, start, games, version = 9) {
-    assert([8, 9, 10, 12].includes(count) && [7, 8, 9].includes(version));
+export function compareReports(count, start, games, version = 10) {
+    assert([8, 9, 10, 12].includes(count) && [7, 8, 9, 10].includes(version));
     assert(Number.isSafeInteger(start) && Number.isSafeInteger(games) && start >= 0 && games > 0 && start + games <= 2 ** 32);
     const totals = () => ({ interrupted: 0, ballots: 0, matching: 0, exiles: 0, wins: 0 });
     const result = { count, start, games, version, eligible: 0, sameVotes: 0, sameWinner: 0, sameContinuation: 0,
@@ -77,6 +77,6 @@ export function compareReports(count, start, games, version = 9) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-    const [start = 61000, games = 500, version = 9, size] = process.argv.slice(2).map(Number);
+    const [start = 61000, games = 500, version = 10, size] = process.argv.slice(2).map(Number);
     console.log(JSON.stringify((size === undefined ? [8, 9, 10, 12] : [size]).map(n => compareReports(n, start, games, version)), null, 2));
 }

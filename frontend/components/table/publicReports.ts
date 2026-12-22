@@ -17,7 +17,10 @@ export function publicReports(visible: Turn[], seats: number): Report[] {
     if (/才怪|开玩笑|这(?:话|句|句话)?是.{1,6}说的/.test(text)) continue;
     const line = report(digits(numbers(text.trim())), 8);
     const match = declared.exec(line);
-    if (!match || /查杀|金水|验了/.test(line.slice(match[0].length))) continue;
+    if (!match) continue;
+    // The table's own "先把这张金水记下来" refers to the same declaration.
+    const suffix = line.slice(match[0].length).replace("先把这张金水记下来。", "");
+    if (/查杀|金水|验了/.test(suffix)) continue;
     const target = Number(match[1] || match[2] || match[3]);
     if (target === actor || target < 1 || target > seats) continue;
     const claim = match[1] ? "查杀" : "金水";

@@ -141,7 +141,7 @@ function observe({ events, day, me, players, version }) {
         if ([...authors].every(author => disproved.has(author))) suspects.delete(seat);
     }
     return { personality, stated, checks, votes, claims, cleared, suspects, pressure, evidence, today, mine, recent, promised,
-        broken, refuted, pointed, spoken, pledge, shield, exposed, accusers };
+        broken, refuted, pointed, spoken, pledge, shield, exposed, accusers, witnesses };
 }
 
 function answer(rng, me, n, { checks, votes, suspects, pointed, spoken, promised, refuted, broken, accusers }) {

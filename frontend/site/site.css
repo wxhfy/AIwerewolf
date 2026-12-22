@@ -74,3 +74,32 @@ html {
   @keyframes depart { to { opacity: 0 } }
   @keyframes arrive { from { opacity: 0; transform: translateY(5px) } }
 }
+
+.claimLink {
+  display: flex;
+  align-items: center;
+  gap: .6em;
+  font: 600 16px/1.5 var(--serif);
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
+  min-height: 42px;
+}
+.claimLink::before {
+  content: "实战";
+  color: var(--red);
+  border: 1px solid;
+  padding: 0 4px;
+  font: 15px/1.4 var(--hand);
+  transform: rotate(-3deg);
+}
+.claimLink::after { content: "接手一局　›"; font-size: 13px; font-weight: 400; margin-left: auto }
+.claimCase blockquote { margin: 12px 0; padding-left: 12px; border-left: 2px solid var(--line) }
+.claimCase b { color: var(--red); white-space: nowrap }
+.claimCase small { display: block; text-align: center; margin-top: 10px; font-size: 13px }
+.claimCase p { text-wrap: pretty }
+.claimCase .caseActions { margin-top: 20px }
+.claimCase blockquote { display: grid; grid-template-columns: 3em 1fr; gap: 5px }
+@media (max-width: 400px) {
+  .modalPane:has(.claimCase) { padding: 17px }
+  .claimCase blockquote { font-size: 15px }
+}

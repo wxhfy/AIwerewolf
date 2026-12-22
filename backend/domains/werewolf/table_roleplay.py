@@ -184,6 +184,12 @@ class Temperament:
             if focus in self.campaign_checks:
                 return n, f"我在警上就报过{focus}号，翻竞选记录就能核对。"
             return n, f"我警上没报{focus}号的查验，白天才亮出来。你可以质疑我晚报，但我现在还认这张查杀。"
+        if version >= 10 and named and re.search(r"如果|万一|要是|假如", q):
+            who = named[0]
+            if me in debate.accusers.get(who, ()) and re.search(r"好人|翻好|好牌|白牌", q):
+                return n, f"{who}号的查杀是我报的。真翻了好人，明天就拿我开刀。你敢先把今天这票亮出来吗？"
+            if me in debate.witnesses.get(who, ()) and re.search(r"翻(?:了|出|成|的)?狼|是狼", q):
+                return n, f"{who}号的金水是我发的。他要是翻狼，你先来找我。可你怀疑他，总得说说哪句话有问题吧？"
         suggestion = _SUGGEST.search(q)
         rival = str(int(suggestion[1])) if suggestion else None
         explicit = checks.get(n) or n in debate.refuted or n in debate.accusers.get(me, ())
@@ -278,6 +284,8 @@ class Temperament:
                 return n, f"你也点{n}号？那你先说自己的依据，咱俩对一遍。"
             if clue in self.previous_reply or re.search(r"如果|万一|要是", q):
                 authors = debate.accusers.get(n, set()) - debate.refuted.keys()
+                if version >= 10 and me in authors:
+                    return n, f"{n}号的查杀是我报的。这话我不收回，你准备投谁？"
                 if authors:
                     return n, f"要是{n}号翻好人，我会回头找报查杀的{min(authors, key=int)}号。你敢也留个判断吗？"
                 return n, f"要是{n}号翻好人，明天先追我这票。可你光反问我，自己准备投谁？"

@@ -125,6 +125,13 @@ export class Temperament {
             if (recorded) return [n, `我在警上就报过${focus}号，翻竞选记录就能核对。`];
             return [n, `我警上没报${focus}号的查验，白天才亮出来。你可以质疑我晚报，但我现在还认这张查杀。`];
         }
+        if (version >= 10 && named.length && /如果|万一|要是|假如/.test(q)) {
+            const who = named[0];
+            if (accusers.get(who)?.has(me) && /好人|翻好|好牌|白牌/.test(q))
+                return [n, `${who}号的查杀是我报的。真翻了好人，明天就拿我开刀。你敢先把今天这票亮出来吗？`];
+            if (observed.witnesses.get(who)?.has(me) && /翻(?:了|出|成|的)?狼|是狼/.test(q))
+                return [n, `${who}号的金水是我发的。他要是翻狼，你先来找我。可你怀疑他，总得说说哪句话有问题吧？`];
+        }
         const rival = Number(suggest.exec(q)?.[1]);
         const explicit = checks.get(n) || refuted.has(n) || accusers.get(me)?.has(n);
         const author = (seat) => Math.min(...[...(accusers.get(seat) ?? [])].filter((a) => !refuted.has(a)));
@@ -231,6 +238,8 @@ export class Temperament {
             const clue = evidence(n);
             if (rival === n) return [n, `你也点${n}号？那你先说自己的依据，咱俩对一遍。`];
             if (this.previous.includes(clue) || /如果|万一|要是/.test(q)) {
+                if (version >= 10 && accusers.get(n)?.has(me) && !refuted.has(me))
+                    return [n, `${n}号的查杀是我报的。这话我不收回，你准备投谁？`];
                 if (author(n) < Infinity)
                     return [n, `要是${n}号翻好人，我会回头找报查杀的${author(n)}号。你敢也留个判断吗？`];
                 return [n, `要是${n}号翻好人，明天先追我这票。可你光反问我，自己准备投谁？`];

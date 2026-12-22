@@ -48,6 +48,27 @@ async function play(seed, role, width) {
     await page.goto(url);
     await page.waitForFunction(() => document.documentElement.dataset.offlineReady === "yes");
     for (const name of ["入座", role, "确认入座", "开始"]) await click(name);
+    if (seed === 0 && role === "村民") {
+        await reach("#talk:enabled");
+        await seat(7);
+        await click("问5号查杀");
+        assert.equal(await draft.inputValue(), "要是5号翻好人，查杀怎么说？");
+        await fit();
+        await click("当面问 7 号");
+        await reach(".followUp");
+        assert.match(await page.locator(".announcement p").innerText(), /5号的查杀是我报的/);
+        await page.getByLabel("追问对象").selectOption("6");
+        await click("问3号金水");
+        assert.equal(await draft.inputValue(), "要是3号翻狼，金水怎么说？");
+        await click("继续追问");
+        await reach(".followUp");
+        assert.match(await page.locator(".announcement p").innerText(), /3号的金水是我发的/);
+        await fit();
+        assert.deepEqual(errors, []);
+        console.log("PASS 两次当面核对查杀和金水", width);
+        await page.close();
+        return;
+    }
     if (role === "狼人") {
         await reach(".council");
         const target = page.getByLabel("密议目标");
@@ -378,6 +399,7 @@ async function play(seed, role, width) {
     await page.close();
 }
 try {
+    await play(0, "村民", 320);
     await play(6, "狼人", 390);
     await play(1, "村民", 1366);
 } finally {

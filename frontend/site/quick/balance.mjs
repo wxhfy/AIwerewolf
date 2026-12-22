@@ -56,9 +56,9 @@ function summarize(rows, seats, version) {
         bySeat, seerAttacks, otherAttacks: games - seerAttacks, endings, ...totals };
 }
 
-export function compareBoards(start = 10000, n = 500, oldVersion = 6, newVersion = 9) {
+export function compareBoards(start = 10000, n = 500, oldVersion = 6, newVersion = 10) {
     if (![start, n, oldVersion, newVersion].every(Number.isSafeInteger) || start < 0 || n < 1 || start + n > 2 ** 32 ||
-        [oldVersion, newVersion].some(v => v < 1 || v > 9)) throw RangeError("Expected uint32 seeds and supported versions");
+        [oldVersion, newVersion].some(v => v < 1 || v > 10)) throw RangeError("Expected uint32 seeds and supported versions");
     return [8, 9, 10, 12].map(seats => {
         const before = [], after = [];
         let wolfToVillage = 0, villageToWolf = 0;

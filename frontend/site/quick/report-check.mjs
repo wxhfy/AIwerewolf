@@ -44,3 +44,21 @@ assert.match(records[3].notes.join(""), /夜数/);
 assert.match(records[4].notes.join(""), /改口/);
 assert.deepEqual(publicReports(rows.slice(0, -4), 9), first);
 console.log("PASS 报验簿仅按已播公开发言，座号、转述、重复、矛盾、时间回退与身份隔离");
+
+const { playTurn } = await import("./game.js");
+const game = {
+    seed: 0, mode: "play", count: 9, role: "Villager", bot_version: 10,
+    moves: [{option:"stay"}, {option:"vote:5"}],
+};
+const reports = publicReports(playTurn(game).events, 9);
+assert.ok(reports.some(r => r.actor === 6 && r.target === 3 && r.claim === "金水"));
+assert.ok(reports.some(r => r.actor === 7 && r.target === 5 && r.claim === "查杀"));
+for (const [actor, speech, admission] of [
+    [6, "要是3号翻了狼，你怎么解释这张金水？", /3号的金水是我发的/],
+    [7, "要是5号翻了好人，你怎么解释这张查杀？", /5号的查杀是我报的/],
+]) {
+    const answer = bot_version => playTurn({ ...game, bot_version, moves: [...game.moves, {option:"press:"+actor, speech}] }).events.at(-1);
+    assert.match(answer(10).text, admission);
+    assert.doesNotMatch(answer(9).text, admission);
+    assert.equal(answer(10).pledge, answer(9).pledge);
+}

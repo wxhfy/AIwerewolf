@@ -111,7 +111,7 @@ function History({ viewer }: { viewer?: Viewer }) {
         <Link href={i.roomId ? "/room/" + i.roomId + "/play?mode=ai" : "/table/" + i.id} key={i.id}>
           <Icon name={i.mode === "play" ? "swords" : "eye"} />
           <span>
-            {i.count} 人 · {i.roomId ? "模型房" : i.mode === "play" ? "入座" : "观战"}
+            {i.count} 人 · {i.roomId ? "模型房" : i.practice ? "练习" : i.mode === "play" ? "入座" : "观战"}
             <small>
               {new Date(i.date).toLocaleString("zh-CN", {
                 month: "numeric",

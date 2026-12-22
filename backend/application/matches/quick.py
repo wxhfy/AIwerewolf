@@ -71,7 +71,7 @@ class _LocalAdapter(WerewolfDecisionAdapter):
         return self.public + self._reasoning_events(view.private_events)
 
 
-CURRENT_BOT_VERSION = 9
+CURRENT_BOT_VERSION = 10
 
 
 class QuickTable(WerewolfGame):

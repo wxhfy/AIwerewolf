@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { browserOnly } from "@/components/table/transport";
 import { chime, Modal } from "./Shell";
 import BallotCases from "./BallotCases";
 import "./village-cases.css";
@@ -80,6 +81,7 @@ export default function VillageCases({ close }: { close: () => void }) {
         <button aria-pressed={!ballots} onClick={() => showBallots(false)}>辨认狼人</button>
         <button aria-pressed={ballots} onClick={() => showBallots(true)}>一票翻案</button>
       </div>
+      {browserOnly && <a className="claimLink" href="#/case/claims">两位预言家</a>}
       <BallotCases hidden={!ballots} close={close} />
       <section key={chapter} className="villageCase" hidden={ballots}>
         <h3>{story.title} · {story.lines.length} 人 · {story.count} 狼</h3>

@@ -1,3 +1,4 @@
+import { workerBuild } from "./quick/worker-build.mjs";
 import { prepareArt } from "./art.mjs";
 import { build, transform } from "esbuild";
 import { createHash } from "node:crypto";
@@ -46,10 +47,7 @@ const digest = file => "sha256-" + createHash("sha256").update(readFileSync("dis
 await build({
     entryPoints: ["worker.js"],
     outfile: "dist/worker.js",
-    charset: "utf8",
-    bundle: true,
-    minify: true,
-    platform: "browser",
+    ...workerBuild,
 });
 // Keep the browser engine small enough to start alongside the lobby.
 if (statSync("dist/worker.js").size > 48 * 1024) throw new Error("QuickTable worker exceeds 48 KiB");
