@@ -10,6 +10,20 @@
     />
     <link rel="icon" href="data:," />
     <link rel="preload" as="script" href="./game.js" fetchpriority="high" />
+    <script>
+      // Start with the first HTML chunk, before the lanterns and inline styles arrive.
+      try {
+        const worker = new Worker("./worker.js");
+        const early = window.earlyEngine = { worker };
+        worker.onmessage = ({ data }) => {
+          early.data = data;
+          if (data.ready) early.onReady?.();
+        };
+        worker.onerror = () => { early.data = { error: true }; };
+      } catch {
+        // The store can retry construction and show a recoverable error.
+      }
+    </script>
     <link rel="license" href="./licenses.txt" />
     <title>月隐村 · AI 狼人杀</title>
     <style>/* arrival.css */</style>

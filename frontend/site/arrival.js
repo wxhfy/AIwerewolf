@@ -158,17 +158,8 @@
   };
   // Slow connections can still be receiving the app. Only onerror confirms failure.
   const deadline = setTimeout(() => { retry.hidden = false; }, 45000);
-  // Overlap engine startup with the app download. Keep only the newest status
-  // until the store takes ownership, even if the script is delayed for minutes.
-  try {
-    const worker = new Worker("./worker.js");
-    const early = window.earlyEngine = { worker };
-    worker.onmessage = ({ data }) => {
-      early.data = data;
-      if (data.ready) complete("rules");
-    };
-    worker.onerror = () => { early.data = { error: true }; };
-  } catch {
-    // The store will surface a worker creation error with the normal retry UI.
-  }
+  // The worker may already have replied while the HTML body was in flight.
+  const early = window.earlyEngine;
+  if (early?.data?.ready) complete("rules");
+  else if (early) early.onReady = () => complete("rules");
 })();

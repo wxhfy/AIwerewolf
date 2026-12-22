@@ -54,12 +54,12 @@ flowchart TB
 
 ```mermaid
 flowchart TD
-    HTML[首次打开 Pages] --> Game[内联追狼灯阵]
+    HTML[收到首段 HTML] --> Game[正文显示追狼灯阵]
     Game --> Style[样式就绪]
-    Game --> JS[主脚本就绪]
+    HTML -->|预加载| JS[主脚本就绪]
     Style --> App[挂载大厅]
     JS --> App
-    Game --> Worker[提前启动规则 Worker]
+    HTML --> Worker[启动规则 Worker]
     App --> Start[大厅与规则都可用]
     Worker --> Engine[规则就绪并由主脚本接管]
     JS --> Engine
@@ -70,7 +70,9 @@ flowchart TD
     SW -->|完成安装并接管页面| Ready[可以离线重开]
 ```
 
-图示首次正常进村。进度条按点灯、样式、大厅、规则四个信号计数，每项四分之一。主脚本就绪是挂载大厅的前提，不额外占一格。用户提前进入大厅时仍可能在等规则。排查慢网可分别看[入口测试](site/entry-smoke.mjs)、[规则延迟](site/slow-start.mjs)和[离线升级](site/cache-smoke.mjs)。
+首段 HTML 同时预加载主脚本并启动规则 Worker。若规则先于正文到达，入口暂存就绪或错误信号，主脚本接管同一个 Worker。用[分段响应测试](site/first-packet.mjs)扣住正文，核对提前就绪、失败重试和首次入座的启动次数。
+
+进度条按点灯、样式、大厅、规则四个信号计数，每项四分之一。主脚本就绪是挂载大厅的前提，不额外占一格。用户提前进入大厅时仍可能在等规则。排查慢网可分别看[入口测试](site/entry-smoke.mjs)、[规则延迟](site/slow-start.mjs)和[离线升级](site/cache-smoke.mjs)。
 
 [规则加载器](site/store.js)收到 Worker 就绪信号后派发 `moon-ready`。大厅挂载前先显示灯阵，规则仍在加载时使用内联预览。高清图和字体不阻塞开局。[静态入口](site/entry.jsx)在首次大厅启动时给画面最多 5 秒的优先加载时间，再注册 Service Worker。已受控的标签页和直达牌桌的访问跳过这段等待。[缓存脚本](site/sw.js)按摘要复用旧资源，等旧页面关闭后才切换版本。进度条到 100% 时离线安装可能仍未完成。
 
