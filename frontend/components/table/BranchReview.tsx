@@ -2,15 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import {
   compareBranches, type Alternative, type Branch, type BranchPair, type ReplayChoice, type ReplayEdit, type ReplayPoint,
 } from "@/components/table/transport";
-import { choicesAfter, impact } from "./branchImpact";
+import { actionName, camp, choicesAfter, impact, roundName } from "./branchImpact";
+import { scorePuzzle, Turnaround, type Solved } from "./Turnaround";
 import { TableError } from "./errors";
-import { roles, type Player, type Turn } from "./model";
+import { roles, wolf, type Player, type Turn } from "./model";
 import { Modal } from "./Shell";
 import { describe, isNight } from "./narration";
 
 export type ReplaySource = { id: string; winner: BranchPair["control"]["winner"] };
-
-const camp = (winner: string) => winner === "wolf" ? "狼队胜" : "好人胜";
 
 function moment(events: Turn[]) {
   return "第 " + events.at(-1)!.day + (isNight(events) ? " 夜" : " 天");
@@ -118,24 +117,11 @@ export function BranchReview({ source, vote, target, players }: {
   );
 }
 
-const actionVerbs: Record<string, string> = {
-  vote: "投给", attack: "提议夜袭", divine: "查验", guard: "守护", "witch:poison": "毒杀", "witch:save": "救下",
-};
-
-function actionName(option: string) {
-  if (option === "witch:hold") return "保留药剂";
-  const split = option.lastIndexOf(":");
-  return actionVerbs[option.slice(0, split)] + " " + option.slice(split + 1) + " 号";
-}
-
-function roundName(move: ReplayEdit | ReplayChoice) {
-  return "第 " + move.day + { night: " 夜", vote: " 天放逐", pk: " 天加赛" }[move.round];
-}
-
 type ReplayState = {
   edits: ReplayEdit[];
   branch: Branch;
   choices: ReplayChoice[];
+  solved?: Map<ReplayChoice, Solved>;
   comparison?: { index: number; alternatives: Alternative[] };
 };
 
@@ -184,6 +170,8 @@ function StepReplay({ id, vote, target, path, players }: {
   players: Player[];
 }) {
   // 每步都是从原局开始的只读重放。撤回仅移除本地结果，不回写行动。
+  const [puzzle, setPuzzle] = useState<ReplayChoice>();
+  const challenge = useRef<HTMLButtonElement>(null);
   const [history, setHistory] = useState<ReplayState[]>([]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -200,12 +188,13 @@ function StepReplay({ id, vote, target, path, players }: {
   }, [history.length]);
 
   function reset(nextIndex = 0) {
+    setPuzzle(undefined);
     select(nextIndex);
     change("");
     setError("");
   }
 
-  async function simulate(edits: ReplayEdit[], explore?: ReplayPoint) {
+  async function simulate(edits: ReplayEdit[], explore?: ReplayPoint, guess?: string) {
     const ticket = ++generation.current;
     setPending(true);
     setError("");
@@ -215,7 +204,13 @@ function StepReplay({ id, vote, target, path, players }: {
       if (explore && latest) {
         const alternatives = branch.alternatives;
         if (!alternatives?.length) throw new Error("Missing alternatives");
-        setHistory([...history.slice(0, -1), { ...latest, comparison: { index, alternatives } }]);
+        if (puzzle && guess) {
+          const solved = new Map(latest.solved);
+          solved.set(puzzle, scorePuzzle(latest.branch, players, puzzle, guess, alternatives));
+          setHistory([...history.slice(0, -1), { ...latest, solved }]);
+        } else {
+          setHistory([...history.slice(0, -1), { ...latest, comparison: { index, alternatives } }]);
+        }
         return;
       }
       const choices = choicesAfter(branch, edits.at(-1));
@@ -247,11 +242,38 @@ function StepReplay({ id, vote, target, path, players }: {
   );
 
   const { edits, branch, choices } = latest;
-  const choice = choices[index];
+  const losing = choices.filter(c => players[c.seat - 1]?.role && c.options.length > 1 &&
+    wolf(players[c.seat - 1].role) !== (branch.winner === "wolf"));
+  const choice = puzzle ?? choices[index];
+  const solved = puzzle && latest.solved?.get(puzzle);
   const point = choice && { day: choice.day, round: choice.round, seat: choice.seat };
   const play = (action: string) => simulate([...edits, { ...point, option: action }]);
   const alternatives = latest.comparison?.index === index ? latest.comparison.alternatives : undefined;
   const who = (seat: number) => seat + " 号 " + roles[players[seat - 1].role!][0];
+
+  if (puzzle) return (
+    <Modal title="接手推演" close={close}>
+      <div className="nightReplay">
+        <Turnaround choice={puzzle} solved={solved} branch={branch} players={players} pending={pending}
+          answered={latest.solved?.size ?? 0} total={losing.length}
+          correct={Array.from(latest.solved?.values() ?? []).filter(item => item.right).length}
+          pick={move => solved ? play(move) : simulate(edits, point, move)}
+          next={losing.length > 1 ? () => {
+            setError("");
+            setPuzzle(losing[(losing.indexOf(choice) + 1) % losing.length]);
+          } : undefined}
+          back={() => {
+            generation.current++;
+            setPending(false);
+            setPuzzle(undefined);
+            setError("");
+            requestAnimationFrame(() => challenge.current?.focus());
+          }}
+        />
+        {error && <p role="alert">{error}</p>}
+      </div>
+    </Modal>
+  );
 
   return (
     <Modal title="接手推演" close={close}>
@@ -329,12 +351,18 @@ function StepReplay({ id, vote, target, path, players }: {
               {choice.round !== "night" && choice.weight === 1.5 && "警长这票计 1.5 票。"}
               {choice.round === "pk" && "加赛只能投给平票席。"}
             </p>
-            <button
-              className="compareStep" type="button" disabled={pending} aria-expanded={!!alternatives}
-              onClick={() => alternatives
-                ? setHistory([...history.slice(0, -1), { ...latest, comparison: undefined }])
-                : simulate(edits, point)}
-            >{alternatives ? "收起对照" : "比较这一手"}</button>
+            <div className="between">
+              <button
+                className="compareStep" type="button" disabled={pending} aria-expanded={!!alternatives}
+                onClick={() => alternatives
+                  ? setHistory([...history.slice(0, -1), { ...latest, comparison: undefined }])
+                  : simulate(edits, point)}
+              >{alternatives ? "收起对照" : "比较这一手"}</button>
+              {!!losing.length && (
+                <button ref={challenge} type="button" className="compareStep" disabled={pending}
+                  onClick={() => { setError(""); setPuzzle(losing[0]); }}>替败方翻盘</button>
+              )}
+            </div>
           </>
         ) : <p>这条路线已没有可改动的行动。</p>}
         {error && <p role="alert">{error}</p>}

@@ -1,6 +1,8 @@
 // Replay counterpart of backend/domains/werewolf/table_bot.py. The bot only
 // consumes this seat's projected events, public roster and legal options.
 import { Temperament, numbers, profile } from "./roleplay.js";
+import { digits, report } from "../../lib/publicReport.mjs";
+export { digits, report };
 import answers from "../../../backend/domains/werewolf/table_lines.json" with { type: "json" };
 
 const stance = /(?:^|[，。！？；、,.!?;])\s*(?:这轮|今天)?(?:我(?:的|来|先|更|还是|也|会把)?|先)?(怀疑|质疑|查杀|票给|投|出|归票|想出|票先压在)\s*(\d{1,2})\s*号/g;
@@ -15,28 +17,6 @@ const prefer = (items, test) => {
 };
 const highest = (items, score) => items.reduce((best, item) => score(item) > score(best) ? item : best);
 const move = (option, speech = "") => ({ option, speech });
-
-// Python's \d and int() accept full-width and other decimal digits. Translate
-// digits alone so the punctuation that delimits a public stance stays intact.
-function decimalDigit(char) {
-    if (char <= "9") return char;
-    const code = char.codePointAt(0);
-    let first = code;
-    while (/\p{Nd}/u.test(String.fromCodePoint(first - 1))) first--;
-    return String((code - first) % 10);
-}
-
-export const digits = text => text.replace(/\p{Nd}/gu, decimalDigit);
-
-// Parse the speaker's own declaration. Never rewrite the recorded speech.
-export function report(text, version = 7) {
-    if (version < 8) return text;
-    if (/(?:如果|假如|要是|[说“「])\s*我[是跳]预言家|^我[是跳]预言家。?[^。！!]*[？?]|撤回|说错|收回|口误|不对/.test(text))
-        return text.replace(/我[是跳]预言家。?[^。！!？?]*/g, "");
-    return text.replace(/^我[是跳]预言家[。，,:：\s]*我?(?:昨[晚夜]|首夜|第[一二三四五六七八九十\d]+夜)?我?((?:查验|验|查)[了过出到]?)?\s*(\d{1,2})\s*号[，,\s]*(?:结果)?是?(查杀|金水|好人|狼人?)(?=[。！!，,；;]|$)/, (line, verb, seat, result) =>
-        !verb && !/查杀|金水/.test(result) ? line :
-        "我是预言家，" + (/金水|好人/.test(result) ? "验了" + seat + "号，是好人" : "查杀" + seat + "号"));
-}
 
 export function publicStance(text, version) {
     return Number([...report(digits(numbers(text)), version).matchAll(stance)].at(-1)?.[2]) || null;

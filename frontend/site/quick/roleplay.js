@@ -1,10 +1,9 @@
 // Mirror table_roleplay.py. All memory is reconstructed from the seat's own view.
+import { numbers } from "../../lib/publicReport.mjs";
+export { numbers };
 import profiles from "../../../backend/domains/werewolf/table_roleplay.json" with { type: "json" };
 
 export const profile = (seat) => profiles[seat - 1];
-const chinese = "零 一 二 三 四 五 六 七 八 九 十 十一 十二".split(" ");
-export const numbers = (text) =>
-    text.replace(/(十二|十一|[一二三四五六七八九十])(?=\s*号)/g, (n) => chinese.indexOf(n));
 const suggest =
     /(?:^|[，,。；！!？?\s])(?:那|不如|要不|请|咱们|你|我们|我|一起|今天|这轮|跟我|能不能|建议|先|就|去)*(?:改投|改票给|改成|改出|投|出|换成|怀疑|质疑|票给|查杀)\s*(\d{1,2})\s*号/;
 

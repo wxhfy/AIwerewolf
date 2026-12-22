@@ -1054,7 +1054,7 @@
   cursor: pointer;
   margin-right: auto;
 }
-.paperNotes button {
+.paperNotes > button {
   font: 18px var(--hand);
   position: relative;
   min-height: 40px;
@@ -1064,7 +1064,46 @@
   color: var(--red);
   box-shadow: inset 0 -2px currentColor;
 }
-.paperNotes small {
+.paperNotes .reportOpen {
+  color: var(--accent);
+  padding: 0;
+  font: 600 15px var(--serif);
+  border-bottom: 1px dashed currentColor;
+}
+.reportBook {
+  color: var(--ink);
+  margin-top: 12px;
+  line-height: 1.7;
+}
+.reportBook p, .reportBook blockquote {
+  color: var(--detail);
+  margin: 8px 0;
+}
+.reportBook details {
+  border-top: 1px solid var(--line);
+}
+.reportBook summary {
+  padding: 12px 0;
+  cursor: pointer;
+  font: 600 17px/1.6 var(--serif);
+}
+.reportBook b {
+  color: var(--accent);
+}
+.reportBook b[data-red="true"], .reportBook small {
+  color: var(--red);
+}
+.reportBook small {
+  display: block;
+  padding-left: 1em;
+  font-size: 14px;
+}
+.reportBook blockquote {
+  padding-left: 12px;
+  border-left: 2px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+.paperNotes > small {
   width: 100%;
   color: var(--muted);
   font-size: 13px;
@@ -1701,4 +1740,81 @@
   top: 0;
   background: var(--paper);
   z-index: 1;
+}
+
+.turnaround {
+  padding-top: 8px;
+}
+.turnaround h3 {
+  margin: 10px 0 5px;
+  color: var(--ink);
+  font: 600 21px/1.5 var(--serif);
+}
+.turnaround .between > strong {
+  color: var(--red);
+  letter-spacing: .15em;
+  font: 600 15px var(--serif);
+}
+.turnaround output {
+  display: block;
+  margin-top: 12px;
+  padding: 8px 12px;
+  border-left: 2px solid currentColor;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  color: var(--red);
+}
+.turnaround output[data-right="true"] {
+  color: var(--accent);
+}
+.turnaround output strong {
+  margin-right: 8px;
+  font: 600 17px var(--serif);
+}
+.turnaround small {
+  display: block;
+  width: 100%;
+  font-size: 13px;
+  color: var(--detail);
+}
+.turnMoves {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(122px, 1fr));
+  gap: 8px;
+  margin: 14px 0 7px;
+}
+.turnMoves:has([data-flip]) {
+  grid-template-columns: 1fr;
+}
+.turnMoves button {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 10px;
+  text-align: left;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  color: var(--accent);
+}
+.turnMoves button[aria-pressed="true"] {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border-color: currentColor;
+}
+.turnMoves button[data-flip="true"] span {
+  color: var(--red);
+  font-weight: 600;
+}
+.turnaround details {
+  margin-top: 10px;
+  color: var(--accent);
+  font-size: 14px;
+}
+.turnaround summary {
+  cursor: pointer;
+  padding: 7px 0;
+  border-block: 1px dashed var(--line);
+}
+.turnaround details p {
+  margin-top: 6px;
 }

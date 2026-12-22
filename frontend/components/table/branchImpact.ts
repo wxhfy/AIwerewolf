@@ -51,3 +51,19 @@ export function impact(before: Branch, after: Branch, players: Player[]) {
     }))
     .sort((left, right) => left.time - right.time);
 }
+
+export const camp = (winner: string) => winner === "wolf" ? "狼队胜" : "好人胜";
+
+const actionVerbs: Record<string, string> = {
+  vote: "投给", attack: "提议夜袭", divine: "查验", guard: "守护", "witch:poison": "毒杀", "witch:save": "救下",
+};
+
+export function actionName(option: string) {
+  if (option === "witch:hold") return "保留药剂";
+  const split = option.lastIndexOf(":");
+  return actionVerbs[option.slice(0, split)] + " " + option.slice(split + 1) + " 号";
+}
+
+export function roundName(move: ReplayEdit | ReplayChoice) {
+  return "第 " + move.day + { night: " 夜", vote: " 天放逐", pk: " 天加赛" }[move.round];
+}

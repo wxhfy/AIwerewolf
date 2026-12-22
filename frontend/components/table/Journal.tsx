@@ -1,4 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { publicReports } from "./publicReports";
+import { Modal } from "./Shell";
 import { Player, Turn } from "./model";
 import { ballotRounds, describe, phaseText, total } from "./narration";
 import { voteTrial } from "./ballotReplay";
@@ -73,6 +75,35 @@ const seatNumber = /([0-9０-９]+\s*号)/u;
 
 function namesSeat(part: string, seat: number) {
   return part.endsWith("号") && parseInt(part.normalize("NFKC")) === seat;
+}
+
+function ReportBook({ visible, seats }: { visible: Turn[]; seats: number }) {
+  const [open, setOpen] = useState(false);
+  const reports = publicReports(visible, seats);
+  if (!reports.length) return null;
+  return (
+    <>
+      <button type="button" className="reportOpen" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+        公开报验簿 · {reports.length} 条
+      </button>
+      {open && (
+        <Modal title="公开报验簿" close={() => setOpen(false)}>
+          <div className="reportBook">
+            <p>只记桌上听到的说法，真假由你判断。点开看原话。</p>
+            {reports.map(r => (
+              <details key={r.seq}>
+                <summary>
+                  第 {r.day} 天 · {r.actor} 号报 {r.target} 号<b data-red={r.claim === "查杀"}>{r.claim}</b>
+                  {r.notes.length > 0 && <small>{r.notes.join(" · ")}</small>}
+                </summary>
+                <blockquote>{r.text}</blockquote>
+              </details>
+            ))}
+          </div>
+        </Modal>
+      )}
+    </>
+  );
 }
 
 type Tab = "记事" | "票型" | "笔记";
@@ -163,6 +194,7 @@ export const Journal = memo(function Journal({
               <b>{players[seat - 1].style}</b> · {players[seat - 1].habit}
             </p>
           )}
+          <ReportBook visible={visible} seats={players.length} />
           <small>{canMark ? "标记仅自己可见，再点一次取消。" : "按时间查阅发言、他人点名和票型。"}</small>
         </div>
       )}
