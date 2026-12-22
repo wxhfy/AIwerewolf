@@ -24,6 +24,9 @@ from pathlib import Path
 from statistics import fmean
 from tempfile import NamedTemporaryFile
 from tempfile import TemporaryDirectory
+from threading import Lock
+from time import monotonic
+from time import sleep
 from types import SimpleNamespace
 
 from scripts.experiments import track_c_duel as duel
@@ -36,10 +39,54 @@ BOT = "table-bot-v6"
 CLOUD_MODELS = ("Qwen/Qwen2.5-7B-Instruct", "deepseek-ai/DeepSeek-R1-0528-Qwen3-8B", "THUDM/GLM-4-9B-0414")
 
 
+class CloudPacer:
+    """One per experiment. Meter observed tokens across seats, repairs and shadow calls."""
+
+    def __init__(self, tpm):
+        self.tpm = tpm
+        self.ready = 0.0
+        self.lock = Lock()
+
+    def complete(self, client, messages, **params):
+        timeout = params.get("request_timeout_seconds")
+        queued = monotonic()
+        with self.lock:
+            wait = max(0.0, self.ready - monotonic())
+            if timeout is not None and monotonic() - queued + wait >= timeout:
+                raise TimeoutError("Model token budget would exceed the decision deadline")
+            if wait:
+                sleep(wait)
+            start = monotonic()
+            if timeout is not None:
+                remaining = timeout - (start - queued)
+                if remaining <= 0:
+                    raise TimeoutError("Model token budget exhausted the decision deadline")
+                params["request_timeout_seconds"] = remaining
+            # Missing usage or a failed call still consumes a slot. Leave room for provider-side
+            # accounting differences and do not treat failed calls as free retries.
+            self.ready = start + 60 * 4096 / self.tpm
+            result = client.complete(messages, **params)
+            usage = result.get("usage") if isinstance(result, dict) else None
+            tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
+            if type(tokens) is int and tokens > 0:
+                self.ready = start + 60 * tokens / self.tpm
+            return result
+
+
+def cloud_pacer(args):
+    tpm = getattr(args, "cloud_tpm", None)
+    if tpm is None:
+        return None
+    if not getattr(args, "siliconflow", False) or type(tpm) is not int or tpm <= 0:
+        raise ValueError("Use a positive --cloud-tpm with --siliconflow only")
+    return CloudPacer(tpm)
+
+
 class CloudCalls:
     """One observer per seat, including all correction calls. Store only counts and error categories."""
 
-    def __init__(self, client):
+    def __init__(self, client, pacer=None):
+        self.pacer = pacer
         self.client = client
         self.counts = Counter(
             requests=0, completed=0, unconfirmed=0, reported_retries=0, truncated=0, usage_records=0, tokens=0
@@ -59,7 +106,10 @@ class CloudCalls:
 
         self.counts["requests"] += 1
         try:
-            result = self.client.complete(messages, **params)
+            if self.pacer:
+                result = self.pacer.complete(self.client, messages, **params)
+            else:
+                result = self.client.complete(messages, **params)
         except Exception as error:
             self.errors[classify_model_error(error)] += 1
             raise
@@ -82,13 +132,13 @@ class CloudCalls:
         return {**self.counts, "errors": dict(self.errors)}
 
 
-def observe_cloud(runtime, config, subjects):
+def observe_cloud(runtime, config, subjects, pacer=None):
     if config["provider"] != "siliconflow":
         return []
     observers = []
     for player_id in subjects:
         planner = runtime.harnesses[player_id].planner
-        planner.client = CloudCalls(planner.client)
+        planner.client = CloudCalls(planner.client, pacer)
         planner.on_completion = planner.client.record_completion
         observers.append(planner.client)
     return observers
@@ -214,6 +264,43 @@ def vote_preview_counts(rows):
     return dict(counts)
 
 
+def exit_counts(state):
+    """Postgame only. Count each confirmed death once, regardless of declarations or pending actions."""
+    from backend.engine.models import EventType
+
+    if not state.winner:
+        return None
+    deaths = {p.id: p for p in state.players if not p.alive}
+    totals = Counter()
+    for event in state.events:
+        if event.type != EventType.PLAYER_DIED:
+            continue
+        player = deaths.pop(event.payload.get("player_id"), None)
+        reason = event.payload.get("reason")
+        if (
+            not player
+            or player.death_day != event.day
+            or player.death_reason != reason
+            or reason not in {"vote", "wolf", "poison", "hunter", "milk_through", "boom"}
+        ):
+            return None
+        camp = player.alignment.value
+        cause = "attack" if reason == "wolf" else reason
+        totals[f"{cause}_{camp}"] += 1
+        if event.day == 1 and reason in {"wolf", "milk_through", "poison"}:
+            totals[f"first_night_{camp}"] += 1
+    return None if deaths else dict(totals)
+
+
+def sum_exits(games):
+    if not games or any(g.get("exits") is None for g in games):
+        return None
+    total = Counter()
+    for game in games:
+        total.update(game["exits"])
+    return dict(total)
+
+
 def village_votes(state):
     """Post-game only. Compare legal single-ballot changes against verified final rounds."""
     from backend.engine.models import Alignment
@@ -290,7 +377,7 @@ def summarize_village_votes(reports):
     }
 
 
-def _game(args, seed, camp):
+def _game(args, seed, camp, pacer=None):
     from backend.agent_memory import ActorMemoryService
     from backend.application.agents.harness_runtime import build_harness_runtime
     from backend.engine.models import EventType
@@ -321,7 +408,7 @@ def _game(args, seed, camp):
         if p.id not in subjects or simulated:
             runtime.harnesses[p.id].planner = duel.TablePlanner(seed * 100 + p.seat)
             p.model_name = BOT
-    observers = observe_cloud(runtime, config, subjects)
+    observers = observe_cloud(runtime, config, subjects, pacer)
     game.attach_decision_runtime(runtime)
     state = game.play()
     metrics = MetricsCalculator().compute(state)
@@ -382,6 +469,7 @@ def _game(args, seed, camp):
         "issues": [key for key, failed in checks.items() if failed],
         "seats": seats,
         "ballot_futures": game.futures(),
+        "exits": exit_counts(state),
         **({"village_votes": village_votes(state)} if camp == "village" else {}),
         "cloud_calls": calls,
         "vote_preview": vote_preview_counts(own),
@@ -438,7 +526,9 @@ def play(args):
         ]
     )
     config = model_config(args)
+    pacer = cloud_pacer(args)
     conditions = {
+        **({"cloud_tpm": pacer.tpm} if pacer else {}),
         "players": args.players,
         "seed": args.seed,
         "pairs": args.pairs,
@@ -468,7 +558,7 @@ def play(args):
         if path.exists():
             game = _resume(path, run_id, seed, camp)
         else:
-            game = _game(args, seed, camp)
+            game = _game(args, seed, camp, pacer)
             _write(path, {"run": run_id, "game": game})
             print(
                 f"seed={seed} camp={camp} model_actions={game['model_decisions']} issues={game['issues']}",
@@ -633,6 +723,9 @@ def add_model_arguments(parser):
     parser.add_argument("--model")
     parser.add_argument("--model-revision")
     parser.add_argument("--context-tokens", type=int, default=6000)
+    parser.add_argument(
+        "--cloud-tpm", type=int, help="Target tokens/min for a single SiliconFlow run, including replays"
+    )
 
 
 @contextmanager

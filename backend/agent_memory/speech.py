@@ -9,6 +9,7 @@ from backend.agent_memory.models import SpeechClaim
 from backend.domains.werewolf.pledges import vote_pledge
 from backend.domains.werewolf.seer import CHECK_LANGUAGE
 from backend.domains.werewolf.seer import declared_report
+from backend.domains.werewolf.seer import disavowed_declaration
 
 _CLAUSE_RE = re.compile(r"[.!;,\n。！；，]+|(?<=[?？])")
 # 反问、假设和转述不能替发言人生成新的查验结论或投票承诺。
@@ -106,6 +107,9 @@ class SpeechInterpreter:
         if role is None and as_role is not None and not _NON_ASSERTION.search(speech):
             role = self._role_in_text(as_role.group(0))
             self_claim_clause = as_role.group(0)
+        if role and disavowed_declaration(speech):
+            role = None
+            clauses = [clause for clause in clauses if not CHECK_LANGUAGE.search(clause)]
         if role:
             claims.append(
                 self._claim(

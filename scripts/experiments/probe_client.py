@@ -36,8 +36,20 @@ def probe_client(parser, args):
         params = {"api_key": "local", "timeout": 165, "max_retries": 0}
     from backend.llm import create_client
 
-    os.environ["AIWEREWOLF_SKIP_DOTENV"] = "true"
-    client = create_client(provider=provider, model=args.model, base_url=url, **params)
+    # The provider caps read time at construction. Keep the game-loop default
+    # outside this CLI and honor an explicit operator cap, even for local probes.
+    previous_env = {k: os.getenv(k) for k in ("AIWEREWOLF_SKIP_DOTENV", "LLM_TIMEOUT_SECONDS")}
+    try:
+        os.environ["AIWEREWOLF_SKIP_DOTENV"] = "true"
+        if not os.getenv("LLM_TIMEOUT_SECONDS", "").strip():
+            os.environ["LLM_TIMEOUT_SECONDS"] = str(params["timeout"])
+        client = create_client(provider=provider, model=args.model, base_url=url, **params)
+    finally:
+        for key, value in previous_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
     previous = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
     try:

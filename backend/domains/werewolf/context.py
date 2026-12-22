@@ -58,13 +58,17 @@ def build_decision_context_v1(
         for item in (_public_event(event, names) for event in public_events[-limits["public_timeline"] :])
         if item is not None
     ]
-    strategy = build_strategy_snapshot(request, memory)
+    evidence_only = request.decision_point.kind in {"werewolf.vote", "werewolf.witch"}
+    strategy = build_strategy_snapshot(request, memory, evidence_only=evidence_only)
     if request.decision_point.kind == "werewolf.vote" and observation.get("known_wolves"):
         # 队友是狼队已知事实，不能又以待排查的高嫌疑目标进入投票提示。
         pack = {p["id"] for p in observation["known_wolves"]}
         strategy["suspect_ranking"] = [r for r in strategy["suspect_ranking"] if r["player_id"] not in pack]
     claims = _public_claims(memory, names, limits["public_claims"])
     inferences = _inferences(strategy, memory, names, limits["inferences"])
+    if evidence_only:
+        for item in inferences:
+            item.pop("rank")
     agent_state = _agent_state(memory, names, actor_id, claims, limits, public_events=public_events)
     external_knowledge = [
         {

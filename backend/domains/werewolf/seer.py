@@ -27,7 +27,21 @@ _REPORT = re.compile(
 _RESULT_FIRST = re.compile(_SEER + r"(?P<result>查杀|金水)" + _SEAT + _END)
 
 
+# A direct claim can be a joke or a quotation clarified in the next clause.
+# Keep a subsequent independent question ("你为什么投我？") distinct from a denial.
+_DISAVOWAL = re.compile(
+    r"[，,。！!；;]\s*(?:才怪|(?:我)?开玩笑|口误|说错了|是真的吗[?？]|"
+    r"(?:这|这话|这句|这句话)是(?:他|她|别人|[一二三四五六七八九十\d]{1,2}号)(?:刚才)?说的)"
+)
+
+
+def disavowed_declaration(text: str) -> bool:
+    return bool(_DISAVOWAL.search(text))
+
+
 def declared_report(text: str) -> re.Match[str] | None:
+    if disavowed_declaration(text):
+        return None
     report = _REPORT.match(text)
     if report and not report["verb"] and report["result"] not in {"查杀", "金水"}:
         # A seer's bare "5号是狼" is still a read unless they explicitly report checking.

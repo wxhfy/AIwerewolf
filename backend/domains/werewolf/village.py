@@ -113,8 +113,21 @@ def village_coordination(request: DecisionRequest, facts: list[dict[str, Any]]) 
         elif target == actor:
             report["caution"] = "给你金水不能自证"
         reports.append(report)
+    disputes = memory.get("public_disputes") or {}
+    review = [
+        {
+            "seat": seats[d["speaker_id"]],
+            "seq": d["seq"],
+            "reason": d["reason"],
+            "check_conflict": d.get("check_conflict", False),
+        }
+        for d in disputes.get("leads", ())
+        if d["speaker_id"] in seats and d["speaker_id"] in legal and d["speaker_id"] != actor
+    ]
     if not reports:
-        return {}
+        if not review:
+            return {}
+        return {"mode": "challenge", "review": review[:2], "move": _review_move(kind, review[0])}
     # A flattering claim about this seat does not displace an unresolved red.
     reports.sort(
         key=lambda r: (
@@ -142,7 +155,25 @@ def village_coordination(request: DecisionRequest, facts: list[dict[str, Any]]) 
             ),
             None,
         )
-    return _followup(request, reports, roster, rival)
+    if not rival and (request.domain_metadata.get("role_configuration") or {}).get("Seer") == 1:
+        rival = next(
+            (seats[pid] for pid in disputes.get("seer_claimants", ()) if pid in seats and seats[pid] != speaker),
+            None,
+        )
+    disputed = next((r for r in review if r["seat"] == speaker), None)
+    case = _followup(request, reports, roster, rival, disputed)
+    if review:
+        case["review"] = sorted(review, key=lambda r: r["seat"] != speaker)[:2]
+        if not disputed and kind == "werewolf.vote":
+            case["move"] += "同时比较 review 里其他人的疑点。"
+    return case
+
+
+def _review_move(kind, lead):
+    seat = lead["seat"]
+    if kind == "werewolf.talk":
+        return f"可问{seat}号，{lead['reason']}，为何这么做？只追问这一点。"
+    return f"{seat}号{lead['reason']}。先看解释是否成立，再决定是否集中怀疑他，不能据此认定身份。"
 
 
 def _prior_votes(request: DecisionRequest, first: dict, roster: dict, day: int) -> tuple[str, str]:
@@ -175,7 +206,9 @@ def _prior_votes(request: DecisionRequest, first: dict, roster: dict, day: int) 
     return support, diversion
 
 
-def _followup(request: DecisionRequest, reports: list[dict], roster: dict, rival: int | None) -> dict:
+def _followup(
+    request: DecisionRequest, reports: list[dict], roster: dict, rival: int | None, disputed: dict | None
+) -> dict:
     """Distinguish a real prior ballot from an unenforced voting intention."""
     obs = request.information_state.observation
     day = obs.get("day") or 0
@@ -198,7 +231,7 @@ def _followup(request: DecisionRequest, reports: list[dict], roster: dict, rival
         )
         if pledge:
             support = f"{pledge}号今天报票给{target}号，尚未落票。"
-    if rival or diversion or first.get("caution") or first.get("prior_reveal") == _REFUTED:
+    if disputed or rival or diversion or first.get("caution") or first.get("prior_reveal") == _REFUTED:
         mode = "challenge"
     elif not red:
         mode = "protect"
@@ -243,6 +276,8 @@ def _followup(request: DecisionRequest, reports: list[dict], roster: dict, rival
         move += f"可直接问{target}号，有哪条公开记录能反驳{speaker}号的查杀？只核实一个疑点。"
     else:
         move += f"可问{speaker}号，为什么选{target}号查验？找一条独立线索核实，别把报验当事实。"
+    if disputed:
+        move += _review_move(request.decision_point.kind, disputed)
     return {**case, "move": move}
 
 

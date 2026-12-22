@@ -9,7 +9,9 @@ from backend.agent_harness.contracts import DecisionRequest
 _UNIQUE_PUBLIC_ROLES = {"Seer", "Witch", "Guard", "Hunter", "Idiot", "WhiteWolfKing"}
 
 
-def build_strategy_snapshot(request: DecisionRequest, memory: dict[str, Any]) -> dict[str, Any]:
+def build_strategy_snapshot(
+    request: DecisionRequest, memory: dict[str, Any], *, evidence_only: bool = False
+) -> dict[str, Any]:
     """Build an actor-scoped, explainable strategy view from subjective memory."""
     observation = request.information_state.observation
     actor_id = request.actor.actor_id
@@ -88,8 +90,14 @@ def build_strategy_snapshot(request: DecisionRequest, memory: dict[str, Any]) ->
             }
         )
 
+    # For the model's ballot, discard uninformed priors *before* limiting the list.
+    # Otherwise arbitrary player ids can displace a public counterexample or a cleared player.
     suspects = sorted(
-        assessments,
+        (
+            a
+            for a in assessments
+            if not evidence_only or a["evidence_for"] or a["evidence_against"] or a["contradictions"]
+        ),
         key=lambda item: (item["suspicion_score"], item["confidence"], item["player_id"]),
         reverse=True,
     )

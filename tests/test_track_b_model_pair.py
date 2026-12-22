@@ -463,3 +463,70 @@ def test_vote_preview_delivery_counts_distinguish_clipped_and_missing_receipts()
         "unrecorded": 1,
         "included_unassisted": 1,
     }
+
+
+def test_model_token_budget_is_shared_by_seats_and_shadow_replays(monkeypatch):
+    elapsed = [0.0]
+    monkeypatch.setattr(bench, "monotonic", lambda: elapsed[0])
+    monkeypatch.setattr(bench, "sleep", lambda delay: elapsed.__setitem__(0, elapsed[0] + delay))
+    calls = []
+
+    class Client:
+        model = "test"
+
+        def complete(self, messages, **params):
+            calls.append((elapsed[0], params["request_timeout_seconds"]))
+            # Response latency already pays part of the token budget.
+            elapsed[0] += 1
+            return {"model": self.model, "usage": {"total_tokens": 3000}, "choices": []}
+
+    pacer = bench.CloudPacer(45000)
+    seat, replay = [bench.CloudCalls(Client(), pacer) for _ in range(2)]
+    for observer in seat, replay, seat:
+        observer.complete([], request_timeout_seconds=30)
+    assert calls == [(0, 30), (4, 27), (8, 27)]
+    assert seat.report()["tokens"] == 6000
+    assert replay.report()["tokens"] == 3000
+    with pytest.raises(TimeoutError):
+        replay.complete([], request_timeout_seconds=2)
+    assert len(calls) == 3
+
+
+def test_cloud_pacer_has_no_effect_on_non_cloud_trials(tmp_path):
+    with pytest.raises(ValueError, match="cloud-tpm"):
+        bench.play(options(tmp_path, cloud_tpm=45000))
+    assert not list(tmp_path.iterdir())
+
+
+def test_exits_use_only_confirmed_deaths_after_the_game_no_guesses_from_decisions():
+    from backend.engine.models import Alignment
+    from backend.engine.models import EventType
+    from tests.test_vote_preview import table
+
+    game, players = table(9)
+    wolves = [p for p in players.values() if p.alignment == Alignment.WOLF]
+    villagers = [p for p in players.values() if p.alignment == Alignment.VILLAGE]
+    game.state.day = 1
+    game._kill(villagers[0].id, "wolf")
+    game._kill(villagers[0].id, "poison")
+    game._kill(wolves[0].id, "poison")
+    game._kill(villagers[1].id, "hunter")
+    game._log(EventType.HUNTER_SHOT, "public", {"target_id": wolves[1].id})
+    game._kill(villagers[2].id, "vote")
+    assert bench.exit_counts(game.state) is None
+    game.state.day = 2
+    game._kill(villagers[3].id, "milk_through")
+    game.state.winner = Alignment.WOLF
+    report = bench.exit_counts(game.state)
+    assert report == {
+        "attack_village": 1,
+        "poison_wolf": 1,
+        "hunter_village": 1,
+        "vote_village": 1,
+        "milk_through_village": 1,
+        "first_night_village": 1,
+        "first_night_wolf": 1,
+    }
+    assert not any(p.name in str(report) or p.id in str(report) for p in players.values())
+    game.state.events.pop()
+    assert bench.exit_counts(game.state) is None

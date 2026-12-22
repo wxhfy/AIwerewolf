@@ -18,6 +18,7 @@ from backend.agent_memory.models import RelationshipState
 from backend.agent_memory.models import SpeechClaim
 from backend.agent_memory.speech import SpeechInterpreter
 from backend.agent_memory.speech import is_seer_report
+from backend.domains.werewolf.public_disputes import public_disputes
 
 _WORD_RE = re.compile(r"[\w\u4e00-\u9fff]+", re.UNICODE)
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
@@ -166,6 +167,7 @@ class CognitiveMemoryReducer:
                     and belief.private_result in {"wolf", "not_wolf"}
                 ):
                     fact.update(target_id=target_id, result=belief.private_result)
+        reports = self._public_seer_reports(state, request.information_state.visible_history)
         return {
             "working_memory": list(state.working_memory),
             "beliefs": [asdict(item) for item in beliefs[:8]],
@@ -173,7 +175,8 @@ class CognitiveMemoryReducer:
             "affect": asdict(state.affect),
             "active_goals": [asdict(item) for item in state.goals if item.status == "active"][:4],
             "recent_claims": [asdict(item) for item in state.claims[-12:]],
-            "public_seer_reports": self._public_seer_reports(state, request.information_state.visible_history),
+            "public_seer_reports": reports,
+            "public_disputes": public_disputes(request, reports),
             "confirmed_private_facts": confirmed_private_facts,
             "evidence_graph": [asdict(item) for item in state.evidence_graph[-16:]],
             "retrieved_episodes": [asdict(item) for item in retrieved],

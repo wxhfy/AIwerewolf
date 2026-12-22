@@ -276,3 +276,35 @@ def test_memory_check_requires_verified_target_and_outcome_never_reads_summary()
             assert wire["own_checks"] == [f"你亲自查验过2号，结果为{label}。"]
         else:
             assert "own_checks" not in wire
+
+
+def test_seer_ballot_names_only_a_legal_private_red_without_replacing_a_dissenting_choice():
+    from copy import deepcopy
+
+    from backend.domains.werewolf.seat_choices import vote_instruction
+    from scripts.experiments.vote_probe import scenario
+    from tests.test_seer_disclosure import Scripted
+
+    req, wolf, decoy = scenario(1)
+    client = Scripted({"option_id": "vote:" + decoy, "response": {}, "reasoning": "保留身份"})
+    action = LLMActionPlanner(client).next_step(req, CTX).action_selection
+    system, original, _ = client.calls[0]
+    assert f"vote:{wolf}" in system and f"vote:{decoy}" not in system
+    assert action.option_id == "vote:" + decoy and not action.metadata["policy_overridden"]
+    for edit in ("role", "ineligible", "trimmed", "gold", "stale", "unconfirmed"):
+        wire = deepcopy(original)
+        ctx = wire["decision_context"]
+        facts = ctx["confirmed_private_facts"]
+        if edit == "role":
+            ctx["identity"]["role"] = "Villager"
+        elif edit == "ineligible":
+            wire["action_options"] = [o for o in wire["action_options"] if o["option_id"] != "vote:" + wolf]
+        elif edit == "trimmed":
+            facts.clear()
+        elif edit == "gold":
+            facts[0]["result"] = "not_wolf"
+        elif edit == "stale":
+            facts[0]["day"] += 1
+        else:
+            facts[0]["certainty"] = "rumor"
+        assert f"vote:{wolf}" not in vote_instruction(wire)
