@@ -196,7 +196,9 @@ try {
     assert.equal(phases.reduce((n, row) => n + row.skill_loads, 0), audit.debate_quality.challenge_skill_loads);
     assert.equal(phases.reduce((n, row) => n + row.scored_turns, 0), audit.debate_quality.scored_turns);
     const speech = audit.debate_phases.DAY_SPEECH;
-    assert(speech.speech_turns > 0 && speech.speech_turns === speech.skill_loads);
+    assert(speech.speech_turns > 0);
+    // The fake client submits directly and never requests the optional challenge skill.
+    assert.equal(speech.skill_loads, 0);
     await page.getByText("按阶段查看对质", { exact: true }).click();
     const discussion = page.getByRole("row", { name: /白天讨论/ });
     assert.deepEqual(await discussion.locator("td").allTextContents(), [
