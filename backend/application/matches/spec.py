@@ -4,6 +4,9 @@ from dataclasses import asdict
 from dataclasses import dataclass
 from typing import Any
 
+from backend.domains.werewolf.autonomy import ASSISTED
+from backend.domains.werewolf.autonomy import AUTONOMOUS
+from backend.domains.werewolf.autonomy import checked_policy
 from backend.engine.game import WerewolfGame
 from backend.engine.models import Alignment
 from backend.engine.models import Player
@@ -35,6 +38,7 @@ class MatchExecutionSpec:
     personas: list[dict[str, Any]]
     llm_config: dict[str, str]
     day_reply_enabled: bool = False
+    decision_policy: str = AUTONOMOUS
 
     @classmethod
     def from_game(
@@ -99,6 +103,7 @@ class MatchExecutionSpec:
             personas=list(payload.get("personas") or []),
             llm_config=dict(payload.get("llm_config") or {}),
             # Inserting a turn during replay would shift every later request ID.
+            decision_policy=checked_policy(payload.get("decision_policy", ASSISTED)),
             day_reply_enabled=payload.get("day_reply_enabled") is True,
         )
 
@@ -127,4 +132,5 @@ class MatchExecutionSpec:
             "type": self.agent_type,
             "seed": self.seed,
             **self.llm_config,
+            "decision_policy": self.decision_policy,
         }

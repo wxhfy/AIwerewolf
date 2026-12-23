@@ -669,7 +669,8 @@ def test_public_challenge_and_answer_reach_phase_review_without_teaching_from_fa
         situation = context["situation"]
         if situation["phase"] != "DAY_SPEECH" or len(exchange) >= 2:
             return result
-        assert CHALLENGE_SKILL in {item["name"] for item in payload["capabilities"]["loaded_skills"]}
+        assert CHALLENGE_SKILL in {item["name"] for item in payload["capabilities"]["available_skills"]}
+        assert not payload["capabilities"]["loaded_skills"]
         seat = context["identity"]["seat"]
         alive = sorted(player["seat"] for player in situation["roster"] if player["alive"])
         if not exchange:
@@ -697,7 +698,7 @@ def test_public_challenge_and_answer_reach_phase_review_without_teaching_from_fa
     assert speech["replies"] >= 1
     assert speech["direct_replies"] >= 1
     assert speech["mean_reply_score"] > 0.6
-    assert speech["skill_loads"] == speech["speech_turns"]
+    assert speech["skill_loads"] == 0 < speech["speech_turns"]
     assert summary["debate_quality"]["scored_turns"] == sum(
         v["scored_turns"] for v in summary["debate_phases"].values()
     )

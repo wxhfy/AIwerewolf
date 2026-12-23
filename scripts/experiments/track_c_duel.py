@@ -461,6 +461,7 @@ def _recorded_match(args, seed, arm, fingerprint):
 
 
 def _run(args):
+    from backend.domains.werewolf.autonomy import AUTONOMOUS
     from backend.eval.duel import BASELINE
     from backend.eval.duel import CAMPS
     from backend.eval.duel import CANDIDATE
@@ -469,6 +470,7 @@ def _run(args):
     from backend.eval.evolution import TournamentRunner
 
     report = {
+        "decision_policy": "table-bot" if args.local_port is None else AUTONOMOUS,
         "schema_version": 3,
         "pack_target_change_unit": "night, all executed wolf overrides reverted with other ballots fixed",
         "simulated": args.local_port is None,

@@ -50,7 +50,13 @@ def free(text):
 def speak(monkeypatch, client, *, check=True, red=True, actor=4, before="", kind="TALK", courage="bold", skill=True):
     game, p = table(9)
     monkeypatch.setattr(harness_runtime, "create_client", lambda **kwargs: client)
-    config = {"model_pool": [], "challenge_skill_enabled": skill, "context_input_tokens": 10000}
+    # Exercise the historical, role-specific disclosure shortcut for resumed matches.
+    config = {
+        "decision_policy": "assisted-v1",
+        "model_pool": [],
+        "challenge_skill_enabled": skill,
+        "context_input_tokens": 10000,
+    }
     runtime = harness_runtime.build_harness_runtime(game.state.players, config, stage_result=lambda *_: None)
     runtime.memory = ActorMemoryService()
     runtime.profiles[p[actor].id]["persona"] = {"courage": courage}

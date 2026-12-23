@@ -105,11 +105,22 @@ def test_role_patch_replays_only_after_commit_and_masks_the_same_bundle(monkeypa
             self.supports_tool_calling = False
 
         def complete(self, messages, **params):
-            if "intent_examples" in messages[1]["content"]:
-                payload = json.loads(messages[1]["content"].partition("\n")[2])
-                informed = bool(payload["decision_context"]["external_knowledge"])
+            payload = (
+                json.loads(messages[1]["content"].partition("\n")[2])
+                if messages[1]["content"].startswith("AIWEREWOLF_HARNESS_DECISION")
+                else {}
+            )
+            ctx = payload.get("decision_context", {})
+            village = ctx.get("current_task", {}).get("decision_frame", {}).get("village", {})
+            if ctx.get("situation", {}).get("phase") == "DAY_SPEECH" and (check := village.get("own_check")):
+                informed = bool(ctx["external_knowledge"])
                 observed.append(informed)
-                choice = {"intent": "报验" if informed else "保留"}
+                line = (
+                    f"我是预言家，昨晚验了{check['target_seat']}号，是{check['result']}。"
+                    if informed
+                    else "我再听听大家的理由。"
+                )
+                choice = {"option_id": "talk", "response": {"speech": line}}
                 return {"choices": [{"message": {"content": json.dumps(choice)}}], "model": self.model}
             return super().complete(messages, **params)
 

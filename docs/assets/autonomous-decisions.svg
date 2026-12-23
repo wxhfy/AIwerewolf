@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 692" width="1040" height="692" role="img" aria-labelledby="title desc">
+<title id="title">月隐村 · 模型房自主决策</title>
+<desc id="desc">引擎限定可见信息和合法动作。模型可直接行动或按需查证。引擎结算，局后验证的经验仅供后续对局参考。</desc>
+<defs>
+<style>
+text{font:18px "PingFang SC","Noto Sans CJK SC",sans-serif;fill:#25443f}
+.h{font-size:30px;font-weight:700}.b{font-size:21px;font-weight:600}.s{font-size:16px;fill:#536962}
+.tag{font-size:16px;fill:#93412b;font-weight:600}.white{fill:white}.box{fill:#fffdf7;stroke:#b3c2b9}
+path.line{stroke:#41665d;stroke-width:2;fill:none;marker-end:url(#arr)}
+</style>
+<marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse"><path fill="#41665d" d="M0 0L8 4L0 8Z"/></marker>
+</defs>
+<rect width="1040" height="692" rx="20" fill="#f6f3e9"/>
+<text x="36" y="53" class="h">月隐村 · 谁决定这一票？</text>
+<text x="998" y="49" text-anchor="end" class="tag">模型房  /  autonomous-v1</text>
+<text x="36" y="90">引擎限定玩家能看见什么、能做什么。模型决定如何行动。</text>
+<g class="box"><rect x="32" y="120" width="975" height="102" rx="12"/><rect x="32" y="401" width="975" height="102" rx="12"/><rect x="32" y="549" width="975" height="102" rx="12"/></g>
+<g class="tag"><text class="tag" x="54" y="159">01　游戏引擎</text><text class="tag" x="54" y="439">03　行动结算</text><text class="tag" x="54" y="587">04　局后评估</text></g>
+<g class="b">
+<text class="b" x="240" y="159">冻结本席视角</text><text class="b" x="643" y="159">列出合法动作</text>
+<text class="b" x="240" y="439">校验权限、格式与合法性</text><text class="b" x="643" y="439">收齐后结算，写入事件</text>
+<text class="b" x="240" y="587">Track B　评分与复盘</text><text class="b" x="643" y="587">Track C　验证经验收益</text>
+</g>
+<text x="240" y="194">公开原话、本人的私有事实</text><text x="643" y="194">同轮选票保密，不推荐座号</text>
+<text x="240" y="475">保留合法战术，超时兜底单列</text><text x="643" y="475">下一回合重新生成各席视角</text>
+<text x="240" y="622">区分自主行为与程序干预</text><text x="643" y="622">通过留出验证后才供新局参考</text>
+<rect x="32" y="260" width="539" height="103" rx="12" fill="#224c44"/>
+<text class="white b" x="54" y="300">02　模型自主决策</text><text class="white" x="54" y="336">一次调用即可提交，允许隐瞒、诈身份或投队友</text>
+<rect x="694" y="260" width="313" height="103" rx="12" class="box"/>
+<text class="b" x="715" y="300">可选技能与工具</text><text x="715" y="336">查证据、核声明、看关系</text>
+<path class="line" d="M302 222V257"/><path class="line" d="M302 363V398"/>
+<path class="line" d="M575 319H690" marker-start="url(#arr)"/><text x="632" y="301" text-anchor="middle" class="s">按需查证</text>
+<path class="line" d="M532 451H620"/><path class="line" d="M532 598H620"/>
+<path class="line" d="M302 503V546" stroke-dasharray="6 4"/><text class="s" x="320" y="532">仅在终局后</text>
+</svg>

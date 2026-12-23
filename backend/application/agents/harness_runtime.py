@@ -17,6 +17,8 @@ from backend.agent_memory import ActorMemoryService
 from backend.agent_memory import SqlActorMemoryRepository
 from backend.agent_memory.models import ActorMemoryState
 from backend.application.agents.harness_event_repository import SqlHarnessEventRepository
+from backend.domains.werewolf.autonomy import AUTONOMOUS
+from backend.domains.werewolf.autonomy import checked_policy
 from backend.domains.werewolf.capabilities import build_capability_policy
 from backend.domains.werewolf.capabilities import build_skill_registry
 from backend.domains.werewolf.capabilities import build_tool_gateway
@@ -97,6 +99,7 @@ def build_harness_runtime(
 ) -> RoutingHarnessRuntime:
     if str(config.get("type", "llm")).strip().lower() not in {"llm", "cognitive"}:
         raise ValueError("Only LLM-backed harness actors are supported")
+    decision_policy = checked_policy(config.get("decision_policy", AUTONOMOUS))
     role_models = config.get("role_models") or {}
     pool = _model_pool(config)
     rng = random.Random(int(config.get("seed", 7)))
@@ -147,6 +150,7 @@ def build_harness_runtime(
             "strategy_bias": player_config.get("strategy_bias") or config.get("strategy_bias") or {},
             "strategy_version": player_config.get("strategy_version") or config.get("strategy_version") or "",
             "harness_mode": harness_mode,
+            "decision_policy": decision_policy,
             "challenge_skill_enabled": bool(player_config.get("challenge_skill_enabled", True)),
         }
         definition_ids[player.id] = f"werewolf:{player.role.value}:{player.model_name or 'default'}"

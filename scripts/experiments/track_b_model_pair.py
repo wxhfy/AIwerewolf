@@ -515,6 +515,7 @@ def _resume(path, run_id, seed, camp):
 
 
 def play(args):
+    from backend.domains.werewolf.autonomy import AUTONOMOUS
     from backend.eval.duel import BASELINE
 
     # Include the bot's assets in both modes. Exclude port, output path, and model identity.
@@ -528,6 +529,7 @@ def play(args):
     config = model_config(args)
     pacer = cloud_pacer(args)
     conditions = {
+        "decision_policy": "table-bot" if config["provider"] == "fake" else AUTONOMOUS,
         **({"cloud_tpm": pacer.tpm} if pacer else {}),
         "players": args.players,
         "seed": args.seed,

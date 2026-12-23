@@ -60,6 +60,8 @@ def _run_match(seed: int, enabled: bool, args: argparse.Namespace) -> tuple[tupl
             "model": args.model,
             "model_pool": [],
             "harness_mode": args.harness_mode,
+            # The original experiment measures forced skill loading, not voluntary tool use.
+            "decision_policy": "assisted-v1",
             "challenge_skill_enabled": enabled,
         },
     )
@@ -188,6 +190,7 @@ def main(argv: list[str] | None = None) -> int:
         json.dumps(
             {
                 "schema_version": 1,
+                "decision_policy": "assisted-v1",
                 "rubric": DIALOGUE_RUBRIC,
                 "provider": args.provider,
                 "model": args.model or "fake-llm",

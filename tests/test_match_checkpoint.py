@@ -2,6 +2,7 @@ from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy import inspect
 
@@ -244,8 +245,8 @@ def test_recovery_keeps_committed_decisions_but_excludes_future_actions() -> Non
     assert "decision_ids" not in checkpoint["public_state"]
 
 
-def test_worker_exit_after_witch_action_replays_once_and_preserves_ids(monkeypatch):
-    import pytest
+@pytest.mark.parametrize("policy", ["autonomous-v1", "assisted-v1"])
+def test_worker_exit_after_witch_action_replays_once_and_preserves_ids(monkeypatch, policy):
     from fastapi.testclient import TestClient
 
     from backend.app import app
@@ -257,6 +258,11 @@ def test_worker_exit_after_witch_action_replays_once_and_preserves_ids(monkeypat
         room_id = client.post("/api/rooms?seed=9&player_count=7&agent_type=llm").json()["id"]
         mid = client.post(f"/api/rooms/{room_id}/start").json()["match_id"]
     repo = MatchJobRepository()
+    with SessionLocal.begin() as db:
+        job = db.query(MatchJob).filter_by(game_id=mid).one()
+        assert job.payload["decision_policy"] == "autonomous-v1"
+        if policy == "assisted-v1":
+            job.payload = {k: v for k, v in job.payload.items() if k != "decision_policy"}
     first = repo.claim_game(mid, "lost")
     persist = executor.persist_snapshot
 
@@ -277,6 +283,7 @@ def test_worker_exit_after_witch_action_replays_once_and_preserves_ids(monkeypat
     retry = repo.claim_game(mid, "next")
     assert retry.payload == first.payload
     result = executor.MatchExecutor(repo, worker_id="next").execute(retry)
+    assert {r.metadata.get("decision_policy") for r in result.decision_records} == {policy}
     ids = [e["id"] for e in cp["truth_state"]["events"]]
     assert [e.id for e in result.events[: len(ids)]] == ids
     assert [r.id for r in result.decision_records[: len(cp["cursor"]["decision_ids"])]] == cp["cursor"]["decision_ids"]

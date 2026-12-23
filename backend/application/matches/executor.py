@@ -231,7 +231,7 @@ class MatchExecutor:
             player_count=spec.player_count,
             rule_pack_id=spec.rule_pack_id,
             phase_delay_ms=spec.phase_delay_ms,
-            llm_config=spec.llm_config,
+            llm_config={**spec.llm_config, "decision_policy": spec.decision_policy},
             day_reply_enabled=spec.day_reply_enabled,
             game_id=spec.match_id,
             players=spec.build_players(),

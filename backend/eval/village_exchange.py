@@ -18,7 +18,7 @@ def village_exchange(state: GameState) -> dict[str, int]:
     Only player/target/result agreement is measured, not truthfulness of the claimed
     night, persuasion or intent. Repeated segments and runoff votes do not inflate it.
     """
-    players = [{"seat": p.seat, "id": p.id} for p in state.players]
+    players = [{"seat": p.seat, "id": p.id, "name": p.name} for p in state.players]
     alive = {p.id for p in state.players}
     seers = {p.id for p in state.players if p.role == Role.SEER}
     wolves = {p.id for p in state.players if p.alignment == Alignment.WOLF}

@@ -32,7 +32,7 @@ class _Frame:
     truncated: bool
 
 
-def vote_scene(request, decision_context):
+def vote_scene(request, decision_context, *, receipt=None):
     """Classify only the decision frame that survives the prompt budget."""
     if (request.information_state.observation.get("vote_rules") or {}).get("is_pk_vote"):
         return "runoff"
@@ -41,7 +41,7 @@ def vote_scene(request, decision_context):
     case = decision_context["current_task"]["decision_frame"].get("village") or {}
     if case.get("own_check"):
         return "own_check"
-    if case.get("mode") == "challenge":
+    if case.get("unverified_reports") and case.get("mode", (receipt or {}).get("mode")) == "challenge":
         return "disputed"
     reports = case.get("unverified_reports")
     if reports:
@@ -402,7 +402,9 @@ def shadow_game(state, recorders, model, tips, limit, seed, *, on_vote, patch=No
         for item in eligible:
             if item.scored["action_type"] == "vote":
                 payload = json.loads(item.masked[1]["content"].partition("\n")[2])
-                scene = vote_scene(item.frame.request, payload["decision_context"])
+                scene = vote_scene(
+                    item.frame.request, payload["decision_context"], receipt=item.row.metadata.get("village_vote")
+                )
                 keys[item.row.id] = (item.role, scene)
                 contexts[item.role, scene]["opportunities"] += 1
     for index, item in enumerate(_sample(eligible, limit)):

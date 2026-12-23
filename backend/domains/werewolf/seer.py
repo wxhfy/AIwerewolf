@@ -19,7 +19,9 @@ _END = r"(?=[，,。！!；;]|$)"
 _REPORT = re.compile(
     _SEER
     + r"(?:(?P<verb>查验|查|验)(?:了|过|出|到|的是)?)?"
+    + r"(?:"
     + _SEAT
+    + r"|(?P<name>[一-龥A-Za-z·]{2,16})(?=[，,]))"
     + r"[，,\s]*(?:确定|确认)?(?:他|她|结果(?:显示)?)?(?:是|为)?(?:我的|个)?"
     + r"(?P<result>查杀|金水|好人|不是狼(?:人)?|非狼人|狼人?)"
     + _END
@@ -43,12 +45,17 @@ def declared_report(text: str) -> re.Match[str] | None:
     if disavowed_declaration(text):
         return None
     report = _REPORT.match(text)
-    if report and not report["verb"] and report["result"] not in {"查杀", "金水"}:
+    if report and not report["verb"] and (report["name"] or report["result"] not in {"查杀", "金水"}):
         # A seer's bare "5号是狼" is still a read unless they explicitly report checking.
         return None
     report = report or _RESULT_FIRST.match(text)
     if report:
         rest = text[report.end() :]
+        # Repeating a verdict about the same person is not a second check.
+        if report["result"] in {"狼", "狼人", "查杀"}:
+            rest = re.sub(
+                r"([。！!；;，,])(?:大家)?(?:注意|建议|请)?(?:活)?查杀[他她]?(?=[，,。！!；;]|$)", r"\1", rest
+            )
         if CHECK_LANGUAGE.search(rest) or re.search(r"说错|收回|撤回|口误|^[，,]\s*(?:不对|是吧|对吗|算了)", rest):
             return None
         return report

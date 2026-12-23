@@ -36,6 +36,7 @@ def pair(tmp_path):
 def test_simulation_mirrors_two_camps_and_resumes_without_private_data(tmp_path, monkeypatch):
     opts = options(tmp_path / "a")
     a = bench.play(opts)
+    assert a["conditions"]["decision_policy"] == "table-bot"
     wolf, village = a["games"]
     assert {wolf["camp"], village["camp"]} == {"village", "wolf"}
     assert wolf["lineup"] == village["lineup"]
@@ -86,7 +87,7 @@ def test_incomplete_or_unsafe_arm_excludes_whole_seed(pair, failure):
     assert report["balanced_win_rate"]["a"] is None and report["balanced_win_rate"]["ci95"] is None
 
 
-@pytest.mark.parametrize("key", ["context_tokens", "players", "fingerprint", "simulated"])
+@pytest.mark.parametrize("key", ["context_tokens", "players", "fingerprint", "simulated", "decision_policy"])
 def test_different_conditions_never_generate_a_ranking(pair, key):
     a, b = pair
     b["conditions"][key] = "different"
@@ -127,6 +128,7 @@ def test_each_camp_uses_its_own_planner_and_local_routing(monkeypatch, tmp_path)
     monkeypatch.setattr(DeepSeekClient, "complete", complete)
     opts = options(tmp_path / "a", local_port=8123, model="test-model", model_revision="fixture1")
     a = bench.play(opts)
+    assert a["conditions"]["decision_policy"] == "autonomous-v1"
     for game in a["games"]:
         assert game["model_decisions"] == sum(s["actions"] for s in game["seats"]) > 0
         assert game["opponent_decisions"] > 0 and not game["issues"]
@@ -231,7 +233,8 @@ def test_cloud_receipts_separate_retries_repairs_and_model_identity(tmp_path, mo
         assert 0 < audit["affected_decisions"] <= g["subject_decisions"]
         assert all(s["phase"] and s["kind"].startswith("werewolf.") for s in audit["by_stage"])
         assert "benchmark-" not in json.dumps(audit)
-    assert {"initial", "deliberation"} <= {s["stage"] for g in report["games"] for s in g["cloud_calls"]["by_stage"]}
+    stages = {s["stage"] for g in report["games"] for s in g["cloud_calls"]["by_stage"]}
+    assert "initial" in stages and "deliberation" not in stages
 
 
 def test_mismatched_receipt_and_failed_call_cannot_disclose_provider_payload():

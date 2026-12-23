@@ -1,5 +1,7 @@
 # 模型房里的 Agent Harness
 
+> [决策版本](../agents/AUTONOMOUS_DECISIONS.md)以建局规格为准。新模型房及使用默认运行时的新评测采用 `autonomous-v1`。下文的主动加载质问技能、强制比较、角色专属提示和策略改选限于 `assisted-v1`。旧任务、未带版本的历史请求及 challenge_skill_ab 对照保留旧行为。跨版本样本应分组统计。
+
 一位玩家轮到发言或投票时，游戏引擎先决定这位玩家知道什么、能做什么。Harness 负责在预算内收集决策并校验结果。正式模型房由 Match Worker 在进程内执行这条链路。浏览器单机桌、Pages 的历史回放和独立兼容性测试都不能用于证明 Worker 已执行整局。
 
 | 想排查的问题 | 先看这里 |
@@ -83,7 +85,7 @@ sequenceDiagram
 
 [条件试算](../../backend/domains/werewolf/vote_preview.py)只读本席可见信息与合法选项。首轮只取当天其他存活投票人明确的本人报票，改投覆盖旧票，反问、转述和假设不算。加赛只假设有资格的人沿用仍合法的首轮明票。没有可用报票或只剩一个选择时跳过。它不查询主持人的暗票，也不更改游戏状态。
 
-`decision_context.current_task.decision_frame.vote_preview` 给出假设票向、未知席数以及本席分别投给每个合法目标时的结果。票没报齐时按剩余票权和禁止自投的规则判断能否追平，不提前宣布出局。报齐后，已知同伴的狼人才可能得到保住队友并让好人单独最高的条件选项。不会删除合法动作，也不预言白痴翻牌或后续胜负。工具与无工具路径共享同一份试算，无需额外模型调用。预算不够时整体移除，见[裁剪与隔离测试](../../tests/test_vote_preview.py)和[三组对照](../architecture/track-b-c.md#投前推演对照)。
+`decision_context.current_task.decision_frame.vote_preview` 给出假设票向、未知席数以及本席分别投给每个合法目标时的结果。票没报齐时按剩余票权和禁止自投的规则判断能否追平，不提前宣布出局。仅在 assisted-v1 报齐后，已知同伴的狼人才可能得到保住队友并让好人单独最高的条件选项。不会删除合法动作，也不预言白痴翻牌或后续胜负。工具与无工具路径共享同一份试算，无需额外模型调用。预算不够时整体移除，见[裁剪与隔离测试](../../tests/test_vote_preview.py)和[三组对照](../architecture/track-b-c.md#投前推演对照)。
 
 ## 模式和预算
 
@@ -92,7 +94,7 @@ sequenceDiagram
 | `direct`，默认 | 1 | 2 | 0 | 0 |
 | `agentic` | 3 | 4 | 最多 1 次 | 最多 1 次 |
 
-高影响请求包含 `WITCH`、`SHOOT`、`BOOM` 和 `TRANSFER_BADGE`。预算允许时，规划器先用一步比较选项。格式修复和重复发言修复可能在同一步内追加请求，不能用步数推算 API 调用量。运行时默认期限为 30,000 毫秒，优先用 `deadline_ms`，其次用 `AGENT_DECISION_DEADLINE_MS`，最小值为 100 毫秒。
+高影响请求包含 `WITCH`、`SHOOT`、`BOOM` 和 `TRANSFER_BADGE`。仅 assisted-v1 在预算允许时先用一步比较选项。格式修复和重复发言修复可能在同一步内追加请求，不能用步数推算 API 调用量。运行时默认期限为 30,000 毫秒，优先用 `deadline_ms`，其次用 `AGENT_DECISION_DEADLINE_MS`，最小值为 100 毫秒。
 
 [能力注册表](../../backend/domains/werewolf/capabilities.py)提供证据推理说明和当前角色说明。`werewolf.inspect_player_evidence` 只能检查当前玩家已掌握的信念、关系、声明和证据。`submit_action` 用于提交最终选择，和查询工具分开计数。能否使用工具协议还取决于客户端配置，启用 `agentic` 不保证实际调用工具。
 

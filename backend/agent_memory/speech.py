@@ -128,15 +128,20 @@ class SpeechInterpreter:
         line = speech.strip()
         if role == "Seer" and (report := declared_report(line)):
             # A nickname that looks like another player's seat cannot override the roster.
-            seat = report["seat"]
+            seat = report["seat"] or ""
             number = int(seat) if seat.isdecimal() else _SEAT_NAMES.index(seat) if seat in _SEAT_NAMES else None
+            name = report.groupdict().get("name")
             targets = [
                 str(p["id"])
                 for p in players
-                if number and p.get("seat") == number and p.get("id") and p["id"] != speaker_id
+                if p.get("id")
+                and (
+                    (number and p.get("seat") == number)
+                    or (name and not name.endswith(("号", "號")) and p.get("name") == name)
+                )
             ]
             clauses = assertions(line[report.end() :])
-            if len(targets) == 1:
+            if len(targets) == 1 and targets[0] != speaker_id:
                 wolf = report["result"] in {"狼", "狼人", "查杀"}
                 claims.append(
                     self._claim(

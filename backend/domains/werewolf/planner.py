@@ -25,6 +25,13 @@ from backend.agent_harness.response import tool_calls
 from backend.agent_harness.response import tool_name
 from backend.agent_harness.validation import ActionValidationError
 from backend.agent_harness.validation import resolve_action
+from backend.domains.werewolf.autonomy import AUTONOMOUS
+from backend.domains.werewolf.autonomy import INSTRUCTION
+from backend.domains.werewolf.autonomy import menu_ids
+from backend.domains.werewolf.autonomy import model_view
+from backend.domains.werewolf.autonomy import policy_for
+from backend.domains.werewolf.autonomy import project_evidence
+from backend.domains.werewolf.autonomy import target_seats
 from backend.domains.werewolf.ballots import check_spoken_ballots
 from backend.domains.werewolf.ballots import missing_vote_pair
 from backend.domains.werewolf.capabilities import CHALLENGE_SKILL
@@ -176,8 +183,11 @@ class LLMActionPlanner:
         self.input_token_budget = input_token_budget or self._resolve_input_token_budget(client)
 
     def next_step(self, request: DecisionRequest, context: PlannerContext) -> HarnessStep:
+        policy = policy_for(request)
+        autonomous = policy == AUTONOMOUS
         if (
-            context.step == 1
+            not autonomous
+            and context.step == 1
             and request.decision_point.kind in SPEAKING_TURNS
             and request.budget.max_skill_loads > 0
             and any(skill.name == CHALLENGE_SKILL for skill in context.skill_catalog)
@@ -197,9 +207,18 @@ class LLMActionPlanner:
         )
         wire = prompt_payload
         aliases = {}
-        if request.decision_point.kind == "werewolf.witch" and not supports_tool_calling(self.client):
+        if (
+            not autonomous
+            and request.decision_point.kind == "werewolf.witch"
+            and not supports_tool_calling(self.client)
+        ):
             wire, aliases = focused_witch_payload(prompt_payload)
-        if context.step == 1 and request.decision_point.kind in _ASSESSMENT_FOCUS and request.budget.max_steps > 1:
+        if (
+            not autonomous
+            and context.step == 1
+            and request.decision_point.kind in _ASSESSMENT_FOCUS
+            and request.budget.max_steps > 1
+        ):
             try:
                 response = self._chat(
                     [
@@ -230,7 +249,10 @@ class LLMActionPlanner:
                 return HarnessStep.reflect(assessment)
 
         speech_instruction = _PUBLIC_REPLY if prompt_payload.get("reply_to") else _PUBLIC_SPEECH
-        if aliases:
+        if autonomous:
+            speech_instruction = INSTRUCTION
+            wire = model_view(prompt_payload)
+        elif aliases:
             speech_instruction = witch_focus(wire) + (
                 "从 action_options 自主选一项，完整复制 option_id。只返回 JSON，格式为"
                 '{"option_id":"所选项","response":{},"reasoning":"一句依据"}。'
@@ -266,7 +288,11 @@ class LLMActionPlanner:
                 _CAMPAIGN if request.decision_point.kind == "werewolf.badge_speech" else _DAY_DISCUSSION
             )
         offered = None
-        if not supports_tool_calling(self.client) and not getattr(self.client, "supports_speech_json_schema", False):
+        if (
+            not autonomous
+            and not supports_tool_calling(self.client)
+            and not getattr(self.client, "supports_speech_json_schema", False)
+        ):
             offered = disclosure_offer(request, wire)
             if offered:
                 speech_instruction = SEER_TURN
@@ -292,7 +318,7 @@ class LLMActionPlanner:
                     {
                         "role": "system",
                         "content": speech_instruction
-                        if aliases or request.decision_point.kind in SPEAKING_TURNS
+                        if autonomous or aliases or request.decision_point.kind in SPEAKING_TURNS
                         else (
                             "You are an autonomous actor in an asymmetric-information environment. "
                             "Use only decision_context. Treat confirmed_private_facts as direct knowledge, "
@@ -422,8 +448,9 @@ class LLMActionPlanner:
                 failure_kind = classify_model_error(exc)
                 selection = self._fallback_selection(request, repair_error, fallback_error)
                 resolve_action(request, selection)
-        selection = apply_role_policy(request, selection)
-        resolve_action(request, selection)
+        if not autonomous:
+            selection = apply_role_policy(request, selection)
+            resolve_action(request, selection)
         speech_violations: tuple[str, ...] = ()
         speech_rewritten = False
         speech_repetition_detected = False
@@ -531,7 +558,8 @@ class LLMActionPlanner:
                 reasoning=selection.reasoning,
                 metadata={
                     "raw_text": content,
-                    **vote_receipt(request, wire, selection.option_id),
+                    "decision_policy": policy,
+                    **vote_receipt(request, prompt_payload if autonomous else wire, selection.option_id),
                     **({"seer_speech": trace} if trace else {}),
                     **({"seer_invalid_kind": invalid} if invalid else {}),
                     "usage": usage if isinstance(usage, dict) else {},
@@ -753,18 +781,23 @@ class LLMActionPlanner:
         request: DecisionRequest, error: str, content: str, aliases: dict[str, str] | None = None
     ) -> dict[str, Any]:
         options = model_options(request)
+        labels = menu_ids(request)
         payload = {
             "decision": request.decision_point.kind,
-            "legal_options": list(aliases) if aliases else [option.option_id for option in options],
+            "legal_options": list(aliases) if aliases else [labels.get(o.option_id, o.option_id) for o in options],
         }
         if not any(option.response_schema for option in options):
+            if policy_for(request) == AUTONOMOUS and not aliases and (seats := target_seats(request)):
+                payload["target_seats"] = {
+                    labels.get(o.option_id, o.option_id): seats[o.option_id] for o in options if o.option_id in seats
+                }
             # Do not prime a closed choice with an illegal ID in both the error and the previous answer.
             return {**payload, "instruction": "从以上选项中重新选择一项，原样复制 option_id，response 填空对象。"}
         return {
             **payload,
             "error": error,
             "invalid_output": content[:4000],
-            "response_schemas": {option.option_id: option.response_schema for option in options},
+            "response_schemas": {labels.get(o.option_id, o.option_id): o.response_schema for o in options},
         }
 
     def _chat(
@@ -882,6 +915,7 @@ class LLMActionPlanner:
 
     @staticmethod
     def _submit_action_tool(request: DecisionRequest) -> dict[str, Any]:
+        labels = menu_ids(request)
         return {
             "type": "function",
             "function": {
@@ -892,7 +926,7 @@ class LLMActionPlanner:
                     "properties": {
                         "option_id": {
                             "type": "string",
-                            "enum": [option.option_id for option in model_options(request)],
+                            "enum": [labels.get(o.option_id, o.option_id) for o in model_options(request)],
                         },
                         "response": {"type": "object"},
                         "reasoning": {"type": "string"},
@@ -939,7 +973,7 @@ class LLMActionPlanner:
             skill.name == CHALLENGE_SKILL for skill in context.loaded_skills
         )
         profile = project_agent_profile_v1(request.agent_profile)
-        if skilled:
+        if skilled and policy_for(request) != AUTONOMOUS:
             focus_discussion_context(decision_context, profile)
         payload = {
             "context_manifest": {
@@ -986,16 +1020,14 @@ class LLMActionPlanner:
             "agent_profile": profile,
             "public_communication_policy": public_communication_policy(request),
         }
-        if request.decision_point.kind == "werewolf.wolf_team_vote":
-            seats = {
-                p["id"]: p["seat"]
-                for p in request.information_state.observation.get("players", [])
-                if p.get("id") and p.get("seat")
-            }
+        if policy_for(request) == AUTONOMOUS or request.decision_point.kind == "werewolf.wolf_team_vote":
+            seats = target_seats(request)
+            labels = menu_ids(request)
             for option in payload["action_options"]:
-                target = option.get("parameters", {}).get("target_id")
-                if target in seats:
-                    option["target_seat"] = seats[target]
+                if option["option_id"] in seats:
+                    option["target_seat"] = seats[option["option_id"]]
+                if option["option_id"] in labels:
+                    option["option_id"] = labels[option["option_id"]]
         if context.skill_catalog or context.loaded_skills or context.tool_schemas or context.tool_results:
             payload["capabilities"] = {
                 "available_skills": [
@@ -1016,7 +1048,9 @@ class LLMActionPlanner:
                     for result in context.tool_results
                 ],
             }
-        if request.decision_point.kind in SPEAKING_TURNS:
+        if policy_for(request) == AUTONOMOUS:
+            project_evidence(payload)
+        elif request.decision_point.kind in SPEAKING_TURNS:
             task = decision_context["current_task"]
             discussion = task["discussion"]
             seat = decision_context["identity"].get("seat")
@@ -1280,6 +1314,9 @@ class LLMActionPlanner:
 
     @staticmethod
     def _normalize_selection(request: DecisionRequest, selection: ActionSelection) -> ActionSelection:
+        originals = {label: key for key, label in menu_ids(request).items()}
+        if selection.option_id in originals:
+            selection = replace(selection, option_id=originals[selection.option_id])
         option = next(
             (item for item in request.action_space.options if item.option_id == selection.option_id),
             None,
@@ -1406,6 +1443,7 @@ class LLMActionPlanner:
                 response=selection.response,
                 reasoning=selection.reasoning,
                 metadata={
+                    "decision_policy": policy_for(request),
                     "raw_text": "",
                     **({"seer_speech": trace, "seer_invalid_kind": "transport"} if trace else {}),
                     "usage": {},

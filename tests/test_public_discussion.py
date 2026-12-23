@@ -492,7 +492,8 @@ def test_engine_pk_round_reaches_harness_with_tiebreak_goal_and_stable_request_i
         context = prompt["decision_context"]
         assert context["situation"]["decision_kind"] == "werewolf.pk_speech"
         assert "加赛" in context["current_task"]["decision_frame"]["objective"]
-        assert CHALLENGE_SKILL in {item["name"] for item in prompt["capabilities"]["loaded_skills"]}
+        assert CHALLENGE_SKILL in {item["name"] for item in prompt["capabilities"]["available_skills"]}
+        assert not prompt["capabilities"]["loaded_skills"]
     assert all(row.metadata["harness_request_id"].endswith(":TALK") for row in game.state.decision_records)
 
 

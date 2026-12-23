@@ -8,6 +8,8 @@
 
 [在线全图](https://wxhfy.github.io/AIwerewolf/architecture/) · [下载单文件图解](system-architecture.html) · [项目评分与验收](rubric.md) · [还原一次真实计票过程](walkthrough.md)
 
+[模型房自主决策](../agents/AUTONOMOUS_DECISIONS.md)说明哪些选择由玩家决定，以及如何验证模型没有被程序改票。
+
 ## 如何处理常见故障
 
 | 发生了什么 | 设计与实现 | 核验方式 |

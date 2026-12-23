@@ -8,6 +8,8 @@
 
 第一次来可以[直接入座](https://wxhfy.github.io/AIwerewolf/)，也可以先看[两局实机选段](https://wxhfy.github.io/AIwerewolf/demo/)。本页按当前代码组织，线上版本以 [Actions](https://github.com/wxhfy/AIwerewolf/actions) 中最近一次成功的 Pages 部署为准。
 
+[模型房自主决策](agents/AUTONOMOUS_DECISIONS.md)说明哪些选择由玩家决定，以及如何验证模型没有被程序改票。
+
 ## 先选运行环境
 
 | 想验证什么 | 入口 | 能看到的结果 |

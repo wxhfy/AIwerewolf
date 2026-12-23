@@ -2,6 +2,8 @@
 
 替换模型时先检查三个边界。引擎定义角色视角与合法动作，模型客户端负责协议转换，Harness 负责在预算内取得并校验一个选择。模型没有直接写入游戏状态的接口。
 
+[模型房自主决策](AUTONOMOUS_DECISIONS.md)说明哪些选择由玩家决定，以及如何验证模型没有被程序改票。
+
 ## 模型房如何选择客户端
 
 [运行时](../../backend/application/agents/harness_runtime.py)接收服务端已解析的配置。下面描述 `build_harness_runtime` 中的行为。对外开放的配置项和部署要求见[运维说明](../architecture/operations.md)。
@@ -41,7 +43,7 @@ flowchart TD
     M[客户端返回文本或工具选择] --> P[解析为 ActionSelection]
     P --> V{符合当前合法选项吗}
     V -->|否且预算允许| Repair[一次小上下文修复]
-    Repair -->|通过| Policy[检查角色策略与公开发言]
+    Repair -->|通过| Policy[检查公开发言，旧版另查角色策略]
     V -->|是| Policy
     Repair -->|仍失败| F[尝试确定性动作并重新校验]
     Err[调用异常] --> F
@@ -59,7 +61,7 @@ flowchart TD
 | 部分截断的 JSON 可恢复合法选择 | 尝试本地语法恢复，随后校验 | `syntax_recovered` |
 | 初次解析或动作校验失败 | 用剩余时间请求一次小上下文修复，仅提供合法选项和响应要求 | `repair_used`、`repair_error` |
 | 模型调用异常或修复失败 | 尝试按合法选项构造确定性动作，仍需校验 | `fallback_used`、`safe_degradation_used`、`failure_kind` |
-| 已选动作触发角色规则或公开发言审查 | 按[策略层](WEREWOLF_STRATEGY.md)处理并留痕 | `policy_overridden`、`speech_rewritten` 等 |
+| 旧版角色策略触发，或公开发言未通过审查 | 按[策略层](WEREWOLF_STRATEGY.md)处理并留痕 | `policy_overridden`、`speech_rewritten` 等 |
 | 超出运行预算、能力检查失败或最终无合法动作 | 检查 Harness 状态与事件，失败结果无法直接映射为决策 | `status`、`error`、`events` |
 
 `classify_model_error` 根据异常类别和文字区分 `timeout`、`rate_limit`、`authentication`、`transport`、`provider_error`。这些是排查入口，不能代替上游响应的实际原因。传输重试、格式修复和任务重试分别消耗不同预算。不要把任一重试次数当成整局调用次数。

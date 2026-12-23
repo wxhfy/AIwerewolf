@@ -4,6 +4,8 @@ from typing import Any
 
 from backend.agent_harness.contracts import DecisionRequest
 from backend.agent_harness.contracts import PlannerContext
+from backend.domains.werewolf.autonomy import AUTONOMOUS
+from backend.domains.werewolf.autonomy import policy_for
 from backend.domains.werewolf.capabilities import CHALLENGE_SKILL
 from backend.domains.werewolf.decision_policy import remembered_seer_check
 from backend.domains.werewolf.discussion import SPEAKING_TURNS
@@ -58,17 +60,20 @@ def build_decision_context_v1(
         for item in (_public_event(event, names) for event in public_events[-limits["public_timeline"] :])
         if item is not None
     ]
-    evidence_only = request.decision_point.kind in {"werewolf.vote", "werewolf.witch"}
-    strategy = build_strategy_snapshot(request, memory, evidence_only=evidence_only)
-    if request.decision_point.kind == "werewolf.vote" and observation.get("known_wolves"):
-        # 队友是狼队已知事实，不能又以待排查的高嫌疑目标进入投票提示。
-        pack = {p["id"] for p in observation["known_wolves"]}
-        strategy["suspect_ranking"] = [r for r in strategy["suspect_ranking"] if r["player_id"] not in pack]
+    autonomous = policy_for(request) == AUTONOMOUS
     claims = _public_claims(memory, names, limits["public_claims"])
-    inferences = _inferences(strategy, memory, names, limits["inferences"])
-    if evidence_only:
-        for item in inferences:
-            item.pop("rank")
+    strategy, inferences = {}, []
+    if not autonomous:
+        evidence_only = request.decision_point.kind in {"werewolf.vote", "werewolf.witch"}
+        strategy = build_strategy_snapshot(request, memory, evidence_only=evidence_only)
+        if request.decision_point.kind == "werewolf.vote" and observation.get("known_wolves"):
+            # 队友是狼队已知事实，不能又以待排查的高嫌疑目标进入投票提示。
+            pack = {p["id"] for p in observation["known_wolves"]}
+            strategy["suspect_ranking"] = [r for r in strategy["suspect_ranking"] if r["player_id"] not in pack]
+        inferences = _inferences(strategy, memory, names, limits["inferences"])
+        if evidence_only:
+            for item in inferences:
+                item.pop("rank")
     agent_state = _agent_state(memory, names, actor_id, claims, limits, public_events=public_events)
     external_knowledge = [
         {
@@ -129,7 +134,9 @@ def build_decision_context_v1(
             **(
                 {
                     "discussion": public_discussion(
-                        request, include_source=any(s.name == CHALLENGE_SKILL for s in planner_context.loaded_skills)
+                        request,
+                        include_source=autonomous
+                        or any(s.name == CHALLENGE_SKILL for s in planner_context.loaded_skills),
                     )
                 }
                 if request.decision_point.kind in SPEAKING_TURNS
@@ -312,7 +319,7 @@ def _decision_frame(request: DecisionRequest) -> dict[str, Any]:
             "Prefer a coherent stance supported by one or two relevant observations over listing the whole context.",
         ],
     }
-    coordination = _coordination(request)
+    coordination = "" if policy_for(request) == AUTONOMOUS else _coordination(request)
     tactic = {"coordination": coordination} if coordination else {}
     if kind in SPEAKING_TURNS:
         return {"objective": SPEAKING_TURNS[kind], **tactic}

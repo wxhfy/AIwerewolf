@@ -112,6 +112,7 @@ def test_even_a_perfect_simulation_is_never_promoted():
 def test_real_engine_smoke_is_reproducible_and_distinct_from_model_evidence():
     cmd = [sys.executable, "-m", "scripts.experiments.track_c_duel", "--stage", "direct", "--pairs", "1"]
     first, second = (json.loads(subprocess.check_output(cmd, text=True)) for _ in range(2))
+    assert first["decision_policy"] == "table-bot"
     assert first == second
     assert first["simulated"] and first["status"] == "needs_more_trials"
     games = first["direct"]["games"]

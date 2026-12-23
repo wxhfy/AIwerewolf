@@ -1,5 +1,7 @@
 # Track B 复盘评分与 Track C 跨局建议
 
+> [决策版本](../agents/AUTONOMOUS_DECISIONS.md)以建局规格为准。新模型房及使用默认运行时的新评测采用 `autonomous-v1`。下文的主动加载质问技能、强制比较、角色专属提示和策略改选限于 `assisted-v1`。旧任务、未带版本的历史请求及 challenge_skill_ab 对照保留旧行为。跨版本样本应分组统计。Track B 的 conditions 和 Track C duel 的报告记录 decision_policy。规则模拟记为 table-bot，不能作为模型收益证据。
+
 Track B 用已执行的事件解释本局表现。Track C 从符合条件的决策中抽取通用建议，供后续对局参考。模型权重不会因此更新。日常排查先看[终局评分与样本来源](#终局评分与样本来源)，重算历史局用[离线验收工具](#离线验收工具)，比较策略改动另看[离线策略实验](#离线策略实验)。
 
 ## 终局评分与样本来源
