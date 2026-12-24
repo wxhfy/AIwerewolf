@@ -1,16 +1,19 @@
-![月隐村 · AI 狼人杀](docs/assets/moon-village.jpg)
+# AIWerewolf · 多智能体博弈与策略评测系统
 
-**[进入月隐村，在线玩一局](https://wxhfy.github.io/AIwerewolf/)**　·　[看 55 秒实机演示](https://wxhfy.github.io/AIwerewolf/demo/)　·　[试改一票](https://wxhfy.github.io/AIwerewolf/demo/branches/)　·　[看七人局选段](https://wxhfy.github.io/AIwerewolf/#/demo/replay)
+**狼队连赢两局，就能说明新策略更好吗？** 在「月隐村」，你可以改一票看结局如何变化，也可以让两套策略拿同一副牌换边对战，把阵营胜负和策略表现分开看。
 
-**三号说昨晚查验了你，五号却说自己才是预言家。天黑前，你把票投给谁？**
+[在线试玩](https://wxhfy.github.io/AIwerewolf/) · [试改一票](https://wxhfy.github.io/AIwerewolf/demo/branches/) · [55 秒演示](https://wxhfy.github.io/AIwerewolf/demo/) · [系统架构](#系统架构) · [复现策略评测](#复现策略评测) · [部署指南](DEPLOY.md)
 
-在月隐村，你可以选个身份入座，也可以旁观一桌 AI 玩狼人杀。把牌局停在关键一轮，翻翻笔记，看看谁改了口、谁跟了票。
+服务端模型房让 **7–12 个智能体** 在信息不对称的狼人杀对局中独立决策。每个席位有自己的记忆和可见信息，可以隐瞒身份、质询发言，甚至投票放逐队友。规则引擎裁决行动，赛后再用实际发言、选票和技能结果评估策略。
 
-[![播放 55 秒实机演示，夜间查验、白天竞选与终局评分](docs/assets/demo.jpg)](https://wxhfy.github.io/AIwerewolf/demo/)
+| 研究问题 | 系统如何回答 | 对应实现 |
+| --- | --- | --- |
+| 同桌的模型会不会看到暗票？ | 白天投票前冻结各席视角，再分批并发决策。开票前，后答的模型也看不到其他席位的选票。 | [分席视角](backend/engine/visibility.py) · [Agent Harness](docs/agents/AGENT_HARNESS_V2.md#密封投票) |
+| 模型选了谁，最终又投了谁？ | 记录模型选择、校验、修复与最终动作。[Track B](docs/architecture/track-b-c.md#终局评分与样本来源) 分开评估任务结果和决策过程。 | [自主决策](docs/agents/AUTONOMOUS_DECISIONS.md) · [评分实现](backend/eval/review.py) |
+| 换一票能否改变结局？ | 先重算当轮票型，再按不同的后续行动假设推演。分支结果取决于假设。 | [反事实推演](scripts/experiments/ballot_futures.py) · [对手也会变招](docs/architecture/track-b-c.md#改票后对方也会变招) |
+| 一条经验值得保留吗？ | [Track C](docs/architecture/track-b-c.md#跨局建议的晋升审查) 分别检查建议是否送达、是否改变行动，以及在留出牌组上是否改善结果。 | [有无建议对照](backend/eval/advice_shadow.py) · [晋升条件](backend/eval/advice_promotion.py) |
 
-[播放演示](https://wxhfy.github.io/AIwerewolf/demo/) · [下载 MP4](https://raw.githubusercontent.com/wxhfy/AIwerewolf/main/docs/assets/moon-village.mp4)　前 32 秒是九人单机入座，随后切到另一局七人历史回放。第 49 秒起可查看七位玩家的评分。无声，含中文字幕。
-
-**[开局与玩法](docs/game/quick-table.md)** · [在 Codespaces 演练模型房](https://codespaces.new/wxhfy/AIwerewolf) · [无密钥容器演练](DEPLOY.md#无密钥演练) · [系统架构](#系统架构) · [评分与跨局经验](docs/architecture/track-b-c.md) · [项目评分与验收](docs/architecture/rubric.md) · [构建与发布](docs/CI_CD.md)
+> **想直接玩**，打开 [GitHub Pages](https://wxhfy.github.io/AIwerewolf/)，体验浏览器规则桌和[七人局历史回放](https://wxhfy.github.io/AIwerewolf/#/demo/replay)。**想看模型实时博弈**，请[启动服务](#在本机启动服务)并[配置模型](#让模型上桌)。[Codespaces 演练](#用-github-体验模型房)默认使用模拟模型。
 
 ## 系统架构
 
@@ -25,7 +28,31 @@
 
 [系统全图与故障处理](https://wxhfy.github.io/AIwerewolf/architecture/) · [分层实现](docs/architecture/README.md) · [跟着一次改票读代码](docs/architecture/walkthrough.md)
 
+## 复现策略评测
+
+**狼队连赢两局，候选策略却只赢了一局。** 原因在于第二局交换了策略所属的阵营。只看狼队胜率，很容易把阵营优势误当成策略收益。
+
+按[本机启动说明](#在本机启动服务)安装 Python 依赖后，在仓库根目录运行以下命令。无需模型密钥，也无需启动前端或数据库服务。
+
+```bash
+AIWEREWOLF_SKIP_DOTENV=true DATABASE_URL='' \
+  .venv/bin/python -m scripts.experiments.track_c_duel --stage direct --pairs 1
+```
+
+这组七人局用规则玩家比较[基线与候选策略](backend/eval/duel.py)。候选策略调整狼队夜间集火和预言家依据亲验投票的方式。种子 `101` 的实测结果如下。
+
+| 同一副牌 | 好人阵营 | 狼人阵营 | 获胜阵营 | 候选策略 |
+| --- | --- | --- | --- | --- |
+| 第一局 | 候选 | 基线 | 狼人 | 负 |
+| 第二局 | 基线 | 候选 | 狼人 | 胜 |
+
+查看 JSON 中的 `direct.summary`。两局只构成 **1 组独立牌局**，`split_pairs=1` 表示双方各胜一局。报告标记 `simulated=true` 和 `status=needs_more_trials`。这能验证换边和统计流程，不能证明真实模型表现更好。
+
+**真实模型记录**　[两桌七人局](docs/architecture/track-b-c.md#自主决策联调记录)共执行 70 条动作，2 条触发兜底，未执行非法动作。若要比较模型，请使用[固定对手的配对实验](docs/architecture/track-b-c.md#固定对手的双模型比较)。
+
 ## 选择运行方式
+
+[![月隐村 · 水墨牌桌](docs/assets/moon-village.jpg)](https://wxhfy.github.io/AIwerewolf/)
 
 | 入口 | 你能做什么 | 启动条件 |
 | --- | --- | --- |
@@ -38,6 +65,12 @@
 ![九人局实机画面，右侧可以查阅发言和票型](docs/assets/table.jpg)
 
 ## 先玩一局
+
+[![播放 55 秒实机演示，夜间查验、白天竞选与终局评分](docs/assets/demo.jpg)](https://wxhfy.github.io/AIwerewolf/demo/)
+
+[播放演示](https://wxhfy.github.io/AIwerewolf/demo/) · [下载 MP4](https://raw.githubusercontent.com/wxhfy/AIwerewolf/main/docs/assets/moon-village.mp4)　前 32 秒是九人单机入座，随后切到另一局七人历史回放。第 49 秒起可查看七位玩家的评分。无声，含中文字幕。
+
+[玩法指南](docs/game/quick-table.md) · [在 Codespaces 演练模型房](https://codespaces.new/wxhfy/AIwerewolf) · [无密钥容器演练](DEPLOY.md#无密钥演练) · [项目评分与验收](docs/architecture/rubric.md)
 
 直接打开[在线版](https://wxhfy.github.io/AIwerewolf/)，选「九人」→「入座」→「预言家」。查验一位玩家，白天先别急着亮身份。轮到你自由发言，点他的头像问他投谁，听完再决定要不要公开查验。轮到你投票时，先点[「试排票型」](docs/game/quick-table.md#试排票型)，看看把票给三号还是五号会不会打平。回到牌桌，确认后才算投出。开票后翻到「票型」，看看这张票最后去了哪里。
 
@@ -108,6 +141,7 @@ BACKEND_ORIGIN=http://127.0.0.1:8000 PORT=3001 npm start
 | 大厅、对局、回放 | [前端指南](frontend/README.md) · [页面入口](frontend/app/) · [共享牌桌](frontend/components/table/) · [浏览器单机版](frontend/site/) |
 | 发牌、行动和胜负 | [规则引擎](backend/engine/) · [角色和本地策略](backend/domains/werewolf/) |
 | 建房、隔离与恢复 | [HTTP 与 SSE](backend/interfaces/http/) · [应用层](backend/application/) · [持久化](backend/infrastructure/persistence/) · [后台任务](backend/workers/) |
+| 智能体与策略实验 | [决策循环](backend/agent_harness/runner.py) · [单局记忆](backend/agent_memory/) · [评测](backend/eval/) · [实验脚本](scripts/experiments/) |
 | 验收、研究与运维 | [测试](tests/) · [脚本导航](scripts/README.md) · [监控配置](ops/) · [部署](DEPLOY.md) · [文档导航](docs/README.md) |
 
 ## 开发与验证
