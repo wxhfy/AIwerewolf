@@ -108,3 +108,25 @@ thead {
     margin-right: 3px;
   }
 }
+#public {
+  margin-top: 34px;
+}
+.scores td:nth-child(2) {
+  font-size: 1.2em;
+  font-weight: 650;
+  color: var(--accent);
+}
+.results details tr:nth-child(even) {
+  background: light-dark(#f6f7fa, #242427);
+}
+.results summary {
+  width: fit-content;
+}
+@media (max-width: 600px) {
+  .scores thead th:nth-last-child(-n + 2) {
+    width: 2.3em;
+  }
+  .scores td:nth-child(3) {
+    white-space: nowrap;
+  }
+}

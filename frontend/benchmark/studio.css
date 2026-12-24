@@ -262,16 +262,11 @@ input[type="checkbox"] {
   margin: 6px 0;
   overflow-wrap: anywhere;
 }
-.two,
-.weights {
+.two {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
-.weights {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-.weights label,
 .two label {
   margin: 2px 0;
 }
@@ -348,7 +343,7 @@ th:first-child {
 tbody td {
   font-size: 16px;
 }
-td:last-child {
+#ranking td:last-child {
   color: var(--blue);
   font-weight: 600;
   font-size: 20px;
@@ -700,4 +695,147 @@ main > a {
 .userbar a:hover,
 main > a:hover {
   text-decoration: underline;
+}
+
+.duel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 18px;
+  font-size: clamp(15px, 2vw, 22px);
+  font-weight: 600;
+  margin: 26px 0 10px;
+  overflow-wrap: anywhere;
+}
+.duel span:first-child {
+  color: var(--blue);
+}
+.duel span:last-child {
+  text-align: right;
+  color: var(--warm);
+}
+.duel strong {
+  font-size: clamp(26px, 4vw, 44px);
+  white-space: nowrap;
+  letter-spacing: -0.04em;
+}
+#welcome .duel {
+  border-block: 1px solid var(--line);
+  padding: 24px 0;
+}
+#welcome .duel strong {
+  font-size: 15px;
+  color: var(--muted);
+}
+.splitBar {
+  height: 10px;
+  background: var(--warm);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.splitBar i {
+  display: block;
+  height: 100%;
+  background: var(--blue);
+  box-shadow: 2px 0 var(--bg);
+}
+#verdict h2 {
+  margin-top: 22px;
+}
+.dealList {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin: 10px 0 20px;
+}
+.dealList button {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  padding: 10px 4px;
+  font-size: 15px;
+  color: var(--ink);
+  background: var(--panel);
+}
+.dealList button.sweep {
+  background: var(--accent);
+  color: var(--blue);
+}
+.dealList small {
+  display: block;
+  font-weight: 400;
+  margin-top: 3px;
+}
+#skills {
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+}
+#skills summary {
+  color: var(--blue);
+}
+#basis {
+  color: var(--muted);
+}
+.answerRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  align-items: center;
+  margin: 20px 0 10px;
+  overflow-wrap: anywhere;
+}
+.answerRow span {
+  color: var(--muted);
+  font-size: 13px;
+}
+.answers {
+  display: grid;
+  width: 100%;
+  gap: 5px;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+.answers button {
+  padding: 10px 0;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.answers .right {
+  background: light-dark(#dbf1e8, #153d34);
+  color: light-dark(#145c47, #8edfc3);
+}
+.answers .wrong {
+  background: light-dark(#fae7df, #4f2c20);
+  color: var(--warm);
+}
+.answers .missing {
+  background: var(--panel);
+  color: var(--muted);
+}
+.answers button:hover,
+.dealList button:hover {
+  outline: 2px solid var(--blue);
+}
+#answerMap {
+  margin-bottom: 18px;
+}
+#answerMap h2 {
+  margin-top: 16px;
+}
+#scoreDetails,
+#unitDetails {
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 600px) {
+  .answers {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .duel {
+    gap: 8px;
+  }
+  .dealList small {
+    font-size: 11px;
+  }
 }

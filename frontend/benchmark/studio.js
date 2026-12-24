@@ -92,6 +92,15 @@ function card(r) {
     bar.append(fill);
     box.append(line(label, rate(value, total)), bar);
   }
+  if (r.changes) {
+    box.append(
+      line(
+        "共同题 · 概率变化方向",
+        rate(r.changes.direction, r.changes.complete),
+      ),
+      line("变化幅度平均绝对误差", fmt(r.changes.delta_mae, 4)),
+    );
+  }
   const times = r.rows.map((x) => x.ms).filter((x) => x != null);
   box.append(
     line(
@@ -204,6 +213,7 @@ function questions(filter) {
         ),
       );
     });
+    detail.id = "case-" + i;
     list.append(detail);
   }
   if (!list.childElementCount) list.append(node("p", "此筛选下没有题目。"));
@@ -220,6 +230,7 @@ function display(data, id) {
     (id === "merged" ? "历史对比" : id ? "本机任务" : "导入预览 · 未存档") +
     " / " +
     (first.simulated ? "固定策略 · 身份恒答 3/7" : first.provider) +
+    (spec.version === 2 ? " / 冲突证词" : " / 已知事实") +
     " / 种子 " +
     spec.seed +
     " / 轮换 " +
@@ -262,6 +273,110 @@ function display(data, id) {
         )
         .join("　")
     : "没有共同有效投票，无法计算固定座号基线。";
+  const groups = new Map();
+  data.cases.forEach((c, i) => {
+    if (c.kind !== "vote") return;
+    if (!groups.has(c.pair)) groups.set(c.pair, []);
+    groups.get(c.pair).push(i);
+  });
+  const complete = [...groups.values()].filter((ids) =>
+    ids.every((i) => data.records.every((r) => r.rows[i].status === "ok")),
+  );
+  const change = complete.filter(
+    ([a, b]) => data.cases[a].answer !== data.cases[b].answer,
+  ).length;
+  const best = Math.max(
+    ...[1, 2, 3].map((n) => votes.filter((c) => c.answer === n).length),
+  );
+  el("reference").append(
+    node(
+      "p",
+      "共同完整题组中，应改票 " +
+        change +
+        " 组，应坚持 " +
+        (complete.length - change) +
+        " 组。" +
+        (!change || change === complete.length
+          ? "对照不完整，不能判断证据更新能力。"
+          : "成对两题都答对才算通过。"),
+    ),
+  );
+  data.common.forEach((s, i) =>
+    el("reference").append(
+      node(
+        "div",
+        data.records[i].model +
+          " · 改票 " +
+          rate(s.switch_pairs, change) +
+          " · 坚持 " +
+          rate(s.hold_pairs, complete.length - change) +
+          " · 相比同题最佳固定座号 " +
+          (votes.length ? s.vote_correct - best + " 题" : "—"),
+      ),
+    ),
+  );
+  const map = el("answerMap");
+  const common = shared.votes + shared.beliefs;
+  map.replaceChildren(
+    node("h2", common + " / " + data.cases.length + " 题可以直接比较"),
+  );
+  map.append(
+    node(
+      "p",
+      !common
+        ? "没有共同有效答案，请先检查未完成的题。"
+        : !change
+          ? "缺少完整的改票题组，还看不出能否随证据调整。"
+          : "共同投票 " +
+            shared.votes +
+            " 题，身份判断 " +
+            shared.beliefs +
+            " 题。",
+    ),
+  );
+  for (const r of data.records) {
+    const row = node("div", "", "answerRow");
+    row.append(
+      node("strong", r.model),
+      node(
+        "span",
+        "答对 " +
+          r.score.correct +
+          "　答错 " +
+          (r.score.answered - r.score.correct) +
+          "　未完成 " +
+          (r.rows.length - r.score.answered),
+      ),
+    );
+    const cells = node("div", "", "answers");
+    r.rows.forEach(({ value }, i) => {
+      const c = data.cases[i],
+        ok =
+          value != null &&
+          Math.abs(value - c.answer) <= (c.kind === "vote" ? 0 : 0.001 + 1e-12);
+      const state = value == null ? "未完成" : ok ? "正确" : "错误";
+      const button = node(
+        "button",
+        String(i + 1) + " " + (value == null ? "–" : ok ? "✓" : "×"),
+        value == null ? "missing" : ok ? "right" : "wrong",
+      );
+      button.setAttribute(
+        "aria-label",
+        r.model + " 第" + (i + 1) + "题 " + state,
+      );
+      button.onclick = () => {
+        questions("all");
+        const item = el("case-" + i);
+        item.open = true;
+        item.querySelector("summary").focus({ preventScroll: true });
+        item.scrollIntoView({ block: "center" });
+      };
+      cells.append(button);
+    });
+    row.append(cells);
+    map.append(row);
+  }
+  map.append(node("small", "点题号看答案　✓ 正确　× 错误　– 未完成"));
   questions("all");
   historyList();
 }
@@ -350,6 +465,7 @@ el("task").onsubmit = async (event) => {
     models: models(),
     seed: Number(el("seed").value),
     pairs: Number(el("pairs").value),
+    conflict: el("family").value === "conflict",
     rotation: Number(el("rotation").value),
   };
   if (

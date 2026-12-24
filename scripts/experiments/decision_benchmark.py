@@ -19,11 +19,11 @@ SYSTEM = "按给定事实独立求解。只返回题目要求的单个 JSON 数�
 PARAMS = {"temperature": 0, "max_tokens": 1024, "thinking": False}
 
 
-def conditions(seed, pairs, suite, rotation=0):
+def conditions(seed, pairs, suite, rotation=0, *, conflict=False):
     digest = hashlib.sha256(json.dumps([asdict(c) for c in suite], sort_keys=True).encode()).hexdigest()
     return {
         **({"rotation": rotation} if rotation else {}),
-        "version": 1,
+        "version": 2 if conflict else 1,
         "seed": seed,
         "pairs": pairs,
         "digest": digest,
@@ -53,8 +53,8 @@ def ask(client, c):
     return ("ok", value) if valid(c, value) else ("invalid", None)
 
 
-def run(seed, pairs, client, model, provider, *, rotation=0, fixed_seat=1, progress=None):
-    suite = build_suite(seed, pairs, rotation=rotation)
+def run(seed, pairs, client, model, provider, *, rotation=0, fixed_seat=1, progress=None, conflict=False):
+    suite = build_suite(seed, pairs, rotation=rotation, conflict=conflict)
     rows = []
     for i, c in enumerate(suite):
         start = monotonic()
@@ -74,7 +74,7 @@ def run(seed, pairs, client, model, provider, *, rotation=0, fixed_seat=1, progr
         if progress:
             progress()
     return {
-        "conditions": conditions(seed, pairs, suite, rotation),
+        "conditions": conditions(seed, pairs, suite, rotation, conflict=conflict),
         "model": model,
         "provider": provider,
         "simulated": client is None,
@@ -89,8 +89,9 @@ def compare(records):
     first = records[0]
     spec = first["conditions"]
     rotation = spec.get("rotation", 0)
-    suite = build_suite(spec["seed"], spec["pairs"], rotation=rotation)
-    expected = conditions(spec["seed"], spec["pairs"], suite, rotation)
+    conflict = spec["version"] == 2
+    suite = build_suite(spec["seed"], spec["pairs"], rotation=rotation, conflict=conflict)
+    expected = conditions(spec["seed"], spec["pairs"], suite, rotation, conflict=conflict)
     seen = set()
     out = []
     for r in records:
@@ -147,7 +148,7 @@ def render(records):
     p = first["conditions"]["pairs"]
     seed = first["conditions"]["seed"]
     rotation = first["conditions"].get("rotation", 0)
-    suite = build_suite(seed, p, rotation=rotation)
+    suite = build_suite(seed, p, rotation=rotation, conflict=first["conditions"]["version"] == 2)
     title = "固定基线演示 · 未调用模型" if first["simulated"] else "模型对照 · 合成局面"
     common = shared_scores(records, suite)
     missing = "；".join(
@@ -214,7 +215,7 @@ def render(records):
     section,details{{background:#fffef9;border:1px solid #ccd4ca;padding:16px 22px}}details{{margin:8px 0}}summary{{cursor:pointer}}svg{{display:block;max-width:320px;margin:auto;width:100%}}
     dl{{display:grid;grid-template-columns:1fr auto}}dd{{margin:0;font-variant-numeric:tabular-nums}}dt,dd{{border-bottom:1px solid #dde3dc;padding:4px 0}}</style>
     <header>月隐村　/　{title}</header><h1>换一个条件，还会投同一票吗？</h1>
-    <p>种子 {seed}　·　轮换 {rotation}　·　{p} 组投票　·　{p} 组身份推断　·　每组两题</p><main>{"".join(cards)}</main>
+    <p>{"冲突证词" if first["conditions"]["version"] == 2 else "已知事实"}　·　种子 {seed}　·　轮换 {rotation}　·　{p} 组投票　·　{p} 组身份推断　·　每组两题</p><main>{"".join(cards)}</main>
     <p>改投、坚持和更新要求两题都对。身份概率的绝对误差容限为 0.001。未完成不计为通过。损失与均方误差只统计有效回答，越低越好。各维度有重叠，不合并成总分。</p>
     <h2>共同有效题</h2><p>各方均提交有效答案的投票题 {common[0]["votes"]} / {2 * p}，身份题 {common[0]["beliefs"]} / {2 * p}。{missing}</p>
     <ul>{"".join(comparisons)}</ul>
@@ -228,6 +229,7 @@ def main():
     single = commands.add_parser("run")
     add_route(single)
     single.add_argument("--rotation", type=int, choices=(0, 1, 2), default=0)
+    single.add_argument("--conflict", action="store_true", help="Use conflicting testimony in probability pairs")
     single.add_argument("--seed", type=int, default=441)
     single.add_argument("--pairs", type=int, choices=range(2, 51, 2), default=2)
     single.add_argument("--output", type=Path, required=True)
@@ -248,7 +250,13 @@ def main():
         with probe_client(parser, args) as client:
             provider = "siliconflow" if args.siliconflow else "loopback" if client else "fixture"
             result = run(
-                args.seed, args.pairs, client, args.model or "固定投 1 号 · 先验 3/7", provider, rotation=args.rotation
+                args.seed,
+                args.pairs,
+                client,
+                args.model or "固定投 1 号 · 先验 3/7",
+                provider,
+                rotation=args.rotation,
+                conflict=args.conflict,
             )
         print(json.dumps(result["score"]))
         content = json.dumps(result, ensure_ascii=False, indent=2)

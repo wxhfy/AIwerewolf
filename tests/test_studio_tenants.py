@@ -180,17 +180,30 @@ def test_only_finished_cloud_rankings_in_own_workspace(tmp_path):
         folder.mkdir(exist_ok=True)
         rows = [{"name": "example", "score": 40, "totals": [[2, 5]] * 4}]
         record = {
-            "task": {"cloud": True, "scenario": scenario},
+            "task": {"cloud": True, "scenario": scenario, "names": ["alpha", "beta"]},
             "time": "12-24 12:00",
             "execution": "cloud",
-            "games": [{}, {}],
+            "games": [
+                {
+                    "seed": 105,
+                    "lineup": [1],
+                    "issues": [],
+                    "rounds": [],
+                    "winner": "wolf",
+                    "teams": {"wolf": a, "village": b},
+                    "receipts": {n: {"completed": 1, "missing_receipts": 0} for n in (a, b)},
+                }
+                for a, b in [("alpha", "beta"), ("beta", "alpha")]
+            ],
             "total": 2,
             "eligible": 2,
             "rows": rows,
         }
-        for i, variant in enumerate([{}, {"execution": "local"}, {"total": 4}, {"eligible": 0}]):
+        for i, variant in enumerate([{}, {"execution": "local"}, {"total": 4}, {"games": [{}, {}]}]):
             (folder / f"{i}.json").write_text(json.dumps(record | variant))
         history = first.get("/arena").json()["history"]
-        assert [item["model_scores"] for item in history] == [[], [], [], rows]
+        assert [item["model_scores"] for item in history[:3]] == [[], [], []]
+        assert [r["score"] for r in history[3]["model_scores"]] == [1, 1]
+        assert first.get("/arena/0").json()["score_rule"] == "wins-v1"
         register(other, "other")
         assert other.get("/arena").json()["history"] == []

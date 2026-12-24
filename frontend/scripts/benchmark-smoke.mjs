@@ -38,10 +38,36 @@ try {
         null,
         { timeout: 60000 },
     );
+    assert.match(await page.textContent("#basis"), /证据不足/);
+    assert.match(await page.innerText("#verdict"), /各赢一局/);
+    assert.equal(await page.locator("#deals button").count(), 1);
+    assert.match(await page.innerText("#deals button"), /1 : 1/);
+    assert.match(await page.innerText("#deals button"), /各得 1 分/);
+    assert.deepEqual(
+        await page.locator("#ranking td:nth-last-child(2)").allTextContents(),
+        ["1500", "1500"],
+    );
+    await page.locator("#deals button").first().click();
+    assert.equal(await page.inputValue("#game"), "0");
+    await page.click("#scoreDetails summary");
+    assert.deepEqual(
+        await page.locator("#ranking td:last-child").allTextContents(),
+        ["1", "1"],
+    );
+    assert.equal(await page.locator(".weights").count(), 0);
+    assert.match(await page.textContent("#replay"), /公开发言/);
+    assert.match(await page.textContent("#replay"), /出局|存活狼人数/);
+    assert.match(await page.textContent("#replay"), /[+]1 分/);
+    assert.match(await page.locator("#ranking th").first().innerText(), /^—/);
     await page.locator(".preview select").first().waitFor();
     assert.equal(await page.locator("#ranking tr").count(), 2);
     await page.locator(".preview select").first().selectOption({ index: 1 });
     await page.selectOption("#game", "1");
+    await page.click("#skills summary");
+    assert.match(await page.innerText("#skills"), /原票续演净胜/);
+    assert.match(await page.innerText("#verdict"), /观局派/);
+    assert.match(await page.innerText("#verdict"), /追证派/);
+    assert.doesNotMatch(await page.textContent("#results"), /\bv[0-9]+\b/);
     await page.click("#single");
     assert.equal(await page.inputValue("#mode"), "fixed");
     for (const seat of [1, 3]) {
@@ -63,10 +89,18 @@ try {
     await checks.nth(1).check();
     await page.click("#merge");
     await page.getByText(/历史对比/).waitFor();
+    assert.equal(await page.locator("#answerMap button").count(), 16);
+    await page.locator("#answerMap button").first().click();
+    assert.equal(await page.locator("#case-0[open]").count(), 1);
+    await page.click("#unitDetails summary");
     assert.match(await page.innerText("#reference"), /3 号命中 3 \/ 4/);
+    assert.match(
+        await page.innerText("#reference"),
+        /应改票 1 组，应坚持 1 组/,
+    );
     await page.click("[data-filter=diff]");
-    assert.equal(await page.locator("#unit details").count(), 4);
-    await page.locator("#unit summary").first().click();
+    assert.equal(await page.locator("#questions details").count(), 4);
+    await page.locator("#questions summary").first().click();
     await page
         .getByText(/预期胜率/)
         .first()
@@ -93,6 +127,12 @@ try {
             ),
         );
     }
+    await page.selectOption("#family", "conflict");
+    await page.click("#start");
+    await page.waitForFunction(() =>
+        document.querySelector("#meta").textContent.includes("冲突证词"),
+    );
+    assert.match(await page.textContent("#summary"), /概率变化方向/);
     assert.deepEqual(errors, []);
     console.log("Benchmark studio smoke passed");
 } finally {

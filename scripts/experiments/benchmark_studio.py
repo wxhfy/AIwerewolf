@@ -32,6 +32,7 @@ ASSETS = Path(__file__).resolve().parents[2] / "frontend" / "benchmark"
 
 class Task(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
+    conflict: bool = False
     models: list[str] = Field(min_length=1, max_length=3)
     seed: int = Field(ge=0, le=999999999)
     pairs: int = Field(ge=2, le=10, multiple_of=2)
@@ -70,7 +71,17 @@ def report(records):
         checked[i] = {k: r[k] for k in ("model", "conditions", "simulated", "provider", "score")}
         checked[i]["rows"] = [{k: row[k] for k in ("index", "status", "value", "ms")} for row in r["rows"]]
     spec = checked[0]["conditions"]
-    suite = build_suite(spec["seed"], spec["pairs"], rotation=spec.get("rotation", 0))
+    suite = build_suite(spec["seed"], spec["pairs"], rotation=spec.get("rotation", 0), conflict=spec["version"] == 2)
+    from backend.eval.studio_skills import belief_changes
+
+    for record in checked:
+        record["changes"] = belief_changes(
+            suite,
+            [
+                row["value"] if all(other["rows"][i]["status"] == "ok" for other in checked) else None
+                for i, row in enumerate(record["rows"])
+            ],
+        )
     return {"records": checked, "cases": [asdict(c) for c in suite], "common": shared_scores(checked, suite)}
 
 
@@ -106,7 +117,7 @@ def create_app(directory, *, operator=None, private=False):
 
     @app.get("/ui/{name}")
     def asset(name: str):
-        if name not in {"studio.js", "studio.css", "arena.js", "workspace.js"}:
+        if name not in {"studio.js", "studio.css", "arena.js", "workspace.js", "skills.js"}:
             raise HTTPException(404)
         return FileResponse(ASSETS / name)
 
@@ -169,6 +180,7 @@ def create_app(directory, *, operator=None, private=False):
                         rotation=task.rotation,
                         fixed_seat=int(model[-1]),
                         progress=progress,
+                        conflict=task.conflict,
                     )
                 else:
                     args = argparse.Namespace(model=model, siliconflow=True, local_port=None)
@@ -181,6 +193,7 @@ def create_app(directory, *, operator=None, private=False):
                             "siliconflow",
                             rotation=task.rotation,
                             progress=progress,
+                            conflict=task.conflict,
                         )
                 records.append(record)
             now = datetime.now().astimezone()

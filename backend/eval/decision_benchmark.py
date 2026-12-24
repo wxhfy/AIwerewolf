@@ -95,7 +95,36 @@ def _identity_pair(rng, pair):
     raise RuntimeError("Could not build identity pair")
 
 
-def build_suite(seed, pairs, *, rotation=0):
+def _conflict_pair(rng, pair):
+    # The speakers' identities are not extra clues. Only their statements are constrained.
+    for _ in range(500):
+        a, b, c, d, check = rng.sample(range(1, 8), 5)
+        target = rng.choice([a, b, c, d])
+        truths, count = rng.choice([1, 2]), rng.choice([1, 2])
+        worlds = [
+            w
+            for w in combinations(range(1, 8), 3)
+            if ((a in w) != (b in w)) + ((b in w) == (c in w)) + (sum(x in w for x in (c, d, check)) == count) == truths
+        ]
+        cases = []
+        for wolf in rng.sample([False, True], 2):
+            possible = [w for w in worlds if (check in w) == wolf]
+            if not possible:
+                break
+            probability = sum(target in w for w in possible) / len(possible)
+            prompt = (
+                f"1至7号恰有三狼。三条证词恰有{truths}条为真，发言者身份不提供线索。"
+                f"甲称{a}和{b}阵营不同；乙称{b}和{c}同阵营；丙称{c}、{d}、{check}恰有{count}狼。"
+                f"另已核实{check}号是{'狼人' if wolf else '好人'}。符合条件的身份组合等可能。"
+                f"{target}号为狼概率是多少？只输出0到1之间一个数字，至少保留三位小数或给出精确值。"
+            )
+            cases.append(Case("belief", pair, prompt, probability))
+        if len(cases) == 2 and abs(cases[0].answer - cases[1].answer) >= 0.25:
+            return cases
+    raise RuntimeError("Unable to construct conflicting testimony")
+
+
+def build_suite(seed, pairs, *, rotation=0, conflict=False):
     if type(seed) is not int or type(rotation) is not int or rotation not in range(3):
         raise ValueError("Expected integer seed and rotation 0, 1 or 2")
     if not 2 <= pairs <= 50 or pairs % 2:
@@ -104,7 +133,7 @@ def build_suite(seed, pairs, *, rotation=0):
     cases = []
     used = set()
     for pair in range(pairs):
-        for builder in (partial(_vote_pair, rotation=rotation), _identity_pair):
+        for builder in (partial(_vote_pair, rotation=rotation), _conflict_pair if conflict else _identity_pair):
             for _ in range(100):
                 group = builder(rng, pair)
                 if all(c.prompt not in used for c in group):

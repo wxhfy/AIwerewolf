@@ -140,4 +140,10 @@ def test_stop_does_not_launch_second_game(studio, monkeypatch):
             break
         time.sleep(0.01)
     assert len(calls) == 1 and calls[0]["remaining"] == 1000
-    assert not state["history"] and "1024" in state["error"]
+    assert state["history"][0]["status"] == "blocked" and "1024" in state["error"]
+    key = r.json()["id"]
+    assert api.post(f"/arena/{key}/resume").status_code == 409
+    assert api.get(f"/arena/{key}").json()["tokens"] == 1024
+    series = api.get("/series").json()
+    assert len(series) == 1 and not series[0]["evidence"]["ranked"]
+    assert series[0]["seeds"] == task["scenario"]["seeds"]

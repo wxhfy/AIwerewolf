@@ -78,13 +78,18 @@ def rotation_check(records):
     seed = ref["conditions"]["seed"]
     pairs = ref["conditions"]["pairs"]
     for r in records:
-        if any(r[field] != ref[field] for field in ("model", "provider", "simulated")) or (
-            r["conditions"]["seed"],
-            r["conditions"]["pairs"],
-        ) != (seed, pairs):
+        if (
+            r["conditions"]["version"] != ref["conditions"]["version"]
+            or any(r[field] != ref[field] for field in ("model", "provider", "simulated"))
+            or (
+                r["conditions"]["seed"],
+                r["conditions"]["pairs"],
+            )
+            != (seed, pairs)
+        ):
             raise ValueError("Mismatched runs")
     complete = consistent = all_correct = 0
-    for i, c in enumerate(build_suite(seed, pairs)):
+    for i, c in enumerate(build_suite(seed, pairs, conflict=ref["conditions"]["version"] == 2)):
         if c.kind != "vote":
             continue
         values = [by_rotation[k]["rows"][i]["value"] for k in range(3)]

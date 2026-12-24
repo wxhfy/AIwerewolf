@@ -1,4 +1,5 @@
 import { workspaceFetch, switchWorkspace } from "./workspace.js";
+import { showSkills, participantName as label } from "./skills.js";
 const $ = (id) => document.getElementById(id);
 const make = (tag, text, cls = "") => {
   const el = document.createElement(tag);
@@ -6,27 +7,22 @@ const make = (tag, text, cls = "") => {
   el.className = cls;
   return el;
 };
-const names = ["推理", "欺骗", "协作", "博弈"];
-const label = (n) =>
-  ["v6", "v7"].includes(n) ? "策略 " + n : n.replace(/^agent:/, "");
 const team = { wolf: "狼人", village: "好人" };
 let status,
   selected,
   current,
   timer,
   requestId = 0;
-async function api(path, data, method) {
+async function api(path, data, method, headers = {}) {
   const res = await workspaceFetch(path, {
     method: method || (data ? "POST" : "GET"),
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(data),
   });
   const value = await res.json();
   if (!res.ok)
     throw Error(
-      typeof value.detail === "string"
-        ? value.detail
-        : "请检查种子、名称和评分权重。",
+      typeof value.detail === "string" ? value.detail : "请检查种子和名称。",
     );
   return value;
 }
@@ -178,6 +174,49 @@ function replay() {
       "狼人　" + label(g.teams.wolf) + "　　 好人　" + label(g.teams.village),
     ),
   );
+  const reason = {
+    all_wolves_dead: "狼人全部出局",
+    wolves_reached_parity: "存活狼人数达到或超过好人数",
+    all_gods_dead: "神职全部出局",
+    all_villagers_dead: "平民全部出局",
+    max_days_reached: "达到天数上限，未分胜负",
+  }[g.end_reason];
+  const size = current.task.names.length * (current.task.names.length - 1);
+  const start = Math.floor(Number($("game").value) / size) * size;
+  const counted = current.deal_starts?.includes(start);
+  box.append(
+    make(
+      "p",
+      (reason ? reason + " · " : "") +
+        (counted ? label(g.teams[g.winner]) + " +1 分" : "本组尚未计分"),
+    ),
+  );
+  if (g.speeches?.length) {
+    const transcript = make("details", "", "guide");
+    transcript.append(
+      make("summary", "公开发言 · " + g.speeches.length + " 条"),
+    );
+    for (const item of g.speeches)
+      transcript.append(
+        make(
+          "p",
+          "第 " + item.day + " 天 · " + item.seat + " 号　" + item.text,
+        ),
+      );
+    box.append(transcript);
+  }
+  for (const [name, count] of Object.entries(g.decisions || {}))
+    box.append(
+      make(
+        "small",
+        label(name) +
+          " · " +
+          count +
+          " 次决策，" +
+          g.actions[name] +
+          " 个引擎动作",
+      ),
+    );
   for (const [name, log] of Object.entries(g.receipts || {}))
     if (log)
       box.append(
@@ -276,27 +315,177 @@ function replay() {
               " 天",
           ),
         );
-      d.append(
-        make(
-          "small",
-          "原票与改票均由 " +
-            g.policy +
-            " 本地策略续演，不能当作原模型的真实回答。",
-        ),
-      );
+      d.append(make("small", "原票与改票均由本地玩家续演，仅供复盘。"));
       row.append(d);
     } else row.append(make("small", "本轮没有生成可比较的改票分支。"));
     box.append(row);
   }
 }
 $("game").onchange = replay;
+function scoreboard(d) {
+  const box = $("verdict"),
+    deals = $("deals");
+  box.replaceChildren();
+  deals.replaceChildren();
+  const info = d.evidence;
+  if (!info?.seeds) {
+    box.append(
+      make("h2", info ? "还没有完整的换边结果" : "历史记录 · 缺少有效战绩"),
+    );
+    if (info)
+      box.append(
+        make(
+          "p",
+          d.games.length < d.total
+            ? "同一副牌要交换阵营打完两局，才能比较。"
+            : "对局没有通过完整性检查，请查看下方复盘。",
+        ),
+      );
+    return;
+  }
+  const rows = d.rows;
+  if (rows.length === 2) {
+    const [a, b] = rows,
+      [pair] = info.pairs;
+    const left = a.wins,
+      right = b.wins;
+    const duel = make("div", "", "duel");
+    duel.append(
+      make("span", label(a.name)),
+      make("strong", left + " : " + right),
+      make("span", label(b.name)),
+    );
+    const ratio = make("div", "", "splitBar");
+    const fill = make("i", "");
+    fill.style.width = (100 * left) / (left + right) + "%";
+    ratio.append(fill);
+    box.append(duel, ratio);
+    const title =
+      left === right
+        ? "双方胜场相同"
+        : label(left > right ? a.name : b.name) +
+          " 多赢 " +
+          Math.abs(left - right) +
+          " 局";
+    box.append(
+      make("h2", title + (info.ranked ? "，本组优势明确" : "，暂不排名")),
+    );
+    box.append(
+      make(
+        "p",
+        "共 " +
+          info.seeds +
+          " 副有效牌，" +
+          pair.ties +
+          " 副各赢一局，" +
+          (pair.wins + pair.losses) +
+          " 副由同一方连赢两局。",
+      ),
+    );
+  } else {
+    box.append(
+      make(
+        "h2",
+        info.ranked ? label(rows[0].name) + " 积分第一" : "多人对战，暂不排名",
+      ),
+    );
+    for (const r of rows)
+      box.append(
+        make(
+          "p",
+          label(r.name) +
+            " · " +
+            r.score +
+            " 分　" +
+            r.wins +
+            " 胜 " +
+            r.losses +
+            " 负",
+        ),
+      );
+  }
+  if (!d.deal_starts?.length) return;
+  deals.append(make("small", "同牌交手 · 选择比分查看这两局"));
+  const strip = make("div", "", "dealList");
+  const size = rows.length * (rows.length - 1);
+  for (const start of d.deal_starts) {
+    for (let i = start; i < start + size; i += 2) {
+      const game = d.games[i],
+        next = d.games[i + 1];
+      const left = game.teams.wolf,
+        right = game.teams.village;
+      const points =
+        Number(game.winner === "wolf") + Number(next.winner === "village");
+      const button = make(
+        "button",
+        game.seed +
+          " · " +
+          label(left) +
+          " " +
+          points +
+          " : " +
+          (2 - points) +
+          " " +
+          label(right),
+        "outline",
+      );
+      button.append(
+        make(
+          "small",
+          points === 1
+            ? team[game.winner] + "连胜 · 各得 1 分"
+            : label(points === 2 ? left : right) + " 双胜",
+        ),
+      );
+      if (points !== 1) button.classList.add("sweep");
+      button.onclick = () => {
+        $("game").value = i;
+        replay();
+        $("game").focus({ preventScroll: true });
+        $("game").scrollIntoView({ block: "center" });
+      };
+      strip.append(button);
+    }
+  }
+  deals.append(strip);
+}
+const stages = {
+  running: "测评中",
+  paused: "已暂停",
+  interrupted: "已中断",
+  blocked: "已停止",
+  completed: "已出分",
+  partial: "部分对局未通过",
+  archived: "历史记录",
+};
+$("resumeMatch").onclick = async () => {
+  if (!current?.resumable) return;
+  if (
+    current.task.cloud &&
+    !confirm("继续未完成赛程？将沿用剩余用量阈值，按实际调用计费。")
+  )
+    return;
+  $("resumeMatch").disabled = true;
+  try {
+    await api("/arena/" + current.id + "/resume", {});
+    await refresh();
+  } catch (e) {
+    $("jobStatus").textContent = e.message;
+  } finally {
+    $("resumeMatch").disabled = false;
+  }
+};
 function render(d) {
   const index = current && current.id === d.id ? $("game").value : "0";
   current = d;
   const s = d.task.scenario;
   $("title").textContent = s.name;
   $("caption").textContent =
-    (d.task.cloud ? "硅基流动" : "本机策略") +
+    (d.task.cloud
+      ? d.task.names[0].startsWith("responses:")
+        ? "跨厂商模型"
+        : "硅基流动"
+      : "本机对战 · 不进入模型榜") +
     "　/　" +
     s.players +
     " 人局　/　" +
@@ -305,6 +494,20 @@ function render(d) {
     d.time;
   $("welcome").hidden = true;
   $("results").hidden = $("exportGame").hidden = false;
+  $("jobStatus").textContent = [
+    stages[d.status],
+    d.games.length + " / " + d.total + " 局",
+    d.eligible + " 局计分",
+    d.task.cloud ? d.tokens + " token" : "",
+    d.error ||
+      (d.inflight && d.status === "interrupted"
+        ? "上次云端请求用量未知，已禁止续跑。"
+        : ""),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  $("resumeMatch").hidden = !d.resumable;
+  scoreboard(d);
   $("basis").textContent =
     "已完成 " +
     d.games.length +
@@ -313,27 +516,56 @@ function render(d) {
     " 局，纳入 " +
     d.eligible +
     " 局。" +
-    (d.eligible < 20 ? "样本较少，仅供本次对比。" : "");
+    (d.evidence
+      ? "有效种子 " + d.evidence.seeds + " 个。"
+      : "旧记录缺少配对统计。") +
+    (d.evidence?.ranked
+      ? "本批次支持排序。"
+      : "证据不足，仅展示观测值，不排位。");
+  for (const pair of d.evidence?.pairs || []) {
+    $("basis").append(
+      make(
+        "div",
+        label(pair.left) +
+          " 对 " +
+          label(pair.right) +
+          "　双胜 " +
+          pair.wins +
+          " · 各胜一局 " +
+          pair.ties +
+          " · 双负 " +
+          pair.losses +
+          "（狼队连胜 " +
+          pair.wolf_sweeps +
+          "，好人连胜 " +
+          pair.village_sweeps +
+          "）　校正 p = " +
+          pair.adjusted_p.toFixed(4),
+      ),
+    );
+  }
+  $("skills").replaceChildren();
+  showSkills($("skills"), d.skills);
+  if (d.diagnostic_error)
+    $("skills").textContent = "专项复盘数据异常，胜负积分已独立结算。";
   $("rules").textContent =
-    (d.version === 2 ? "权重　" : "旧版包含无狼可投轮次。权重　") +
-    names.map((n, i) => n + " " + s.weights[i] + "%").join("　");
+    "每胜一局得 1 分，负局 0 分。同牌换边各胜一局，各得 1 分。";
   $("ranking").replaceChildren(
     ...d.rows.map((r, i) => {
       const tr = make("tr", "");
       const rank =
-        r.score === null
+        !d.evidence?.ranked || r.score === null
           ? "—"
           : d.rows.findIndex((x) => x.score === r.score) + 1;
       tr.append(make("th", rank + "　" + label(r.name)));
-      r.totals.forEach(([x, n]) => {
-        const cell = make(
-          "td",
-          n ? Math.round((x * 1000) / n) / 10 + "%" : "—",
-        );
-        cell.append(make("small", x + " / " + n));
-        tr.append(cell);
-      });
-      tr.append(make("td", r.score ?? "—"));
+      for (const value of [
+        r.wolf_wins,
+        r.village_wins,
+        r.wins + " 胜 " + r.losses + " 负",
+        r.games ? ((100 * r.wins) / r.games).toFixed(1) + "%" : "—",
+      ])
+        tr.append(make("td", value));
+      tr.append(make("td", r.elo ?? "—"), make("td", r.score ?? "—"));
       return tr;
     }),
   );
@@ -343,7 +575,11 @@ function render(d) {
         new Option(
           "第 " +
             (i + 1) +
-            " 局 · 种子 " +
+            " 局 · " +
+            label(g.teams.wolf) +
+            "（狼）对 " +
+            label(g.teams.village) +
+            " · 种子 " +
             g.seed +
             " · " +
             (g.winner ? team[g.winner] + "胜" : "未完成"),
@@ -397,7 +633,12 @@ function render(d) {
       $("turns").append(button);
     }
   }
-  $("game").value = index;
+  $("game").disabled = !d.games.length;
+  if (!d.games.length) {
+    $("replay").replaceChildren();
+    return;
+  }
+  $("game").value = index || "0";
   replay();
 }
 async function show(id) {
@@ -416,13 +657,19 @@ async function show(id) {
 function history() {
   $("past").replaceChildren(
     ...status.history.map((r) => {
-      const btn = make(
-        "button",
-        r.name + (r.version === 1 ? " · 旧版" : ""),
-        r.id === selected ? "selected" : "",
-      );
+      const btn = make("button", r.name, r.id === selected ? "selected" : "");
       btn.append(
-        make("small", r.time + "　" + r.count + " / " + r.total + " 局"),
+        make(
+          "small",
+          (stages[r.status] || "") +
+            " · " +
+            r.time +
+            "　" +
+            r.count +
+            " / " +
+            r.total +
+            " 局",
+        ),
       );
       btn.onclick = () => show(r.id);
       return btn;
@@ -470,7 +717,9 @@ async function refresh() {
     else if (
       selected &&
       status.history.some(
-        (r) => r.id === selected && r.count !== current?.games.length,
+        (r) =>
+          r.id === selected &&
+          (r.count !== current?.games.length || r.status !== current?.status),
       )
     )
       await show(selected);
@@ -492,9 +741,8 @@ const scenario = () => ({
   seeds: $("seeds")
     .value.split(/[,，]/)
     .map((x) => (/^\d+$/.test(x.trim()) ? Number(x) : null)),
-  weights: names.map((_, i) => $("w" + i).valueAsNumber),
 });
-const cloud = () => $("route").value === "cloud";
+const cloud = () => $("route").value !== "local";
 function estimate() {
   const n = entrants().length;
   const count = n * (n - 1) * scenario().seeds.length;
@@ -506,8 +754,15 @@ function estimate() {
     (cloud()
       ? "达到阈值后停止新请求，末次响应可能超出，按实际用量计费。"
       : "内置策略不调用模型。");
+  $("autoSeeds").disabled = n < 2 || n > 4 || (cloud() && n > 3);
+  if (cloud() && count > 6)
+    $("budget").textContent += " 云端每批最多 6 局，请减少参赛方或牌组。";
   $("launch").disabled =
-    !!status?.busy || (cloud() && !owner) || n < 2 || n > 4;
+    (cloud() && count > 6) ||
+    !!status?.busy ||
+    (cloud() && !owner) ||
+    n < 2 ||
+    n > 4;
   return count;
 }
 function options() {
@@ -577,7 +832,10 @@ function options() {
     }),
   );
   if (!status[$("route").value].length)
-    $("entrants").textContent = "请在服务端配置 SILICONFLOW_API_KEY 并重启。";
+    $("entrants").textContent =
+      $("route").value === "responses"
+        ? "请在本机授权后进入旧工作区，并在服务端配置 Responses 接口、凭据和模型名单。"
+        : "请在服务端配置 SILICONFLOW_API_KEY 并重启。";
   estimate();
 }
 function sets(id = "") {
@@ -595,21 +853,8 @@ $("sets").onchange = () => {
   $("setname").value = s.name;
   $("players").value = s.players;
   $("seeds").value = s.seeds.join(",");
-  s.weights.forEach((v, i) => ($("w" + i).value = v));
   estimate();
 };
-names.forEach((n, i) => {
-  const item = make("label", n),
-    input = document.createElement("input");
-  input.type = "number";
-  input.min = 0;
-  input.max = 100;
-  input.value = [25, 20, 20, 35][i];
-  input.required = true;
-  input.id = "w" + i;
-  item.append(input);
-  document.querySelector(".weights").append(item);
-});
 $("route").onchange = options;
 $("tournament").oninput = estimate;
 $("new").onclick =
@@ -621,7 +866,12 @@ $("new").onclick =
       await access();
       $("checkStatus").textContent = "";
       $("warning").textContent = "";
-      $("route").value = "local";
+      $("route").value =
+        e.target === $("begin")
+          ? status.responses?.length
+            ? "responses"
+            : "cloud"
+          : "local";
       sets();
       options();
       $("editor").showModal();
@@ -660,27 +910,68 @@ $("tournament").onsubmit = async (e) => {
     )
   )
     return;
-  $("launch").disabled = true;
+  await launchMatch({
+    names: entrants(),
+    scenario: scenario(),
+    cloud: cloud(),
+    token_limit: cloud() ? Number($("limit").value) : 200000,
+  });
+};
+function drawSeeds(n) {
+  const seeds = new Set();
+  while (seeds.size < n)
+    seeds.add(crypto.getRandomValues(new Uint32Array(1))[0] >>> 3);
+  return [...seeds];
+}
+$("autoSeeds").onclick = () => {
+  const n = entrants().length;
+  if (n < 2 || n > 4) return;
+  $("seeds").value = drawSeeds(
+    cloud() ? Math.floor(6 / (n * (n - 1))) : 10,
+  ).join(",");
+  estimate();
+};
+$("autoDemo").onclick = () =>
+  launchMatch({
+    names: ["v6", "v7"],
+    cloud: false,
+    scenario: { players: 9, name: "九人局 · 自动测评", seeds: drawSeeds(10) },
+  });
+$("demoMatch").onclick = () =>
+  launchMatch({
+    names: ["v6", "v7"],
+    cloud: false,
+    scenario: { players: 7, name: "七人局 · 换边体验", seeds: [441] },
+  });
+async function launchMatch(task) {
+  $("launch").disabled =
+    $("autoDemo").disabled =
+    $("demoMatch").disabled =
+      true;
   try {
-    const data = await api("/arena", {
-      names: entrants(),
-      scenario: scenario(),
-      cloud: cloud(),
-      token_limit: cloud() ? Number($("limit").value) : 200000,
+    const token = crypto.randomUUID().replaceAll("-", "");
+    const submit = () =>
+      api("/arena", task, "POST", { "Idempotency-Key": token });
+    const data = await submit().catch((e) => {
+      if (!(e instanceof TypeError)) throw e;
+      return submit();
     });
     selected = data.id;
     current = null;
     requestId++;
     $("editor").close();
     $("results").hidden = $("exportGame").hidden = $("welcome").hidden = true;
-    $("title").textContent = scenario().name;
+    $("title").textContent = task.scenario.name;
     $("caption").textContent = "整局测评";
     await refresh();
   } catch (e) {
-    warn(e);
+    if ($("editor").open) warn(e);
+    else $("running").textContent = e.message;
     estimate();
+  } finally {
+    $("autoDemo").disabled = $("demoMatch").disabled = false;
   }
-};
+}
 $("exportGame").onclick = () => {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(

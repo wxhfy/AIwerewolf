@@ -8,11 +8,11 @@
     <div class="wrap">
       <b>月隐村</b>
       <div class="segment">
-        <button id="full" aria-pressed="true">整局测评</button
-        ><button id="single" aria-pressed="false">单步决策</button>
+        <button id="full" aria-pressed="true">对战</button
+        ><button id="single" aria-pressed="false">辅助诊断</button>
       </div>
       <div class="userbar">
-        <a href="/ranking/">模型排行</a><small id="who"></small
+        <a href="/ranking/">模型实战榜</a><small id="who"></small
         ><button id="access" class="outline">本机授权</button
         ><button id="logout" class="outline">退出</button>
       </div>
@@ -71,38 +71,56 @@
       <button id="stop" hidden class="outline">本局结束后停止</button
       ><progress id="matchProgress" hidden></progress>
       <div id="welcome">
-        <h2>让两套策略拿同一副牌，交换阵营再打一局。</h2>
-        <p>先用内置策略跑两局，查看投票、胜负和改票后的走向。</p>
-        <button id="begin">新建测评</button>
+        <h2>两方各带一队，同一副牌换边再战。</h2>
+        <p>每胜一局得 1 分，负局 0 分。两局都是狼队获胜，双方各得 1 分。</p>
+        <button id="begin">新建模型对战</button>
+        <button id="autoDemo" class="outline">自动测评 · 20 局演示</button>
+        <button id="demoMatch" class="outline">试看七人局</button>
+        <p>试看使用内置玩家，无需密钥，战绩不进入模型榜。</p>
       </div>
       <div id="results" hidden>
-        <h2>排行榜</h2>
-        <p id="basis"></p>
-        <div class="scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>参赛方</th>
-                <th>推理</th>
-                <th>欺骗</th>
-                <th>协作</th>
-                <th>博弈</th>
-                <th>综合分</th>
-              </tr>
-            </thead>
-            <tbody id="ranking"></tbody>
-          </table>
-        </div>
-        <details class="guide">
-          <summary>计分说明与样本范围</summary>
-          <p id="rules"></p>
-          <p>
-            前三项仅统计狼人可被投票的轮次。推理取好人投中狼人的票数占比。欺骗取没有好人投中狼人的轮次占比。协作取好人集中投给同一狼人的最高票数占比，至少两人同投才计入，只有一名好人投票的轮次不计。博弈取换边后的总胜率。
-          </p>
-          <p>
-            这些指标反映对局行为，也受对手和角色影响。每项下方显示实际计数。缺少有权重的指标时不计总分。出现无效动作、降级或未完成对局，同一种子的全部场次不纳入排名。
-          </p>
+        <p id="jobStatus" role="status"></p>
+        <button id="resumeMatch" class="outline" hidden>从下一局继续</button>
+        <div id="verdict" aria-live="polite"></div>
+        <div id="deals"></div>
+        <details id="scoreDetails" class="guide">
+          <summary>分阵营战绩与积分</summary>
+          <div id="basis"></div>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>参赛方</th>
+                  <th>狼人胜场</th>
+                  <th>好人胜场</th>
+                  <th>胜负</th>
+                  <th>胜率</th>
+                  <th>组内 Elo</th>
+                  <th>积分</th>
+                </tr>
+              </thead>
+              <tbody id="ranking"></tbody>
+            </table>
+          </div>
+          <details class="guide">
+            <summary>计分说明与样本范围</summary>
+            <p id="rules"></p>
+            <p>发言、投票和技能仅供复盘，不影响积分。</p>
+            <p>
+              组内 Elo 从 1500
+              起算。同牌换边双胜算赢，各胜一场算平，双负算输。每副牌同时更新，K
+              = 32。仅在本组内参考，不影响胜场积分和名次。
+            </p>
+            <p>
+              完整覆盖至少 10
+              个不同种子，且所有两两换边双胜的优势都通过校正后的双侧符号检验（p
+              &lt;
+              0.05），方向与积分一致，才显示批次名次。各胜一局只记平。不同种子仍需独立抽取。
+              出现无效动作、降级或未完成对局，同一种子的全部场次不纳入排名。
+            </p>
+          </details>
         </details>
+        <section id="skills"></section>
         <div class="heading">
           <h2>对局复盘</h2>
           <select id="game" aria-label="选择对局"></select>
@@ -122,6 +140,7 @@
         >参赛方式<select id="route">
           <option value="local">内置策略与本机 Agent</option>
           <option value="cloud">硅基流动模型</option>
+          <option value="responses">跨厂商模型 · Responses</option>
         </select></label
       >
       <div id="entrants"></div>
@@ -173,15 +192,16 @@
           >种子，以逗号分隔<input required id="seeds" value="441,442"
         /></label>
       </div>
-      <fieldset>
-        <legend>评分权重（合计 100）</legend>
-        <div class="weights"></div>
-      </fieldset>
+      <button type="button" id="autoSeeds" class="outline">自动抽取牌组</button>
+      <p>
+        同牌换边，每胜一局得 1
+        分。服务端自动完成赛程、核验和计分。关闭页面后仍会继续，需保持服务运行。
+      </p>
       <p id="budget"></p>
       <p role="alert" id="warning"></p>
       <div class="actions">
         <button id="save" type="button" class="outline">另存测评集</button
-        ><button id="launch">开始对局</button>
+        ><button id="launch">开始自动测评</button>
       </div>
     </form>
   </dialog>
@@ -200,6 +220,12 @@
           <div id="models"></div>
         </fieldset>
         <div class="two">
+          <label
+            >身份题型<select id="family">
+              <option value="facts">已知事实</option>
+              <option value="conflict">冲突证词</option>
+            </select></label
+          >
           <label
             >题库种子<input
               id="seed"
@@ -268,11 +294,15 @@
         </div>
       </div>
       <div id="panel" hidden>
-        <div id="summary"></div>
-        <h2>共同有效题</h2>
-        <p id="common"></p>
-        <div id="metrics"></div>
-        <p id="reference"></p>
+        <div id="answerMap"></div>
+        <details class="guide" id="unitDetails">
+          <summary>各项得分与固定策略对照</summary>
+          <div id="summary"></div>
+          <h2>共同有效题</h2>
+          <p id="common"></p>
+          <div id="metrics"></div>
+          <div id="reference"></div>
+        </details>
         <h2>逐题复核</h2>
         <nav id="tabs">
           <button data-filter="all">全部</button

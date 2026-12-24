@@ -80,18 +80,36 @@ def alternatives(point, votes):
     }
 
 
-def play(job):
+def decision_counts(records, mapping):
+    """A single harness choice can produce multiple engine actions, e.g. save and poison."""
+    seen = set()
+    decisions, actions = Counter(), Counter()
+    for record in records:
+        name = mapping[record.player_id]
+        actions[name] += 1
+        request = record.metadata.get("harness_request_id")
+        key = (record.player_id, request)
+        if not request or key not in seen:
+            decisions[name] += 1
+            seen.add(key)
+    return decisions, actions
+
+
+def play(job, *, planner_factory=None):
     from backend.agent_memory import ActorMemoryService
     from backend.application.agents.harness_runtime import build_harness_runtime
     from backend.engine.models import EventType
     from backend.engine.rules import build_players
     from backend.engine.rules import get_role_configuration
     from backend.eval.provenance import model_decision
+    from backend.eval.studio_skills import diagnose
     from scripts.experiments.ballot_futures import BallotStudy
     from scripts.experiments.track_c_duel import TablePlanner
 
     seed = job["seed"]
     teams = job["teams"]
+    if planner_factory is not None and any(name in pair.CLOUD_MODELS for name in teams.values()):
+        raise ValueError("External planners cannot supply a provider-verified match")
     players = build_players(get_role_configuration(job["players"]), seed=seed)
     for p in players:
         p.id = str(p.seat)
@@ -107,7 +125,10 @@ def play(job):
     runtime.memory = ActorMemoryService()
     for p in players:
         name = mapping[p.id]
-        if name in ("v6", "v7"):
+        if planner_factory is not None:
+            runtime.harnesses[p.id].planner = planner_factory(name, p.id)
+            p.model_name = name
+        elif name in ("v6", "v7"):
             runtime.harnesses[p.id].planner = TablePlanner(seed * 100 + p.seat, int(name[1]))
             p.model_name = name
         elif name.startswith("wasm:"):
@@ -145,10 +166,9 @@ def play(job):
             if not report or pair.cloud_unverified(report, len(rows)):
                 issues.add("unverified")
             receipts[name] = report
-    actions = Counter()
+    decisions, actions = decision_counts(state.decision_records, mapping)
     for r in state.decision_records:
         name = mapping[r.player_id]
-        actions[name] += 1
         if not r.is_valid or r.fallback_used:
             issues.add("fallback")
         if name in pair.CLOUD_MODELS and (
@@ -174,17 +194,39 @@ def play(job):
                 "focus": max((good.count(w) for w in wolves), default=0),
             }
         )
-    futures = game.futures() if not issues else {"cases": []}
+    speeches = [
+        {"seat": int(e.payload["actor_id"]), "day": e.day, "phase": e.phase.value, "text": e.payload["speech"]}
+        for e in state.events
+        if e.type == EventType.CHAT_MESSAGE
+        and e.visibility == "public"
+        and e.payload.get("actor_id") in mapping
+        and e.payload.get("speech")
+    ]
+    # Settlement and provider verification are complete. Optional replay analysis
+    # must not invalidate a paid match or trigger another model call.
+    try:
+        futures = game.futures() if not issues else {"cases": []}
+        skills = diagnose(game.ballots, wolves, mapping, futures["cases"], seed) if not issues else {}
+        diagnostic_error = False
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError, ArithmeticError, RuntimeError):
+        futures = {"cases": []}
+        skills = None
+        diagnostic_error = True
     return {
         "seed": seed,
         "teams": teams,
         "lineup": lineup,
+        "speeches": speeches,
+        "end_reason": end.payload.get("reason") if end else None,
         "winner": state.winner.value if state.winner else None,
         "issues": sorted(issues),
         "actions": actions,
+        "decisions": decisions,
         "receipts": receipts,
         "rounds": rounds,
         "branches": futures["cases"],
+        "skills": skills,
+        "diagnostic_error": diagnostic_error,
         "policy": futures.get("policy"),
         "days": state.day,
     }
@@ -213,4 +255,10 @@ if __name__ == "__main__":
         raise SystemExit
     job = json.load(sys.stdin)
     with pair.isolated_experiment(argparse.ArgumentParser(), args(job["teams"]["wolf"])):
-        print(json.dumps(play(job), ensure_ascii=False))
+        from scripts.experiments import studio_responses
+
+        if job["teams"]["wolf"].startswith(studio_responses.PREFIX):
+            game = studio_responses.play(job, play)
+        else:
+            game = play(job)
+        print(json.dumps(game, ensure_ascii=False))

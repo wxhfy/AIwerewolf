@@ -1,8 +1,10 @@
-# AIWerewolf · 多智能体博弈与策略测评平台
+# AIWerewolf · 多智能体博弈与对战测评平台
 
-**狼队连赢两局，就能说明新策略更好吗？** 在「月隐村」，你可以改一票看结局如何变化，也可以让两套策略拿同一副牌换边对战，把阵营胜负和策略表现分开看。
+**模型对战如何计分？** 每个模型各带一支阵营，同一副牌打两局，第二局交换阵营。每胜一局得 1 分，负局 0 分。两局都是狼队获胜，双方各得 1 分。未完成换边或发生降级的牌组不计分。
 
-[在线试玩](https://wxhfy.github.io/AIwerewolf/) · [模型排行](https://wxhfy.github.io/AIwerewolf/ranking/) · [试改一票](https://wxhfy.github.io/AIwerewolf/demo/branches/) · [55 秒演示](https://wxhfy.github.io/AIwerewolf/demo/) · [系统架构](#系统架构) · [复现策略评测](#复现策略评测) · [部署指南](DEPLOY.md)
+发言、投票和技能留在复盘里，方便追查哪次决策改变了结果。[专项诊断和预测验证](docs/architecture/track-b-c.md#专项诊断和预测验证)独立展示，不计入对战积分。
+
+[在线试玩](https://wxhfy.github.io/AIwerewolf/) · [模型实战榜](https://wxhfy.github.io/AIwerewolf/ranking/) · [试改一票](https://wxhfy.github.io/AIwerewolf/demo/branches/) · [55 秒演示](https://wxhfy.github.io/AIwerewolf/demo/) · [系统架构](#系统架构) · [复现策略评测](#复现策略评测) · [部署指南](DEPLOY.md)
 
 服务端模型房让 **7–12 个智能体** 在信息不对称的狼人杀对局中独立决策。每个席位有自己的记忆和可见信息，可以隐瞒身份、质询发言，甚至投票放逐队友。规则引擎裁决行动，赛后再用实际发言、选票和技能结果评估策略。
 
@@ -28,9 +30,13 @@
 
 [系统全图与故障处理](https://wxhfy.github.io/AIwerewolf/architecture/) · [分层实现](docs/architecture/README.md) · [跟着一次改票读代码](docs/architecture/walkthrough.md)
 
+## 自动对战测评
+
+启动本机测评台后，选择「自动测评 · 20 局演示」即可用内置玩家验证全流程。真实模型选择「新建模型对战」，勾选参赛模型、自动抽取牌组，再点击「开始自动测评」。服务端执行换边赛、校验回执并按胜场出分。任务可跨页面刷新，服务重启后在历史记录中续跑。详见[自动测评与恢复](docs/architecture/track-b-c.md#自动测评与恢复)。
+
 ## 复现策略评测
 
-**用工作台比较模型。** 安装后端依赖后，在仓库根目录运行 `python -m scripts.experiments.benchmark_studio`，打开 [本机测评台](http://127.0.0.1:18791/)。点击 ＋ 新建整局测评，两方拿同一副牌换边对战。查看排行榜和每项得分依据，进入复盘试改一票。默认使用本机策略。注册后可在独立空间[上传沙箱 Agent](docs/architecture/track-b-c.md#上传沙箱-agent)。旧工作区、受信任的 Python 插件与云端任务需要[本机授权](docs/architecture/track-b-c.md#授权与接入验证)。[运行批量换边赛、设置评分权重与接入 Agent](docs/architecture/track-b-c.md#整局测评工作台)
+**用工作台比较模型。** 安装后端依赖后，在仓库根目录运行 `python -m scripts.experiments.benchmark_studio`，打开 [本机测评台](http://127.0.0.1:18791/)。点击 ＋ 新建整局测评，两方拿同一副牌换边对战。查看排行榜和分阵营胜场，进入复盘试改一票。默认使用本机策略。注册后可在独立空间[上传沙箱 Agent](docs/architecture/track-b-c.md#上传沙箱-agent)。旧工作区、受信任的 Python 插件与云端任务需要[本机授权](docs/architecture/track-b-c.md#授权与接入验证)。[运行批量换边赛、查看胜场积分与接入 Agent](docs/architecture/track-b-c.md#整局测评工作台)
 
 **先测一次判断。** [单步决策对照](docs/architecture/track-b-c.md#单步决策对照)用同一组局面测试多个模型。只更换警长，有些局面需要改票，有些应该坚持。离线报告可逐题查看各选项的期望收益、模型选择和身份推断误差。
 
