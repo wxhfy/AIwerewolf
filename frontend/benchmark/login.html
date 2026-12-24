@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>月隐村 · 登录测评台</title>
+  <link rel="stylesheet" href="/style.css" />
+  <main class="signin">
+    <small>月隐村　/　模型测评台</small>
+    <h1 id="loginTitle">登录工作区</h1>
+    <p>每个账号都有独立的对局记录、测评集和 Agent。</p>
+    <form id="loginForm">
+      <label
+        >账号<input
+          required
+          autocomplete="username"
+          id="username"
+          minlength="3"
+          maxlength="32"
+          pattern="[a-zA-Z0-9_\-]{3,32}"
+          placeholder="3–32 位字母、数字、下划线或短横线"
+      /></label>
+      <label
+        >密码<input
+          required
+          type="password"
+          id="password"
+          autocomplete="current-password"
+          minlength="12"
+          maxlength="128"
+          placeholder="至少 12 位"
+      /></label>
+      <p id="problem" role="alert"></p>
+      <div class="actions">
+        <button type="button" id="toggle" class="outline">创建账号</button
+        ><button id="submit">登录</button>
+      </div>
+    </form>
+    <a href="https://wxhfy.github.io/AIwerewolf/ranking/" rel="noreferrer"
+      >查看公开模型排行 ↗</a
+    >
+  </main>
+  <script type="module" src="/login.js"></script>
+</html>

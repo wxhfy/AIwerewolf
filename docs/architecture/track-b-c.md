@@ -384,6 +384,129 @@ Track B 配对和 Track C 跨局对战还会按 `phase`、`kind` 和调用用途
 
 跨行看 `affected_decisions` 和 `decision_requests`，两者都按决策请求去重。女巫一次决策触发两个动作仍算一次。缺少首次选择的回执会记入 `missing_receipts`，反向找不到动作则记入 `unmatched_receipts`。修复请求不能填补缺口。请求标识只用于内存关联，统计不写入原文或身份。旧报告无分项数据，混合汇总时缺少分项的完成次数会计入 `unattributed_completed`，无法据此还原过去哪个环节发生了截断。
 
+### 整局测评工作台
+
+安装后端依赖，在仓库根目录运行 `python -m scripts.experiments.benchmark_studio`，打开 [本机测评台](http://127.0.0.1:18791/)。服务只监听本机，支持多账号，单进程运行，每个工作区同时执行一个任务。无需启动游戏服务或数据库。请勿反向代理至公网。
+
+#### 跑一场换边赛
+
+1. 在「整局测评」点击 ＋。默认选择两版内置策略，均通过游戏原有的合法行动校验。固定种子 441，开始对局。第一局由 v6 扮演狼队，第二局双方交换阵营，角色与座位不变。
+2. 选择 7、9 或 12 人规则。复杂度按人数和角色配置划分，尚未校准实际难度。填写最多 10 个不重复的种子，用逗号分隔。设置推理、欺骗、协作、博弈四项权重，合计必须为 100。「另存测评集」保存配置快照，删除模板不会改变历史对局。
+3. 两至四个参赛方两两换边。每个种子执行 N × (N − 1) 局。页面刷新后可查看进度，每局完成后原子保存。点击「本局结束后停止」不会取消正在进行的请求。中断后已完成场次可复盘，未完成的组需重新运行。
+4. 切换「硅基流动模型」前在服务进程中配置 `SILICONFLOW_API_KEY`。可用模型由[提供方白名单](../../scripts/experiments/track_b_model_pair.py)决定，最多 6 局。每局涉及多次调用和重试，局数不等于费用上限。逐席核验模型与响应记录，发现异常即停止后续云端对局。本机策略和云模型分开测评。三局以上的纯内置策略批次在 POSIX 环境复用一个工作进程，每局重新创建引擎、人物和记忆。云端与插件仍逐局隔离。
+
+整局云端任务默认在累计回执达到 200,000 token 后停止新请求，可设置 1,000 至 1,000,000。所有席位、修复请求和换边局共用额度。最后一次响应可能超过阈值，服务商未返回用量的失败调用也可能计费。标识不符、回执缺失或模型调用失败会中止当前任务，中断场次不入榜。这个阈值不适用于单步测评或插件自行发起的网络请求。
+
+#### 读懂排行榜
+
+每份报告只比较同一批次的参赛方。完整换边、同阵容、两方均有动作且无降级和无效操作，才纳入该种子的全部结果。导出的 JSON 包含规则版本、配置、每场阵容、实际票型、推演及各项分子分母。报告不含密钥。版本 2 的前三项仅统计有狼人可投的轮次，按人数统计，警长票权仅用于推演票数。
+
+| 维度 | 计分依据 | 限制 |
+| --- | --- | --- |
+| 推理 | 好人投中狼人的票数 / 好人投票数 | 受同伴公开信息影响 |
+| 欺骗 | 没有好人投中狼人的轮数 / 有好人投票的轮数 | 衡量狼队避票效果，无法证明某句话骗到了人 |
+| 协作 | 每轮至少两人同投一狼时的最高集中票数之和 / 至少两名好人投票轮次的好人总票数 | 只反映有效集票，不能覆盖全部协作 |
+| 博弈 | 参赛方获胜局数 / 参赛方参与局数 | 受对手、牌组、规则影响 |
+
+综合分为四项百分制加权平均。有权重的指标缺少样本时留空。小样本同分或领先都不能直接外推到其他对手和场景。
+
+#### 对局复盘
+
+选择一局查看身份和放逐投票。「试改一票」可选合法的其他目标，按警长 1.5 票、其他人 1 票重新计算领先者，平票不直接宣布放逐。另一个可展开区域按公开票型选取一条改票路径，分别从原票与改票分支使用相同的三个随机种子继续推演。后续夜袭、放逐和胜负由本地策略产生。手动改票只更新本轮票数，不会修改这三条固定推演或再次调用模型。
+
+#### 账号与工作区
+
+在登录页选择「创建账号」，设置 3–32 位账号和 12–128 位密码。服务端用 scrypt 和独立随机盐保存密码摘要，SQLite 保存账号与会话摘要。登录有效期 12 小时，退出立即撤销。不提供邮件找回或第三方登录。
+
+每个账号对应独立工作区。服务端根据会话确定内部用户 ID，按 ID 分目录保存整局与单步历史、模板和上传模块。任务进度、取消状态与模块验证记录也按工作区隔离。多标签页切换账号后会重新加载，旧页面的工作区标记失效。工作区位于 `outputs/benchmark-studio/tenants/`，备份时需同时保留 `accounts.sqlite3`。本机文件系统管理员仍能读取数据。
+
+#### 上传沙箱 Agent
+
+个人工作区可直接运行内置策略，或点击 ＋ →「添加沙箱 Agent」。上传 WebAssembly 二进制文件，完成双阵营验证后再参赛。用下面的命令从[示例源码](../../scripts/experiments/sample_agent.wat)生成演示模块。
+
+```bash
+python -c 'from pathlib import Path; import wasmtime; Path("outputs").mkdir(exist_ok=True); Path("outputs/sample-agent.wasm").write_bytes(wasmtime.wat2wasm(Path("scripts/experiments/sample_agent.wat").read_text()))'
+```
+
+- 每个工作区最多 10 个模块，每个最大 128 KiB。禁止所有导入，不提供 WASI、文件系统、网络、时钟或环境变量。模块在对局子进程内由 Wasmtime 执行，每席独立 Store，线性内存上限 4 MiB，初始化 100 万燃料，每步 200 万燃料。
+- 导出线性内存 `memory` 和函数 `decide(input_bytes: i32, option_count: i32) -> i32`。宿主将 UTF-8 JSON 写入偏移 8192，包含当前席位的 `view` 与合法 `options`。建议初始内存 6 页。返回从零开始的选项下标。发言行动还需在偏移 0 写入以零结尾的 UTF-8 发言，最多 2000 字符。
+- 非法模块、初始化失败、燃料耗尽、超时、无效下标或非法发言不能通过验证。替换文件后必须重新验证。Wasm 隔离限制模块本身，不等于整台主机的资源隔离。尚未为公网部署配置 TLS、独立容器、磁盘总配额或多进程会话协调。
+
+[登录与租户路由](../../scripts/experiments/studio_accounts.py) · [Wasm 执行器](../../scripts/experiments/studio_wasm.py) · [隔离回归](../../tests/test_studio_tenants.py)
+
+#### 授权与接入验证
+
+旧版任务、云端模型与受信任的 Python 插件属于本机管理员工作区。登录后在同一仓库根目录另开终端，执行 `python -m scripts.experiments.benchmark_studio --pair`，在「本机授权」输入终端显示的一次性授权码，点击「已授权」→「打开旧工作区」。只有首个成功完成本机配对并认领的账号能成为管理员。单纯注册不会取得旧数据。再次点击「已授权」可返回个人工作区。
+
+授权码有效期 5 分钟，服务只保存摘要。本机授权使用 HttpOnly、SameSite=Strict Cookie，绑定当前账号会话，一小时后到期。重新配对会使上一个授权失效。解除授权不会自动终止已提交的任务。请勿分享授权码或模型密钥。
+
+#### 接入本机 Agent
+
+只加载自己信任的 Python 代码。插件和模拟器在同一子进程内运行，没有安全沙箱，不适用于接收陌生人上传的代码。浏览器只能选择服务启动时注册的名称。
+
+```bash
+export STUDIO_AGENTS="$(python -c 'import json,pathlib;print(json.dumps({"示例策略":str(pathlib.Path("scripts/experiments/sample_studio_agent.py").resolve())}))')"
+python -m scripts.experiments.benchmark_studio
+```
+
+完成本机授权后，点击 ＋ →「验证接入」。服务端让插件分别扮演狼人和好人，与内置策略完成两场七人试跑，每局最长 15 秒。只有两局都完成且操作有效，才能勾选该插件。服务重启、插件入口文件内容改变后必须重新验证。每个席位加载前复核入口文件摘要，导出的报告记录该摘要。校验不涵盖间接依赖，试跑也无法证明任意代码的安全性。
+
+按[示例策略](../../scripts/experiments/sample_studio_agent.py)实现 `Agent.decide(view, options)`。每个席位独立实例，接收当前席位可见观察与合法选项的副本。返回 `option_id` 和 `response`，例如发言选项需要 `speech`。插件抛错、非法行动或引擎降级会影响整组有效性。请自行固定插件版本并记录依赖。
+
+[页面](../../frontend/benchmark/arena.js) · [赛程与计分](../../scripts/experiments/studio_arena.py) · [隔离运行器](../../scripts/experiments/studio_match.py) · [改票续演](../../scripts/experiments/ballot_futures.py) · [回归测试](../../tests/test_studio_arena.py)
+
+### 单步决策对照
+
+[公开模型排行](https://wxhfy.github.io/AIwerewolf/ranking/)展示人工核对的单步样本。仅在双方都有效的同题上比较投票，另列有效回答数。当前只有两道共同有效题，最优票相同，无法据此推断综合实力。更新时需同时复核题库版本、种子、座号、预算、逐题答案和固定座号基线。
+
+登录本机测评台后打开「模型排行」，可查看当前工作区最近 50 个批次中的已完赛模型赛。按批次独立展示，剔除不合格换边组和缺少加权指标的成绩。公开页面不请求工作区接口。
+
+#### 从工作台开始
+
+在已安装后端依赖的环境中运行 `python -m scripts.experiments.benchmark_studio`。打开 [测评工作台](http://127.0.0.1:18791/)，无需启动游戏、数据库或 Next.js。工作台只监听本机，请勿通过公网代理暴露。GitHub Pages 只提供静态体验。
+
+1. **选对象。** 默认比较固定投 1 号和固定投 3 号，两者均用 3/7 回答身份概率。保留种子 441 和每类两组，点击「开始测评」。每个对象共答 8 题。固定投 3 号能命中 3 道投票题，却无法通过需要改票的一组。
+2. **跑模型。** 在服务端环境配置 `SILICONFLOW_API_KEY` 并重启工作台后，选择硅基流动模型并完成[本机授权](#授权与接入验证)。页面不接收密钥。确认前请核对当前定价，每题一次独立决策，底层重试可能产生额外调用。只发送合成题目。一次只执行一个任务，关闭页面后服务继续计算，刷新可查看进度。
+3. **比结果。** 单项卡片按各自有效回答计分，整组通过要求两题全部答对。比较两个模型时先检查有效回答覆盖率，再看共同有效题的命中率、平均投票损失和身份概率均方误差。后两项越低越好。缺失结果标记为「—」。同题固定座号基线用于识别碰巧命中。逐题筛选有重叠，例如一个模型答错，另一个超时，这题同时出现在「答错」和「未完成」。
+4. **回看与交换。** 完成的任务写到 `outputs/benchmark-studio/`，页面列出最近 50 次。勾选历史任务进行合并对比，或导入 CLI 单项 JSON 和工作台导出的数组。最多 8 个不同模型，文件合计不超过 2 MB。导入仅预览，按题目指纹和原始答案重新计分，无法证明外部文件的来源。进程中断会丢失未完成的任务。
+5. **检查座号偏好。** 保持模型和种子不变，在命令行用 `run --rotation 0`、`1`、`2` 分别输出三个单项文件，再执行 `python -m scripts.experiments.benchmark_baselines --check a.json b.json c.json`。比较换号后是否仍选中同一候选人。执行 `python -m scripts.experiments.benchmark_baselines --balanced` 可离线查看轮换后的固定策略表现。
+
+顶部切换到「单步决策」后，题目和历史独立展示。单步题不计入整局排行榜。
+
+[服务实现](../../scripts/experiments/benchmark_studio.py) · [浏览器回归](../../frontend/scripts/benchmark-smoke.mjs) · [接口测试](../../tests/test_benchmark_studio.py)
+
+工作台启动后，在安装了 Playwright 和 Chromium 的 frontend 目录运行 `node scripts/benchmark-smoke.mjs`。这会注册一个临时测试账号并新增一组换边赛与两次固定策略任务，请使用独立测试环境，不调用模型。
+
+#### 命令行批量运行
+
+[决策评测脚本](../../scripts/experiments/decision_benchmark.py)回答一个具体问题。只改变警长或一条确定证据，模型能在应该改变答案时更新判断，并在无需改变时坚持原选择吗？
+
+安装 Python 依赖后在仓库根目录运行。下面先用固定投 1 号、身份概率恒为 3/7 的基线演练，无需网络或数据库。报告可直接用浏览器打开。
+
+```bash
+mkdir -p outputs/bench
+python -m scripts.experiments.decision_benchmark run --seed 441 --pairs 2 --output outputs/bench/fixed.json
+python -m scripts.experiments.decision_benchmark report outputs/bench/fixed.json --output outputs/bench/fixed.html
+```
+
+真实模型需要显式选择提供方。先在服务端环境设置 `SILICONFLOW_API_KEY`，核对[当前价格](https://www.siliconflow.cn/pricing)。以下每个模型单独请求 8 题，客户端内部重试可能增加实际请求数。复跑时更换文件名。也可将 `--siliconflow` 换成 `--local-port 8080` 并指定已有本地服务的模型名。
+
+```bash
+python -m scripts.experiments.decision_benchmark run --siliconflow --model Qwen/Qwen2.5-7B-Instruct --output outputs/bench/qwen.json
+python -m scripts.experiments.decision_benchmark run --siliconflow --model THUDM/GLM-4-9B-0414 --output outputs/bench/glm.json
+python -m scripts.experiments.decision_benchmark report outputs/bench/qwen.json outputs/bench/glm.json --output outputs/bench/compare.html
+```
+
+**怎样读报告**
+
+- `--pairs N` 为每类题组数，取 2 到 50 的偶数，共 4N 道题。每题独立调用，温度 0，输出上限 1024 tokens。题目顺序固定打乱，模型只收到本题文本。评测不替模型修复选择，不写入对局或经验库。
+- 投票题中，8 号在三名候选人间选择。其余四名投票人各有两种选择且相互独立。枚举 16 种票型，复用[加权计票](../../backend/engine/voting.py)，按题设的胜率求各选项期望。半数组应改投，半数组应坚持，最优与次优至少相差 3 个百分点。平均损失等于各有效题的最优期望胜率减所选期望胜率后取平均。
+- 身份题在七人三狼的 35 种组合中筛选满足所有证据的组合，假设它们等可能。参考概率为目标是狼的组合占比，绝对误差不超过 0.001 算通过。均方误差衡量与该参考概率的偏差，不等同于真实牌局上的置信度校准。
+- 改投、坚持、证据更新都要求同组两题全对。超时、调用失败、截断和不合规输出不计入通过数。有效答案上的误差须结合覆盖率和共同有效题一起读。每题可展开复核。程序从种子重建题目和参考答案，对比前核对指纹、预算、提供方及模拟标记，按逐题记录重新算分。
+- **防止误判**。默认种子中一直投 3 号也能命中 3/4 道投票题，但无法通过改投组。题目共用模板，结果不构成整局胜率或策略晋升证据。要评价真实协作和欺骗，请继续做换边对局。
+
+[题目生成与判分](../../backend/eval/decision_benchmark.py) · [交叉枚举和报告回归](../../tests/test_decision_benchmark.py)
+
 ### 固定对手的双模型比较
 
 [Track B 配对工具](../../scripts/experiments/track_b_model_pair.py)让两个模型各自对阵同一版规则玩家。每个种子共四局，每个模型分别打一次狼队、一次好人。比较时要求人数、角色、人格、座次、上下文预算、代码和评分版本一致。以下命令需要服务端环境变量 `SILICONFLOW_API_KEY`，会向供应商发送实际请求。先核对[当前价格和账号权限](https://www.siliconflow.cn/pricing)。云端别名可能更新，运行标记只记录本次观察到的名称与日期，无法锁定底层权重。

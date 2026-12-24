@@ -6,7 +6,8 @@
     "dev": "next dev --port ${PORT:-3001}",
     "build": "next build",
     "start": "next start --port ${PORT:-3001}",
-    "lint": "eslint app components context hooks lib types --max-warnings=0"
+    "lint": "eslint app components context hooks lib types benchmark scripts/benchmark-smoke.mjs --max-warnings=0",
+    "test:benchmark": "node scripts/benchmark-smoke.mjs"
   },
   "dependencies": {
     "clsx": "^2.1.1",

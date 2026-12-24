@@ -2,6 +2,14 @@
 
 从仓库根目录运行，先按[部署指南](../DEPLOY.md)准备 Python 环境。普通玩家可直接[在线开局](https://wxhfy.github.io/AIwerewolf/)。浏览器单机版的 Worker 与构建脚本在 [frontend/site](../frontend/site/)，不需要启动这里的服务脚本。
 
+## 模型测评工作台
+
+[整局测评](../docs/architecture/track-b-c.md#整局测评工作台)支持多方轮赛、四维排行、改票推演、测评集管理和本机 Agent。
+
+从仓库根目录执行 `python -m scripts.experiments.benchmark_studio` 启动[本机测评台](http://127.0.0.1:18791/)。在页面选定模型并确认后才会提交云端任务。
+
+[生成投票和身份推断题，输出离线对照报告](../docs/architecture/track-b-c.md#单步决策对照)。以下 CLI 默认只运行固定基线，在命令行指定模型和提供方才会发起请求。
+
 ## 核对现有记录
 
 - [审计已结束对局](audit_decisions.py)用只读 SQLite 连接核对决策、执行事件、票权和评分。将路径与完整对局 ID 换成同一份数据库中的实际值，多个 ID 用空格分开。该脚本不能直接读取 Pages 的 IndexedDB。

@@ -1,12 +1,12 @@
-# AIWerewolf · 多智能体博弈与策略评测系统
+# AIWerewolf · 多智能体博弈与策略测评平台
 
 **狼队连赢两局，就能说明新策略更好吗？** 在「月隐村」，你可以改一票看结局如何变化，也可以让两套策略拿同一副牌换边对战，把阵营胜负和策略表现分开看。
 
-[在线试玩](https://wxhfy.github.io/AIwerewolf/) · [试改一票](https://wxhfy.github.io/AIwerewolf/demo/branches/) · [55 秒演示](https://wxhfy.github.io/AIwerewolf/demo/) · [系统架构](#系统架构) · [复现策略评测](#复现策略评测) · [部署指南](DEPLOY.md)
+[在线试玩](https://wxhfy.github.io/AIwerewolf/) · [模型排行](https://wxhfy.github.io/AIwerewolf/ranking/) · [试改一票](https://wxhfy.github.io/AIwerewolf/demo/branches/) · [55 秒演示](https://wxhfy.github.io/AIwerewolf/demo/) · [系统架构](#系统架构) · [复现策略评测](#复现策略评测) · [部署指南](DEPLOY.md)
 
 服务端模型房让 **7–12 个智能体** 在信息不对称的狼人杀对局中独立决策。每个席位有自己的记忆和可见信息，可以隐瞒身份、质询发言，甚至投票放逐队友。规则引擎裁决行动，赛后再用实际发言、选票和技能结果评估策略。
 
-| 研究问题 | 系统如何回答 | 对应实现 |
+| 测评问题 | 系统如何回答 | 对应实现 |
 | --- | --- | --- |
 | 同桌的模型会不会看到暗票？ | 白天投票前冻结各席视角，再分批并发决策。开票前，后答的模型也看不到其他席位的选票。 | [分席视角](backend/engine/visibility.py) · [Agent Harness](docs/agents/AGENT_HARNESS_V2.md#密封投票) |
 | 模型选了谁，最终又投了谁？ | 记录模型选择、校验、修复与最终动作。[Track B](docs/architecture/track-b-c.md#终局评分与样本来源) 分开评估任务结果和决策过程。 | [自主决策](docs/agents/AUTONOMOUS_DECISIONS.md) · [评分实现](backend/eval/review.py) |
@@ -29,6 +29,10 @@
 [系统全图与故障处理](https://wxhfy.github.io/AIwerewolf/architecture/) · [分层实现](docs/architecture/README.md) · [跟着一次改票读代码](docs/architecture/walkthrough.md)
 
 ## 复现策略评测
+
+**用工作台比较模型。** 安装后端依赖后，在仓库根目录运行 `python -m scripts.experiments.benchmark_studio`，打开 [本机测评台](http://127.0.0.1:18791/)。点击 ＋ 新建整局测评，两方拿同一副牌换边对战。查看排行榜和每项得分依据，进入复盘试改一票。默认使用本机策略。注册后可在独立空间[上传沙箱 Agent](docs/architecture/track-b-c.md#上传沙箱-agent)。旧工作区、受信任的 Python 插件与云端任务需要[本机授权](docs/architecture/track-b-c.md#授权与接入验证)。[运行批量换边赛、设置评分权重与接入 Agent](docs/architecture/track-b-c.md#整局测评工作台)
+
+**先测一次判断。** [单步决策对照](docs/architecture/track-b-c.md#单步决策对照)用同一组局面测试多个模型。只更换警长，有些局面需要改票，有些应该坚持。离线报告可逐题查看各选项的期望收益、模型选择和身份推断误差。
 
 **狼队连赢两局，候选策略却只赢了一局。** 原因在于第二局交换了策略所属的阵营。只看狼队胜率，很容易把阵营优势误当成策略收益。
 

@@ -143,6 +143,7 @@ for (const film of ["moon-village", "council"]) {
 }
 
 // Serve the standalone guide on demand, outside the game's offline manifest.
+cpSync("../benchmark/ranking", "dist/ranking", { recursive: true });
 mkdirSync("dist/architecture");
 cpSync("../../docs/architecture/system-architecture.html", "dist/architecture/index.html");
 

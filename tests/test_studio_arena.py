@@ -1,0 +1,152 @@
+import json
+import time
+from pathlib import Path
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from scripts.experiments.benchmark_studio import create_app
+from scripts.experiments.studio_arena import Scenario
+from scripts.experiments.studio_arena import Tournament
+from scripts.experiments.studio_arena import leaderboard
+from scripts.experiments.studio_arena import one_game
+from scripts.experiments.studio_arena import schedule
+
+URL = "http://127.0.0.1:18791"
+SET = Scenario(name="换边", seeds=[441], weights=[25, 20, 20, 35], players=7)
+
+
+def test_mirror_and_scores():
+    task = Tournament(scenario=SET, names=["v6", "v7"])
+    jobs = schedule(task)
+    assert jobs[0]["teams"] == {"wolf": "v6", "village": "v7"}
+    assert jobs[1]["teams"] == {"wolf": "v7", "village": "v6"}
+    games = [
+        {**job, "lineup": [1], "issues": [], "winner": "wolf", "rounds": [{"total": 4, "hits": 2, "focus": 2}]}
+        for job in jobs
+    ]
+    assert leaderboard(task, games[:1])["eligible"] == 0
+    row = leaderboard(task, games)["rows"][0]
+    assert row["score"] == 40 and row["totals"] == [[2, 4], [0, 1], [2, 4], [1, 2]]
+    games[0]["issues"] = ["fallback"]
+    assert leaderboard(task, games)["eligible"] == 0
+    games[0]["issues"] = []
+    games[0]["lineup"] = [2]
+    assert leaderboard(task, games)["eligible"] == 0
+    assert len(schedule(Tournament(scenario=SET, names=["a", "b", "c"]))) == 6
+    with pytest.raises(HTTPException):
+        schedule(Tournament(scenario=SET, names=["a", "a"]))
+
+
+def test_studio_run(tmp_path, monkeypatch):
+    monkeypatch.delenv("SILICONFLOW_API_KEY", raising=False)
+    monkeypatch.delenv("STUDIO_AGENTS", raising=False)
+    with TestClient(create_app(tmp_path), base_url=URL, headers={"origin": URL}) as api:
+        scenario = SET.model_dump()
+        for bad in ({"weights": [5] * 4}, {"seeds": [1, 1]}, {"seeds": [-1]}, {"players": 8}):
+            assert api.post("/scenarios", json={**scenario, **bad}).status_code == 422
+        key = api.post("/scenarios", json=scenario).json()["id"]
+        assert api.get("/arena").json()["scenarios"][0]["name"] == SET.name
+        task = {"scenario": scenario, "names": ["v6", "v7"]}
+        assert api.post("/arena", json={**task, "cloud": True}).status_code == 422
+        assert api.post("/arena", json={**task, "names": ["v6", "agent:unknown"]}).status_code == 422
+        rid = api.post("/arena", json=task).json()["id"]
+        assert api.post("/arena", json=task).status_code == 409
+        for _ in range(600):
+            if not api.get("/arena").json()["busy"]:
+                break
+            time.sleep(0.1)
+        result = api.get("/arena/" + rid).json()
+        assert result["eligible"] == 2
+        assert result["games"][0]["branches"][0]["runs"] == 3
+        assert api.delete("/scenarios/" + key).status_code == 200
+        assert api.get("/arena/" + rid).json()["task"] == {**task, "cloud": False, "token_limit": 200000}
+
+
+def test_external_agent_seat(monkeypatch):
+    path = Path("scripts/experiments/sample_studio_agent.py").resolve()
+    monkeypatch.setenv("STUDIO_AGENTS", json.dumps({"example": str(path)}))
+    from scripts.experiments.studio_plugin import fingerprint
+
+    result = one_game(
+        {
+            "revisions": {"agent:example": fingerprint("agent:example")},
+            "seed": 105,
+            "players": 7,
+            "teams": {"wolf": "agent:example", "village": "v6"},
+        },
+        False,
+    )
+    assert not result["issues"] and result["actions"]["agent:example"] > 0
+
+
+def test_cloud_mirror_routes_and_receipts(monkeypatch):
+    from backend.llm.deepseek import DeepSeekClient
+    from backend.llm.fake import FakeLLMClient
+    from scripts.experiments.studio_match import play
+    from scripts.experiments.track_b_model_pair import CLOUD_MODELS
+
+    monkeypatch.setenv("SILICONFLOW_API_KEY", "mock-no-network")
+
+    def complete(client, messages, **kwargs):
+        assert client.base_url == "https://api.siliconflow.cn/v1"
+        return {**FakeLLMClient().complete(messages, **kwargs), "model": client.model, "usage": {"total_tokens": 300}}
+
+    monkeypatch.setattr(DeepSeekClient, "complete", complete)
+    task = Tournament(scenario=SET, names=[CLOUD_MODELS[0], CLOUD_MODELS[-1]], cloud=True)
+    games = [play(job) for job in schedule(task)]
+    for game in games:
+        assert not game["issues"]
+        assert set(game["receipts"]) == set(task.names)
+        assert all(r["completed"] > 0 and not r["unconfirmed"] for r in game["receipts"].values())
+        assert "mock-no-network" not in json.dumps(game)
+    assert leaderboard(task, games)["eligible"] == 2
+
+
+def test_skip_ineligible_votes_and_wrong_swap():
+    task = Tournament(scenario=SET, names=["v6", "v7"])
+    games = [
+        {
+            **job,
+            "lineup": [1],
+            "issues": [],
+            "winner": "wolf",
+            "rounds": [{"wolf_available": False, "total": 3, "hits": 0, "focus": 0}],
+        }
+        for job in schedule(task)
+    ]
+    result = leaderboard(task, games)
+    assert result["rows"][0]["score"] is None
+    assert result["rows"][0]["totals"] == [[0, 0], [0, 0], [0, 0], [1, 2]]
+    assert not leaderboard(task, [games[0], games[0]])["eligible"]
+
+
+def test_stop_after_game(tmp_path, monkeypatch):
+    from threading import Event
+
+    from scripts.experiments import studio_arena
+
+    entered = Event()
+    finish = Event()
+
+    def play(job, cloud):
+        entered.set()
+        assert finish.wait(5)
+        return {**job, "issues": [], "winner": "wolf", "rounds": [], "lineup": []}
+
+    monkeypatch.setattr(studio_arena, "one_game", play)
+    with TestClient(create_app(tmp_path), base_url=URL, headers={"origin": URL}) as api:
+        key = api.post("/arena", json={"scenario": SET.model_dump(), "names": ["v6", "v7"]}).json()["id"]
+        assert entered.wait(5)
+        try:
+            assert api.post("/arena/other/stop").status_code == 409
+            assert api.post("/arena/" + key + "/stop").status_code == 200
+        finally:
+            finish.set()
+        for _ in range(100):
+            if not api.get("/arena").json()["busy"]:
+                break
+            time.sleep(0.02)
+        data = api.get("/arena/" + key).json()
+        assert len(data["games"]) == 1 and not data["eligible"]

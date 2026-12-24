@@ -23,7 +23,8 @@ from tempfile import TemporaryDirectory
 class TablePlanner:
     """Run the existing seat bot through the same validated action space as the model."""
 
-    def __init__(self, seed: int):
+    def __init__(self, seed: int, version: int = 6):
+        self.version = version
         self.rng = random.Random(seed)
 
     def next_step(self, request, context):
@@ -35,7 +36,7 @@ class TablePlanner:
         proposals = view.get("pack_proposals") or []
         seats = {p["seat"]: p["id"] for p in view["players"]}
         proposal = seats.get(proposals[0]["target_seat"]) if proposals else None
-        metadata = {**request.domain_metadata, "bot_version": 6, "pack_proposal": proposal}
+        metadata = {**request.domain_metadata, "bot_version": self.version, "pack_proposal": proposal}
         options = [o for o in request.action_space.options if o.action_type != "witch_save_and_poison"]
         option, speech = choose_move(replace(request, domain_metadata=metadata), options, self.rng)
         response = {"speech": speech} if option.action_type == "talk" else {}

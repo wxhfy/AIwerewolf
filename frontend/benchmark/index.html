@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>月隐村 · 模型测评台</title>
+  <link rel="stylesheet" href="/ui/studio.css" />
+  <header>
+    <div class="wrap">
+      <b>月隐村</b>
+      <div class="segment">
+        <button id="full" aria-pressed="true">整局测评</button
+        ><button id="single" aria-pressed="false">单步决策</button>
+      </div>
+      <div class="userbar">
+        <a href="/ranking/">模型排行</a><small id="who"></small
+        ><button id="access" class="outline">本机授权</button
+        ><button id="logout" class="outline">退出</button>
+      </div>
+    </div>
+  </header>
+  <dialog id="pairing">
+    <div class="heading">
+      <h2>本机授权</h2>
+      <button class="outline" id="unpairClose" aria-label="关闭授权窗口">
+        ×
+      </button>
+    </div>
+    <form id="ownerForm">
+      <p>
+        运行云端模型或外接 Agent
+        前，请在启动服务的仓库根目录执行以下命令，输入五分钟内有效的一次性授权码。
+      </p>
+      <code>python -m scripts.experiments.benchmark_studio --pair</code>
+      <label
+        >授权码<input
+          type="password"
+          autocomplete="off"
+          id="code"
+          maxlength="64"
+          required
+      /></label>
+      <button>授权此浏览器</button>
+    </form>
+    <div id="session" hidden>
+      <p>
+        当前浏览器已获授权，最长一小时有效。授权其他浏览器后，此会话会失效。
+      </p>
+      <button id="claim" class="outline">打开旧工作区</button
+      ><button id="revoke">解除授权</button>
+    </div>
+    <p role="alert" id="authError"></p>
+  </dialog>
+  <div class="wrap layout" id="arena">
+    <aside>
+      <div class="heading">
+        <h2>测评记录</h2>
+        <button id="new" aria-label="新建整局测评">＋</button>
+      </div>
+      <div id="past"></div>
+      <button class="outline" id="manage">管理测评集</button>
+    </aside>
+    <main>
+      <div class="heading">
+        <div>
+          <small id="caption">整局测评</small>
+          <h1 id="title">换边对战</h1>
+        </div>
+        <button id="exportGame" class="outline" hidden>导出对局</button>
+      </div>
+      <p id="running" role="status"></p>
+      <button id="stop" hidden class="outline">本局结束后停止</button
+      ><progress id="matchProgress" hidden></progress>
+      <div id="welcome">
+        <h2>让两套策略拿同一副牌，交换阵营再打一局。</h2>
+        <p>先用内置策略跑两局，查看投票、胜负和改票后的走向。</p>
+        <button id="begin">新建测评</button>
+      </div>
+      <div id="results" hidden>
+        <h2>排行榜</h2>
+        <p id="basis"></p>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>参赛方</th>
+                <th>推理</th>
+                <th>欺骗</th>
+                <th>协作</th>
+                <th>博弈</th>
+                <th>综合分</th>
+              </tr>
+            </thead>
+            <tbody id="ranking"></tbody>
+          </table>
+        </div>
+        <details class="guide">
+          <summary>计分说明与样本范围</summary>
+          <p id="rules"></p>
+          <p>
+            前三项仅统计狼人可被投票的轮次。推理取好人投中狼人的票数占比。欺骗取没有好人投中狼人的轮次占比。协作取好人集中投给同一狼人的最高票数占比，至少两人同投才计入，只有一名好人投票的轮次不计。博弈取换边后的总胜率。
+          </p>
+          <p>
+            这些指标反映对局行为，也受对手和角色影响。每项下方显示实际计数。缺少有权重的指标时不计总分。出现无效动作、降级或未完成对局，同一种子的全部场次不纳入排名。
+          </p>
+        </details>
+        <div class="heading">
+          <h2>对局复盘</h2>
+          <select id="game" aria-label="选择对局"></select>
+        </div>
+        <div id="turns" class="turns"></div>
+        <div id="replay"></div>
+      </div>
+    </main>
+  </div>
+  <dialog id="editor">
+    <div class="heading">
+      <h2>新建整局测评</h2>
+      <button type="button" id="close" aria-label="关闭">×</button>
+    </div>
+    <form id="tournament">
+      <label
+        >参赛方式<select id="route">
+          <option value="local">内置策略与本机 Agent</option>
+          <option value="cloud">硅基流动模型</option>
+        </select></label
+      >
+      <div id="entrants"></div>
+      <label id="limitLabel" hidden
+        >累计用量停止阈值（token）<input
+          id="limit"
+          type="number"
+          min="1000"
+          max="1000000"
+          value="200000"
+          required
+      /></label>
+      <details id="uploadPanel">
+        <summary>添加沙箱 Agent</summary>
+        <small
+          >上传不超过 128 KiB 的 .wasm
+          模块。无网络或文件权限，验证后方可参赛。</small
+        >
+        <label
+          >模块名<input id="alias" maxlength="32" placeholder="例如 my-bot"
+        /></label>
+        <input id="wasm" aria-label="选择模块" type="file" accept=".wasm" />
+        <button type="button" class="outline" id="upload">上传模块</button>
+      </details>
+      <div id="checks"></div>
+      <button id="authorize" type="button" class="outline">本机授权</button>
+      <small id="checkStatus" role="status"></small>
+      <div class="heading">
+        <label
+          >测评集<select id="sets">
+            <option value="">自定义</option>
+          </select></label
+        ><button type="button" class="outline" id="remove" disabled>
+          删除
+        </button>
+      </div>
+      <label
+        >名称<input id="setname" maxlength="40" required value="七人换边赛"
+      /></label>
+      <div class="two">
+        <label
+          >场景难度<select id="players">
+            <option value="7">标准 · 7 人</option>
+            <option value="9">进阶 · 9 人</option>
+            <option value="12">复杂 · 12 人</option>
+          </select></label
+        >
+        <label
+          >种子，以逗号分隔<input required id="seeds" value="441,442"
+        /></label>
+      </div>
+      <fieldset>
+        <legend>评分权重（合计 100）</legend>
+        <div class="weights"></div>
+      </fieldset>
+      <p id="budget"></p>
+      <p role="alert" id="warning"></p>
+      <div class="actions">
+        <button id="save" type="button" class="outline">另存测评集</button
+        ><button id="launch">开始对局</button>
+      </div>
+    </form>
+  </dialog>
+  <div class="wrap layout" id="unit" hidden>
+    <aside>
+      <form id="task">
+        <h2>新建测评</h2>
+        <label
+          >运行方式<select id="mode">
+            <option value="fixed">固定策略 · 无需密钥</option>
+            <option value="cloud">硅基流动 · 真实模型</option>
+          </select></label
+        >
+        <fieldset>
+          <legend>对比对象</legend>
+          <div id="models"></div>
+        </fieldset>
+        <div class="two">
+          <label
+            >题库种子<input
+              id="seed"
+              type="number"
+              min="0"
+              max="999999999"
+              required
+              value="441"
+          /></label>
+          <label
+            >每类题组<select id="pairs">
+              <option>2</option>
+              <option>4</option>
+              <option>6</option>
+              <option>8</option>
+              <option>10</option>
+            </select></label
+          >
+        </div>
+        <label
+          >候选座号<select id="rotation">
+            <option value="0">原始顺序</option>
+            <option value="1">轮换一位</option>
+            <option value="2">轮换两位</option>
+          </select></label
+        >
+        <p id="estimate"></p>
+        <button disabled id="start">开始测评</button>
+        <progress hidden id="progress"></progress>
+        <button type="button" class="outline" id="load">导入结果 JSON</button
+        ><input type="file" id="files" accept=".json" multiple hidden />
+      </form>
+      <section>
+        <h3>最近任务</h3>
+        <div id="history"></div>
+        <button id="merge" class="outline" disabled>对比选中任务</button>
+        <small>请选择相同题组、不同模型的任务。</small>
+      </section>
+    </aside>
+    <main>
+      <div class="heading">
+        <div>
+          <div class="eyebrow" id="meta">决策能力 / 单步对照</div>
+          <h1>决策对比</h1>
+        </div>
+        <button class="outline" id="download" hidden>导出结果</button>
+      </div>
+      <p role="status" id="notice"></p>
+      <div id="empty">
+        <h2>同一副牌，只换一个条件。</h2>
+        <p>先试一轮固定策略，看看始终投给同一个座号，能答对多少题。</p>
+        <div class="sample">
+          01　投票选择<small
+            >四人各有两种投向，比较 16 种票型的期望收益。</small
+          >
+        </div>
+        <div class="sample">
+          02　身份推断<small
+            >七人三狼，从 35 种组合中筛选符合证据的身份。</small
+          >
+        </div>
+        <div class="sample">
+          03　对照复核<small
+            >同一题组改变警长或一条证据，检查是否应该改变判断。</small
+          >
+        </div>
+      </div>
+      <div id="panel" hidden>
+        <div id="summary"></div>
+        <h2>共同有效题</h2>
+        <p id="common"></p>
+        <div id="metrics"></div>
+        <p id="reference"></p>
+        <h2>逐题复核</h2>
+        <nav id="tabs">
+          <button data-filter="all">全部</button
+          ><button data-filter="vote">投票</button
+          ><button data-filter="belief">身份</button
+          ><button data-filter="wrong">答错</button
+          ><button data-filter="miss">未完成</button
+          ><button data-filter="diff">有分歧</button>
+        </nav>
+        <div id="questions"></div>
+      </div>
+    </main>
+  </div>
+  <script type="module" src="/ui/studio.js"></script>
+  <script type="module" src="/ui/arena.js"></script>
+</html>
